@@ -169,21 +169,19 @@ int icu_wait_ready(uint32_t spins, uint32_t *reg_out) {
 }
 
 int icu_enable(uint32_t src) {
-    if (icu_src_valid(src) != 0) {
+    if (icu_src_valid(src) != 0 || icu_table[src].prio == 0U) {
         return -1;
     }
-    uint32_t addr = ICU_BASE + (src >> 5) * 4U;
-    wr32(addr, rd32(addr) | (1U << (src & 31U)));
-    return 0;
+    wr32(ICU_PRIO_BASE + src * 4U, (uint32_t)icu_table[src].prio);
+    return icu_wait_ready(1000000U, NULL);
 }
 
 int icu_disable(uint32_t src) {
     if (icu_src_valid(src) != 0) {
         return -1;
     }
-    uint32_t addr = ICU_BASE + (src >> 5) * 4U;
-    wr32(addr, rd32(addr) & ~(1U << (src & 31U)));
-    return 0;
+    wr32(ICU_PRIO_BASE + src * 4U, 0U);
+    return icu_wait_ready(1000000U, NULL);
 }
 
 void icu_global_enable(int on) {

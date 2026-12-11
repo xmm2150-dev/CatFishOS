@@ -102,13 +102,14 @@ int capcom_clc_enable(void) {
 }
 
 void capcom_hw_init(void) {
-    /* sub_402092AA(base, 0): clear +0x84 bits[8:0] (all channel
-     * enables + overflow bit 8) - vendor does this inside a critical
-     * section; callers here run with CPU IRQs still masked. */
+    /* Stop and mask CAPCOM0 IRQs (+0x84[8:0] = 0), then configure Timer T0
+     * in internal timer mode (T0M = +0x10 bit3 = 0, PISEL +0x04 bit4 = 0,
+     * prescaler T0I = +0x10[2:0] = 7, per CODE sub_40138BDC; sub_401419F8's
+     * T0M=1/|0x10 waits on external PCL pin 0x50 and kept T0 at 0). */
     wr32(CAPCOM_BASE + 0x84U, rd32(CAPCOM_BASE + 0x84U) & ~0x1FFU);
-    wr32(CAPCOM_BASE + 0x10U, (rd32(CAPCOM_BASE + 0x10U) & ~8U) | 8U);
-    wr32(CAPCOM_BASE + 0x04U, (rd32(CAPCOM_BASE + 0x04U) & ~0x10U) | 0x10U);
-    wr32(CAPCOM_BASE + 0x10U, (rd32(CAPCOM_BASE + 0x10U) & ~7U) | 1U);
+    wr32(CAPCOM_BASE + 0x10U, rd32(CAPCOM_BASE + 0x10U) & ~(0x40U | 8U));
+    wr32(CAPCOM_BASE + 0x04U, rd32(CAPCOM_BASE + 0x04U) & ~0x10U);
+    wr32(CAPCOM_BASE + 0x10U, (rd32(CAPCOM_BASE + 0x10U) & ~7U) | 7U);
     wr32(CAPCOM_BASE + 0x44U, rd32(CAPCOM_BASE + 0x44U) & 0xFFFF0000U);
     wr32(CAPCOM_BASE + 0x40U, rd32(CAPCOM_BASE + 0x40U) & 0xFFFF0000U);
     wr32(CAPCOM_BASE + 0x10U, (rd32(CAPCOM_BASE + 0x10U) & ~0x40U) | 0x40U);

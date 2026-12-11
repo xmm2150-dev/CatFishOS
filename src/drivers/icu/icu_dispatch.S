@@ -83,33 +83,29 @@ icu_dispatcher:
     ldmfd   sp!, {r2}
     ldr     r3, =0xE0000470
     str     r2, [r3]                /* restore threshold */
-    /* Always mask the source off after the call here: the handler
-     * does not mask itself (stage>=8 acks + advances the compare
-     * deadline instead), and if that ack does not clear the level
-     * the source would re-fire instantly on return and starve the
-     * thread.  Main loop re-enables on tick (thread context). */
+#if ICU_STAGE >= 8
+    /* Normal CODE path: peripheral handler acks its own source and
+     * EOI (*0xE0000480 = 1) completes the interrupt without disabling
+     * the source in ICU. */
+    b       .Licu_eoi
+#else
+    /* Stage <8 diagnostic: no peripheral ack, so disable by prio=0. */
     b       .Licu_prio0
+#endif
 #else
     /* Minimal diagnostic path (stage < 6): no threshold write,
-       no handler call - mask off + EOI + return only.  Stage 6
-       adds the threshold segment; stage >= 7 adds the handler
-       call.  Entry/exit are proven by the stage-5 minimal path. */
+       no handler call - disable prio + EOI + return only. */
     b       .Licu_prio0
 #endif
 .Licu_prio0:
-    /* Mask this source off in hardware so a still-asserted level
-     * line cannot re-enter forever after the CPSR restore. */
-    mov     r3, r4, lsr #5
-    mov     r3, r3, lsl #2          /* word offset = (src >> 5) * 4 */
-    ldr     r0, =0xE0000000
-    add     r3, r3, r0              /* r3 = mask word address */
-    mov     r2, r4
-    and     r2, r2, #31             /* r2 = src & 31 */
-    mov     r1, #1
-    mov     r1, r1, lsl r2          /* r1 = 1 << (src & 31) */
-    ldr     r0, [r3]
-    bic     r0, r0, r1
-    str     r0, [r3]                /* mask word &= ~(1 << (src & 31)) */
+    /* Spurious or stage<8 path: disable source by writing 0 to its
+     * priority register (0xE0000050 + src*4, CODE sub_40187FF8) - never
+     * write 0xE0000000..+0x14 (software IRQ trigger). */
+    cmp     r4, #112
+    bhi     .Licu_eoi
+    ldr     r3, =0xE0000050
+    mov     r0, #0
+    str     r0, [r3, r4, lsl #2]
 .Licu_eoi:
     ldr     r2, =0xE0000480
     mov     r3, #1

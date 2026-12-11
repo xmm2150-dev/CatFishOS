@@ -10,8 +10,10 @@
 
 #include <stdint.h>
 
-/* CAPCOM timer channel 0 / timer 0 ("c0t0lisr" in CODE capcom_timer.c). */
+/* CAPCOM timer0 overflow ("c0t0lisr" in CODE capcom_timer.c). */
 #define ICU_SRC_CAPCOM_TIMER0 49U
+/* CAPCOM0 channels 0..7 ("cc00lisr".."cc07lisr", CODE 0x60076294 + sub_40133CC0). */
+#define ICU_SRC_CAPCOM_CC0    51U
 /* AHB write error ("AHB write error lisr" in CODE sub_4007DDB4). */
 #define ICU_SRC_AHB_ERROR     103U
 
@@ -57,7 +59,9 @@ uint32_t icu_read_threshold(void);
 uint32_t icu_table_handler(uint32_t src);
 uint32_t icu_table_prio(uint32_t src);
 
-/* Set/clear the source mask bit (0xE0000000+(src>>5)*4, bit src&31). */
+/* Enable/disable a source via priority register (CODE sub_4018805C/7FF8):
+ * writes stored prio (or 0) to 0xE0000050+src*4 and waits +0x474[1:0]==0.
+ * Does NOT write 0xE0000000..+0x14 (which acts as software IRQ trigger). */
 int icu_enable(uint32_t src);
 int icu_disable(uint32_t src);
 

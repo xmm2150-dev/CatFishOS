@@ -49,22 +49,15 @@
 #endif
 
 /* CAPCOM channel-7 compare delta in counter units (stage >= 8).
- * CODE c0t0 is hw channel 7 (not 0) and the register at
- * 0xE4000050+4*7 is an absolute deadline; the extended counter
- * runs at 4096 Hz by CODE's own conversions.  Delta 41 gives
- * ~99.9 Hz hardware tick; the handler advances the deadline by
- * delta each tick (capcom_channel7_service).  Earlier writes to
- * 0xE4000050 (wrong channel) had no effect on rate - see
- * docs/BRINGUP.md CAPCOM section. */
+ * Hardware calibration (T0M=0, T0I=7): poll/cap40 = 64.0000 exactly
+ * against the 26 MHz polling timer -> 26,000,000 / 64 = 406,250 Hz.
+ * Delta 4063 gives ~100.0 Hz (10.00 ms system tick; [TICK] every 1 s). */
 #ifndef CAPCOM_TICK_DELTA
-#define CAPCOM_TICK_DELTA 41U
+#define CAPCOM_TICK_DELTA 4063U
 #endif
 
 extern uint32_t vector_table[];
 static volatile uint32_t s_timer0_ticks;
-/* System ticks: one per CAPCOM channel-7 IRQ at stage >= 8
- * (hardware period via compare deadline); at lower stages the
- * handler only runs from stage 7 and ticks 1:1 as diagnostic. */
 static volatile uint32_t s_system_ticks;
 
 /* Give queued log lines time to leave over USB before the next stage:
@@ -88,13 +81,8 @@ static void on_capcom_timer0(uint32_t src) {
     s_timer0_ticks++;
     s_system_ticks++;
 #if ICU_STAGE >= 8
-    /* Ack channel 7 and advance its absolute compare deadline.
-     * The mask stays on: ack + future deadline clear the level,
-     * so no storm and no re-enable dance in the main loop. */
+    /* Ack channel 7 and advance its absolute compare deadline. */
     capcom_channel7_service(CAPCOM_TICK_DELTA);
-#else
-    /* Stage 7 diagnostic: no CAPCOM ack/advance; the dispatcher
-     * masks the source off after this call (see icu_dispatch.S). */
 #endif
 }
 #endif /* ICU_STAGE >= 1 */
@@ -193,9 +181,9 @@ void kmain(void) {
           (unsigned)icu_read_mask_reg(5U));
     flush_lines();
 
-    klogf("[ICU] table-register src=%u (RAM only)...\n", ICU_SRC_CAPCOM_TIMER0);
+    klogf("[ICU] table-register src=%u (RAM only)...\n", ICU_SRC_CAPCOM_CC0);
     flush_lines();
-    if (icu_table_register(ICU_SRC_CAPCOM_TIMER0, on_capcom_timer0, 5U) != 0) {
+    if (icu_table_register(ICU_SRC_CAPCOM_CC0, on_capcom_timer0, 5U) != 0) {
         klogf("[ICU] table-register failed\n");
     } else {
         klogf("[ICU] table registered\n");
@@ -206,22 +194,19 @@ void kmain(void) {
 #if ICU_STAGE >= 2
     klogf("[ICU] writing prio reg...\n");
     flush_lines();
-    icu_write_priority(ICU_SRC_CAPCOM_TIMER0);
+    icu_write_priority(ICU_SRC_CAPCOM_CC0);
     klogf("[ICU] prio written, reading back...\n");
     flush_lines();
     klogf("[ICU] prio readback=%x expect=5\n",
-          (unsigned)icu_read_priority(ICU_SRC_CAPCOM_TIMER0));
+          (unsigned)icu_read_priority(ICU_SRC_CAPCOM_CC0));
     flush_lines();
 #endif /* ICU_STAGE >= 2 */
 
 #if ICU_STAGE >= 3
-    klogf("[ICU] enabling mask bit...\n");
-    flush_lines();
-    (void)icu_enable(ICU_SRC_CAPCOM_TIMER0);
-    klogf("[ICU] mask enabled, reading back...\n");
-    flush_lines();
-    klogf("[ICU] mask word+4 readback=%x expect bit17 set\n",
-          (unsigned)icu_read_mask_word(ICU_SRC_CAPCOM_TIMER0));
+    /* CODE enables sources solely via priority register (>0) and never
+     * touches 0xE0000000..+0x14 (setting bits there software-triggers IRQs). */
+    klogf("[ICU] swirq word+4=%x (untouched, prio-enable per CODE)\n",
+          (unsigned)icu_read_mask_word(ICU_SRC_CAPCOM_CC0));
     flush_lines();
 #endif /* ICU_STAGE >= 3 */
 
@@ -263,9 +248,10 @@ void kmain(void) {
           (unsigned)icu_read_threshold(),
           (unsigned)icu_read_global());
     flush_lines();
-    klogf("[ICU] table49 handler=%x prio=%x\n",
-          (unsigned)icu_table_handler(ICU_SRC_CAPCOM_TIMER0),
-          (unsigned)icu_table_prio(ICU_SRC_CAPCOM_TIMER0));
+    klogf("[ICU] table%u handler=%x prio=%x\n",
+          (unsigned)ICU_SRC_CAPCOM_CC0,
+          (unsigned)icu_table_handler(ICU_SRC_CAPCOM_CC0),
+          (unsigned)icu_table_prio(ICU_SRC_CAPCOM_CC0));
     flush_lines();
     klogf("[CAPCOM] pre regs 80=%x 84=%x 8c=%x\n",
           (unsigned)capcom_read_reg(0x80U),
@@ -286,6 +272,11 @@ void kmain(void) {
           (unsigned)capcom_read_reg(0x00U),
           (unsigned)rd32(0xE49010B4U),
           (unsigned)CAPCOM_TICK_DELTA);
+    flush_lines();
+    klogf("[CAPCOM] ctrl 04=%x 10=%x 18=%x\n",
+          (unsigned)capcom_read_reg(0x04U),
+          (unsigned)capcom_read_reg(0x10U),
+          (unsigned)capcom_read_reg(0x18U));
     flush_lines();
     klogf("[CAPCOM] post regs 80=%x 84=%x 88=%x 8c=%x 6c=%x 40=%x\n",
           (unsigned)capcom_read_reg(0x80U),
@@ -334,30 +325,26 @@ void kmain(void) {
         uint32_t tick = s_timer0_ticks;
         if (tick != last_tick) {
             last_tick = tick;
-            /* Re-arm only from thread context (see on_capcom_timer0).
-             * Printing is throttled to every 100 system ticks
-             * (~1 s at the calibrated divider) so the log stays
-             * copyable; re-arm still happens every raw tick.  The
-             * poll= timestamp calibrates the raw tick rate. */
-            {
-                uint32_t sys = s_system_ticks;
-                if ((sys - last_logged_sys) >= 100U) {
-                    last_logged_sys = sys;
-                    klogf("[TICK] sys=%u raw=%u poll=%x\n", (unsigned)sys,
-                          (unsigned)tick,
-                          (unsigned)timer_poll_read_full());
-                }
+            uint32_t sys = s_system_ticks;
+            if (sys == 1U || (sys - last_logged_sys) >= 100U) {
+                last_logged_sys = sys;
+                klogf("[TICK] sys=%u raw=%u poll=%x cap40=%x\n", (unsigned)sys,
+                      (unsigned)tick,
+                      (unsigned)timer_poll_read_full(),
+                      (unsigned)capcom_read_reg(0x40U));
             }
-            (void)icu_enable(ICU_SRC_CAPCOM_TIMER0);
         }
 
         /* Liveness heartbeat: proves the main loop (and EP0 polling)
          * is alive even when no timer ticks arrive. */
         iter++;
         if ((iter % 5000000U) == 0U) {
-            klogf("[LOOP] iter=%u ticks=%u sys=%u cfg=%u\n", (unsigned)iter,
-                  (unsigned)tick, (unsigned)s_system_ticks,
-                  (unsigned)usb_is_configured());
+            klogf("[LOOP] iter=%u ticks=%u sys=%u cap40=%x cap80=%x\n",
+                  (unsigned)iter,
+                  (unsigned)tick,
+                  (unsigned)s_system_ticks,
+                  (unsigned)capcom_read_reg(0x40U),
+                  (unsigned)capcom_read_reg(0x80U));
         }
     }
 }

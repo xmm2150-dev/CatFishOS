@@ -25,6 +25,19 @@ void icu_install_vector(void);
  * Writes the priority word at 0xE0000050+src*4.  Returns 0 or -1. */
 int icu_register(uint32_t src, icu_handler_t handler, uint8_t prio);
 
+/* Split steps of icu_register(), for bring-up isolation (BRINGUP.md):
+ * table_register touches RAM only (no MMIO); write_priority performs
+ * the single MMIO priority write from the stored byte. */
+int icu_table_register(uint32_t src, icu_handler_t handler, uint8_t prio);
+void icu_write_priority(uint32_t src);
+
+/* Raw status register +0x474 (vendor enable spins on it before the
+ * global enable: IDA form tests bits 31:30).  icu_wait_ready is a
+ * bounded version for bring-up: 0 = bits cleared, -1 = timeout
+ * (*reg_out receives the last sampled value when non-NULL). */
+uint32_t icu_read_status(void);
+int icu_wait_ready(uint32_t spins, uint32_t *reg_out);
+
 /* Set/clear the source mask bit (0xE0000000+(src>>5)*4, bit src&31). */
 int icu_enable(uint32_t src);
 int icu_disable(uint32_t src);

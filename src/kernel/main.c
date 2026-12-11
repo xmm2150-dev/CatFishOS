@@ -77,15 +77,49 @@ void kmain(void) {
     icu_install_vector();
     klogf("[ICU] high-vector IRQ slot installed\n");
     flush_lines();
-    if (icu_register(ICU_SRC_CAPCOM_TIMER0, on_capcom_timer0, 5U) != 0) {
-        klogf("[ICU] register src %u failed\n", ICU_SRC_CAPCOM_TIMER0);
-    } else {
-        klogf("[ICU] registered src=%u prio=5\n", ICU_SRC_CAPCOM_TIMER0);
+
+    /* Bring-up isolation (BRINGUP.md): one MMIO action between log
+     * lines, flushed before the next, so the last line seen on the
+     * host names the exact access that hangs - if any does. */
+    klogf("[ICU] reading status regs...\n");
+    flush_lines();
+    {
+        uint32_t st = icu_read_status();
+        uint32_t act = icu_active_source();
+        klogf("[ICU] status474=%x active=%u\n", (unsigned)st, (unsigned)act);
     }
     flush_lines();
-    (void)icu_enable(ICU_SRC_CAPCOM_TIMER0);
-    klogf("[ICU] source enabled in mask\n");
+
+    klogf("[ICU] table-register src=%u (RAM only)...\n", ICU_SRC_CAPCOM_TIMER0);
     flush_lines();
+    if (icu_table_register(ICU_SRC_CAPCOM_TIMER0, on_capcom_timer0, 5U) != 0) {
+        klogf("[ICU] table-register failed\n");
+    } else {
+        klogf("[ICU] table registered\n");
+    }
+    flush_lines();
+
+    klogf("[ICU] writing prio reg...\n");
+    flush_lines();
+    icu_write_priority(ICU_SRC_CAPCOM_TIMER0);
+    klogf("[ICU] prio written\n");
+    flush_lines();
+
+    klogf("[ICU] enabling mask bit...\n");
+    flush_lines();
+    (void)icu_enable(ICU_SRC_CAPCOM_TIMER0);
+    klogf("[ICU] mask enabled\n");
+    flush_lines();
+
+    klogf("[ICU] waiting ready status (+0x474 bits31:30)...\n");
+    flush_lines();
+    {
+        uint32_t st = 0U;
+        int rc = icu_wait_ready(10000000U, &st);
+        klogf("[ICU] ready rc=%d reg=%x\n", rc, (unsigned)st);
+    }
+    flush_lines();
+
     icu_global_enable(1);
     icu_cpu_irq_unmask(1);
     klogf("[ICU] global on, CPU IRQ unmasked (CAPCOM start deferred)\n");

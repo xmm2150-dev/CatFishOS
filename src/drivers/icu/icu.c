@@ -42,15 +42,51 @@ static int icu_src_valid(uint32_t src) {
     return (src >= 1U && src <= ICU_MAX_SRC) ? 0 : -1;
 }
 
-int icu_register(uint32_t src, icu_handler_t handler, uint8_t prio) {
+int icu_table_register(uint32_t src, icu_handler_t handler, uint8_t prio) {
     if (icu_src_valid(src) != 0 || handler == NULL) {
         return -1;
     }
     icu_table[src].handler = (uint32_t)(uintptr_t)handler;
     icu_table[src].registered = 1U;
     icu_table[src].prio = prio;
-    wr32(ICU_PRIO_BASE + src * 4U, (uint32_t)prio);
     return 0;
+}
+
+void icu_write_priority(uint32_t src) {
+    if (icu_src_valid(src) != 0) {
+        return;
+    }
+    wr32(ICU_PRIO_BASE + src * 4U, (uint32_t)icu_table[src].prio);
+}
+
+int icu_register(uint32_t src, icu_handler_t handler, uint8_t prio) {
+    if (icu_table_register(src, handler, prio) != 0) {
+        return -1;
+    }
+    icu_write_priority(src);
+    return 0;
+}
+
+uint32_t icu_read_status(void) {
+    return rd32(ICU_BASE + 0x474U);
+}
+
+int icu_wait_ready(uint32_t spins, uint32_t *reg_out) {
+    uint32_t v = 0U;
+    while (spins != 0U) {
+        v = rd32(ICU_BASE + 0x474U);
+        if ((v >> 30) == 0U) {
+            if (reg_out != NULL) {
+                *reg_out = v;
+            }
+            return 0;
+        }
+        spins--;
+    }
+    if (reg_out != NULL) {
+        *reg_out = v;
+    }
+    return -1;
 }
 
 int icu_enable(uint32_t src) {

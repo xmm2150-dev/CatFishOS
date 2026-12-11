@@ -1,0 +1,68 @@
+/*
+ * mmio.h - MMIO accessors, CP15 helpers and SoC base addresses.
+ *
+ * Rules (README.md): MMIO only through rd32/wr32/rd16/wr16 below; every
+ * base address names the doc/register source it came from.  No VBAR
+ * (CP15 c12) access anywhere: high vectors in ITCM (SCTLR.V is set by
+ * the open_psi agent before RAM_EXEC, see icu.c) are the only vector
+ * mechanism this OS uses.
+ */
+#ifndef OPEN_OS_MMIO_H
+#define OPEN_OS_MMIO_H
+
+#include <stdint.h>
+
+#define SCU_BASE        0xE4900000U /* SCU: boot status/reset cause/PLL (board.c in open_psi) */
+#define SDRAM_CTRL_BASE 0xE49010A0U /* SDRAM controller block (already init by agent) */
+#define TIMER0_BASE     0xE4500000U /* polling counter; see timer.c */
+#define EBU_BASE        0xE8000000U /* EBU/OneNAND window (register window, period 0x100) */
+#define ICU_BASE        0xE0000000U /* interrupt controller; doc: docs/icu_0xE0000000.md */
+#define CAPCOM_BASE     0xE4000000U /* CAPCOM timer/PWM block */
+#define DWC2_BASE       0xE2200000U /* USB DWC2 OTG core */
+#define USB_PHY_BASE    0xE4800000U /* USB PHY/wrapper glue */
+#define PMU_AFE_BASE    0xE4A00000U /* PMU/AFE block (USB PHY power/mux lives here) */
+
+static inline uint32_t rd32(uint32_t addr) {
+    return *(volatile uint32_t *)(uintptr_t)addr;
+}
+
+static inline void wr32(uint32_t addr, uint32_t val) {
+    *(volatile uint32_t *)(uintptr_t)addr = val;
+}
+
+static inline uint16_t rd16(uint32_t addr) {
+    return *(volatile uint16_t *)(uintptr_t)addr;
+}
+
+static inline void wr16(uint32_t addr, uint16_t val) {
+    *(volatile uint16_t *)(uintptr_t)addr = val;
+}
+
+/* Compiler barrier: keep MMIO accesses ordered relative to each other. */
+static inline void mmio_barrier(void) {
+    __asm__ volatile ("" ::: "memory");
+}
+
+static inline uint32_t cp15_read_c1(void) {
+    uint32_t val;
+    __asm__ volatile ("mrc p15, 0, %0, c1, c0, 0" : "=r" (val));
+    return val;
+}
+
+static inline void cp15_write_c1(uint32_t val) {
+    __asm__ volatile ("mcr p15, 0, %0, c1, c0, 0" : : "r" (val) : "memory");
+}
+
+/* Drain Write Buffer (ARMv6: c7,c10,4). Required before DMA kicks off;
+ * DSB/ISB do not exist on ARMv6KZ and must never be emitted. */
+static inline void cp15_drain_write_buffer(void) {
+    uint32_t zero = 0U;
+    __asm__ volatile ("mcr p15, 0, %0, c7, c10, 4" : : "r" (zero) : "memory");
+}
+
+static inline void cp15_inval_icache(void) {
+    uint32_t zero = 0U;
+    __asm__ volatile ("mcr p15, 0, %0, c7, c5, 0" : : "r" (zero) : "memory");
+}
+
+#endif /* OPEN_OS_MMIO_H */

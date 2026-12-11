@@ -2,10 +2,9 @@
  * mmio.h - MMIO accessors, CP15 helpers and SoC base addresses.
  *
  * Rules (README.md): MMIO only through rd32/wr32/rd16/wr16 below; every
- * base address names the doc/register source it came from.  No VBAR
- * (CP15 c12) access anywhere: high vectors in ITCM (SCTLR.V is set by
- * the open_psi agent before RAM_EXEC, see icu.c) are the only vector
- * mechanism this OS uses.
+ * base address names the doc/register source it came from.  VBAR (CP15
+ * c12,c0,0) with SCTLR.V=0 is hardware-verified on PMB8815 (see
+ * docs/BRINGUP.md).
  */
 #ifndef OPEN_OS_MMIO_H
 #define OPEN_OS_MMIO_H
@@ -63,6 +62,23 @@ static inline void cp15_drain_write_buffer(void) {
 static inline void cp15_inval_icache(void) {
     uint32_t zero = 0U;
     __asm__ volatile ("mcr p15, 0, %0, c7, c5, 0" : : "r" (zero) : "memory");
+}
+
+/* Flush Prefetch Buffer / IMB (ARMv6: c7,c5,4).  Used after CP15
+ * system-register updates (SCTLR/VBAR); ISB does not exist on ARMv6KZ. */
+static inline void cp15_prefetch_flush(void) {
+    uint32_t zero = 0U;
+    __asm__ volatile ("mcr p15, 0, %0, c7, c5, 4" : : "r" (zero) : "memory");
+}
+
+static inline uint32_t cp15_read_vbar(void) {
+    uint32_t val;
+    __asm__ volatile ("mrc p15, 0, %0, c12, c0, 0" : "=r" (val));
+    return val;
+}
+
+static inline void cp15_write_vbar(uint32_t val) {
+    __asm__ volatile ("mcr p15, 0, %0, c12, c0, 0" : : "r" (val) : "memory");
 }
 
 #endif /* OPEN_OS_MMIO_H */

@@ -15,6 +15,11 @@ SECTIONS
         KEEP(*(.text.boot))
     }
 
+    /* VBAR (CP15 c12,c0,0) requires 32-byte alignment (bits[4:0] == 0). */
+    .vectors : ALIGN(32) {
+        KEEP(*(.vectors))
+    }
+
     .text : ALIGN(4) {
         *(.text*)
     }

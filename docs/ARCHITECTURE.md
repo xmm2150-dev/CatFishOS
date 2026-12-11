@@ -47,16 +47,18 @@ open_os/
 
 | Область | Кто хозяин | Что можно |
 |---|---|---|
-| SDRAM `0x60000000…` | open_os (образ ≤512 КиБ по линкеру) | код, данные, стеки |
-| SYSRAM `0x00080000–0x000BFFFF` | агент open_psi | **не писать** (код/стеки/буферы агента; исключение — ITCM-слот ниже) |
-| ITCM `0xFFFF0000` | агент установил заглушки, SCTLR.V=1 | только IRQ-слот `+0x18` (см. `icu_install_vector`) |
+| SDRAM `0x60000000…` | open_os (образ ≤512 КиБ по линкеру) | код, `.vectors` (32-байт выровнен), данные, стеки |
+| SYSRAM `0x00080000–0x000BFFFF` | агент open_psi | **не писать** (код/стеки/буферы агента) |
+| ITCM `0xFFFF0000` | заглушки агента при входе (`SCTLR.V=1`) | **не трогать** (`icu_install_vector` переводит на `VBAR`, `SCTLR.V=0`) |
 | SDRAM staging `0x63F00000` | агент (батч-буферы OFLS) | не использовать |
 | `0x60070000` | агент (MIDR stash, protocol.txt) | не писать |
 
 На входе в `_start` гарантировано агентом: SDRAM уже инициализирована,
 D-cache выключен, I-cache сброшен, write-buffer выдренен, USB
 soft-disconnected, CPU в SVC с замаскированными IRQ/FIQ, high-векторы
-(ITCM) стоят заглушками `subs pc,lr,#8`. Свой board-init (TCM/SCTLR/SDRAM)
+(ITCM) стоят заглушками `subs pc,lr,#8` до вызова `icu_install_vector()`,
+который настраивает `VBAR` (`c12,c0,0`) на `vector_table` в SDRAM и
+сбрасывает `SCTLR.V`. Свой board-init (TCM/SCTLR/SDRAM)
 на этом пути **не нужен и не делается** — standalone boot это отдельная
 будущая веха (см. BRINGUP.md).
 

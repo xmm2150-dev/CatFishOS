@@ -147,42 +147,14 @@ void klogf(const char *fmt, ...) {
     va_end(ap);
 }
 
-/* AEABI unsigned division helpers (no libgcc in this freestanding tree).
- * ring_put_u32 divides by a variable base, which makes GCC emit calls to
- * these; binary shift-and-subtract division, 32 iterations. */
-struct aeabi_divmod {
-    uint32_t quot;
-    uint32_t rem;
-};
-
-struct aeabi_divmod __aeabi_uidivmod(uint32_t numerator, uint32_t denominator) {
-    struct aeabi_divmod result;
-    result.quot = 0U;
-    result.rem = 0U;
-    if (denominator == 0U) {
-        return result;
-    }
-    uint32_t rem = 0U;
-    uint32_t quot = 0U;
-    for (int i = 31; i >= 0; i--) {
-        rem = (rem << 1) | ((numerator >> (uint32_t)i) & 1U);
-        if (rem >= denominator) {
-            rem -= denominator;
-            quot |= (1U << (uint32_t)i);
-        }
-    }
-    result.quot = quot;
-    result.rem = rem;
-    return result;
-}
-
-uint32_t __aeabi_uidiv(uint32_t numerator, uint32_t denominator) {
-    return __aeabi_uidivmod(numerator, denominator).quot;
-}
-
-uint32_t __aeabi_umod(uint32_t numerator, uint32_t denominator) {
-    return __aeabi_uidivmod(numerator, denominator).rem;
-}
+/* AEABI unsigned division helpers live in src/arch/arm1176/aeabi_div.S:
+ * they must use the RTABI register convention (r0=num, r1=den ->
+ * r0=quot, r1=rem).  A C definition returning struct aeabi_divmod
+ * silently gets a hidden result pointer in r0 under AAPCS and
+ * corrupts/aborts on the first %x/%u - see aeabi_div.S header and
+ * docs/BRINGUP.md (Binary B no-connect root cause).  Do not
+ * reintroduce C definitions of __aeabi_uidivmod/__aeabi_uidiv/
+ * __aeabi_umod here. */
 
 int log_has_pending(void) {
     return (s_dma_busy || s_head != s_tail) ? 1 : 0;

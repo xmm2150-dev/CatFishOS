@@ -1,10 +1,9 @@
 /*
  * icu.h - ICU interrupt controller driver (0xE0000000).
  *
- * Register facts: docs/icu_0xE0000000.md (level A by code).  Vectors are
- * high (ITCM 0xFFFF0000): the open_psi agent already installed stub
- * vectors and set SCTLR.V before RAM_EXEC; we only replace the IRQ slot
- * (+0x18) with our dispatcher, the same trick open_psi's icu_probe uses.
+ * Register facts: docs/icu_0xE0000000.md (level A by code).  Exception
+ * vectors live in our own 32-byte aligned SDRAM table (`vector_table` in
+ * exc_handlers.S), activated via CP15 VBAR (c12, c0, 0) with SCTLR.V=0.
  */
 #ifndef OPEN_OS_ICU_H
 #define OPEN_OS_ICU_H
@@ -18,7 +17,7 @@
 
 typedef void (*icu_handler_t)(uint32_t src);
 
-/* Point the ITCM IRQ slot (+0x18) at icu_dispatcher.  Call once. */
+/* Point CP15 VBAR at vector_table and clear SCTLR.V (V=0).  Call once. */
 void icu_install_vector(void);
 
 /* Register handler for a source (1..0x70, the CODE wrapper's range).
@@ -31,12 +30,32 @@ int icu_register(uint32_t src, icu_handler_t handler, uint8_t prio);
 int icu_table_register(uint32_t src, icu_handler_t handler, uint8_t prio);
 void icu_write_priority(uint32_t src);
 
-/* Raw status register +0x474 (vendor enable spins on it before the
- * global enable: IDA form tests bits 31:30).  icu_wait_ready is a
- * bounded version for bring-up: 0 = bits cleared, -1 = timeout
- * (*reg_out receives the last sampled value when non-NULL). */
+/* Raw status register +0x474 (vendor enable spins while bits 1:0
+ * are set: IDA form `(v << 30) != 0`).  icu_wait_ready is a bounded
+ * version for bring-up: 0 = bits cleared, -1 = timeout (*reg_out
+ * receives the last sampled value when non-NULL). */
 uint32_t icu_read_status(void);
 int icu_wait_ready(uint32_t spins, uint32_t *reg_out);
+
+/* Readback helpers for bring-up verification (write -> read pairs
+ * logged in main.c; values feed docs/icu_0xE0000000.md hardware
+ * verification): priority register, mask word, global enable. */
+uint32_t icu_read_priority(uint32_t src);
+uint32_t icu_read_mask_word(uint32_t src);
+/* Raw mask word by index (0..5; src groups beyond the valid
+ * 1..0x70 registration range live in words 4-5). */
+uint32_t icu_read_mask_reg(uint32_t word);
+/* Per-source dispatcher entry counter (incremented in asm before
+ * any handler/threshold work; diagnostic for stage >=5). */
+extern volatile uint32_t icu_dbg_hits[128];
+uint32_t icu_read_global(void);
+/* Active priority register +0x488 (0 = no active interrupt). */
+uint32_t icu_read_active_priority(void);
+/* Priority threshold register +0x470 (low nibble used by dispatcher). */
+uint32_t icu_read_threshold(void);
+/* RAM table accessors for diagnostics: handler address / prio byte. */
+uint32_t icu_table_handler(uint32_t src);
+uint32_t icu_table_prio(uint32_t src);
 
 /* Set/clear the source mask bit (0xE0000000+(src>>5)*4, bit src&31). */
 int icu_enable(uint32_t src);
@@ -48,5 +67,8 @@ void icu_cpu_irq_unmask(int unmask);
 
 /* Current active source (+0x484 & 0xFF); useful in handlers/debugging. */
 uint32_t icu_active_source(void);
+/* Raw +0x484 word (unmasked) for bring-up snapshots: the masked
+ * low byte alone hid the encoding when src read as 31 pre-unmask. */
+uint32_t icu_read_active_source_raw(void);
 
 #endif /* OPEN_OS_ICU_H */

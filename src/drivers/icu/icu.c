@@ -5,6 +5,7 @@
  */
 
 #include "icu.h"
+#include "log.h"
 #include "mmio.h"
 
 #include <stddef.h>
@@ -28,14 +29,40 @@ _Static_assert(sizeof(struct icu_entry) == 8, "icu_entry must stay 8 bytes (disp
 /* Global (not static): referenced by literal in icu_dispatch.S. */
 struct icu_entry icu_table[128];
 
-extern void icu_dispatcher(void);
+extern uint32_t vector_table[];
+
+/* Diagnostic exception capture (exc_handlers.S): kind/SPSR/LR/DFAR
+ * of the most recent Undefined/PrefetchAbort/DataAbort/SWI/FIQ. */
+volatile uint32_t exc_info[4];
+static volatile uint32_t exc_seen;
+
+void exc_report(uint32_t kind, uint32_t spsr, uint32_t lr, uint32_t far) {
+    if (exc_seen != 0U) {
+        for (;;) {}
+    }
+    exc_seen = 1U;
+    exc_info[0] = kind;
+    exc_info[1] = spsr;
+    exc_info[2] = lr;
+    exc_info[3] = far;
+    /* Best effort: ring/log state may itself be the fault site;
+     * the exc_seen guard above prevents recursive reporting. */
+    klogf("[EXC] kind=%u lr=%x spsr=%x far=%x\n", (unsigned)kind,
+          (unsigned)lr, (unsigned)spsr, (unsigned)far);
+    for (uint32_t i = 0U; i < 200000U && log_has_pending(); i++) {
+        log_flush_poll();
+    }
+    for (;;) {}
+}
 
 void icu_install_vector(void) {
-    /* ITCM IRQ slot: ldr pc, [pc, #-4] + literal (open_psi icu_probe). */
-    wr32(0xFFFF0018U, 0xE51FF004U);
-    wr32(0xFFFF001CU, (uint32_t)(uintptr_t)&icu_dispatcher);
+    /* Point CP15 VBAR (c12, c0, 0) at our 32-byte aligned SDRAM vector_table
+     * and clear SCTLR.V (bit 13 = 0) instead of patching open_psi ITCM slots. */
     cp15_drain_write_buffer();
     cp15_inval_icache();
+    cp15_write_vbar((uint32_t)(uintptr_t)vector_table);
+    cp15_write_c1(cp15_read_c1() & ~(1U << 13));
+    cp15_prefetch_flush();
 }
 
 static int icu_src_valid(uint32_t src) {
@@ -71,11 +98,63 @@ uint32_t icu_read_status(void) {
     return rd32(ICU_BASE + 0x474U);
 }
 
+uint32_t icu_read_priority(uint32_t src) {
+    if (icu_src_valid(src) != 0) {
+        return 0U;
+    }
+    return rd32(ICU_PRIO_BASE + src * 4U);
+}
+
+uint32_t icu_read_mask_word(uint32_t src) {
+    if (icu_src_valid(src) != 0) {
+        return 0U;
+    }
+    return rd32(ICU_BASE + (src >> 5) * 4U);
+}
+
+uint32_t icu_read_mask_reg(uint32_t word) {
+    if (word > 5U) {
+        return 0U;
+    }
+    return rd32(ICU_BASE + word * 4U);
+}
+
+volatile uint32_t icu_dbg_hits[128];
+
+uint32_t icu_read_global(void) {
+    return rd32(ICU_GLOBAL_EN);
+}
+
+uint32_t icu_read_active_priority(void) {
+    return rd32(ICU_BASE + 0x488U);
+}
+
+uint32_t icu_read_threshold(void) {
+    return rd32(ICU_THRESHOLD);
+}
+
+uint32_t icu_table_handler(uint32_t src) {
+    if (icu_src_valid(src) != 0) {
+        return 0U;
+    }
+    return icu_table[src].handler;
+}
+
+uint32_t icu_table_prio(uint32_t src) {
+    if (icu_src_valid(src) != 0) {
+        return 0U;
+    }
+    return (uint32_t)icu_table[src].prio;
+}
+
 int icu_wait_ready(uint32_t spins, uint32_t *reg_out) {
+    /* Vendor enable (CODE sub_4018805C) spins while
+     * (MEMORY[0xE0000474] << 30) != 0, i.e. while bits 1:0 of +0x474
+     * are set - not bits 31:30 as previously assumed here. */
     uint32_t v = 0U;
     while (spins != 0U) {
         v = rd32(ICU_BASE + 0x474U);
-        if ((v >> 30) == 0U) {
+        if ((v & 3U) == 0U) {
             if (reg_out != NULL) {
                 *reg_out = v;
             }
@@ -123,9 +202,26 @@ void icu_cpu_irq_unmask(int unmask) {
     } else {
         cpsr |= 0x80U;
     }
-    __asm__ volatile ("msr CPSR_c, %0" :: "r" (cpsr) : "memory");
+    /* Return via the stack, NOT bx lr: a pending IRQ is taken on
+     * the instruction boundary right after the msr clears CPSR.I,
+     * and the dispatcher exit leaves the saved SPSR in lr.  A leaf
+     * `bx lr` here would jump to the CPSR value as an address
+     * (stage-5 hang at unmask, deterministic with a pending
+     * source).  Popping pc from the stack is immune: the IRQ
+     * entry/exit preserves the stack slot. */
+    __asm__ volatile (
+        "stmfd sp!, {lr}\n\t"
+        "msr CPSR_c, %0\n\t"
+        "ldmfd sp!, {pc}\n\t"
+        :: "r" (cpsr)
+        : "memory");
+    __builtin_unreachable();
 }
 
 uint32_t icu_active_source(void) {
     return rd32(ICU_ACTIVE_SRC) & 0xFFU;
+}
+
+uint32_t icu_read_active_source_raw(void) {
+    return rd32(ICU_ACTIVE_SRC);
 }

@@ -319,11 +319,16 @@ static int usb_phy_init(void) {
     for (volatile uint32_t i = 0U; i < 100000U; i++) {}
 
     wr32(USB_PHY_BASE + 0x10U, 0x00000625U);
-    /* Poll the PHY status bit instead of a single sample: right after
-     * the pulse it may not have settled yet (observed: cold init retry
-     * loop spinning forever with no connect on some boots). */
+    /* Poll the PHY status bit instead of the single sample c4f17a9
+     * used: A/B on hardware (same day, interleaved) shows the c4
+     * binary connecting reliably while later builds with the
+     * instruction-identical cold path fail - the sample moment
+     * right after the fixed delay loop is marginal, and code
+     * layout/timing flips it.  Polling removes the sample timing
+     * sensitivity (this was f40bdf2's hunk, reintroduced alone;
+     * warm re-arm stays removed). */
     int rc = -1;
-    for (uint32_t i = 0U; i < 100000U; i++) {
+    for (uint32_t i = 0U; i < 1000000U; i++) {
         if ((rd32(USB_PHY_BASE + 0x144U) & 1U) == 0U) {
             rc = 0;
             break;
@@ -334,76 +339,16 @@ static int usb_phy_init(void) {
     return rc;
 }
 
-/* Force one endpoint to idle: disable if enabled, clear stall/NAK,
- * clear its interrupt bits (agent dwc2_ep_force_idle pattern). */
-static void dwc2_ep_force_idle(uint32_t ctl_reg, uint32_t int_reg) {
-    uint32_t ctl = rd32(ctl_reg);
-    if ((ctl & DEPCTL_EPENA) != 0U) {
-        wr32(ctl_reg, ctl | DEPCTL_EPDIS);
-        for (uint32_t i = 0U; i < 10000U; i++) {
-            if ((rd32(int_reg) & DEPINT_EPDISBLD) != 0U) break;
-        }
-    }
-    ctl = rd32(ctl_reg);
-    ctl &= ~(DEPCTL_EPENA | DEPCTL_EPDIS | DEPCTL_STALL | DEPCTL_SNAK);
-    ctl |= DEPCTL_CNAK;
-    wr32(ctl_reg, ctl);
-    wr32(int_reg, 0xFFFFFFFFU);
-}
-
-/* Warm re-arm for the ram-boot context: Boot ROM + agent already powered
- * the PHY and clocked the core, and the agent soft-disconnected the
- * device before jumping to us (RAM_EXEC).  Reuse that live state like
- * open_psi's warm takeover (mask IRQs, force endpoints idle, flush
- * FIFOs, reconfigure, reconnect, arm EP0) - but skip the agent's
- * "ROM session alive" checks (address/disconnect state differ here)
- * and let the host enumerate from scratch after we reconnect.
- * Returns -1 when the core is not present (caller falls back cold). */
-static int usb_warm_init(void) {
+int usb_log_init(void) {
     if (rd32(DWC2_GSNPSID) != DWC2_GSNPSID_EXPECTED) {
         return -1;
     }
-
-    wr32(DWC2_GINTMSK, 0U);
-    wr32(DWC2_DAINTMSK, 0U);
-    wr32(DWC2_GAHBCFG, (rd32(DWC2_GAHBCFG) & ~1U) | GAHBCFG_DMAEN);
-
-    dwc2_ep_force_idle(DWC2_DOEPCTL(0U), DWC2_DOEPINT(0U));
-    dwc2_ep_force_idle(DWC2_DIEPCTL(0U), DWC2_DIEPINT(0U));
-    dwc2_ep_force_idle(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP));
-
-    dwc2_flush_rx_fifo();
-    dwc2_flush_tx_fifo(0x10U);
-
-    wr32(DWC2_GINTSTS, 0xFFFFFFFFU);
-    for (uint32_t i = 0U; i <= LOG_IN_EP; i++) {
-        wr32(DWC2_DIEPINT(i), 0xFFFFFFFFU);
-        wr32(DWC2_DOEPINT(i), 0xFFFFFFFFU);
-    }
-
-    dwc2_configure_fifos();
-
-    wr32(DWC2_GINTSTS, 0xFFFFFFFFU);
-    for (uint32_t i = 0U; i <= LOG_IN_EP; i++) {
-        wr32(DWC2_DIEPINT(i), 0xFFFFFFFFU);
-        wr32(DWC2_DOEPINT(i), 0xFFFFFFFFU);
-    }
-
-    /* Reconnect: the host will bus-reset and enumerate us from scratch. */
-    wr32(DWC2_DCTL, rd32(DWC2_DCTL) & ~DCTL_SFTDISCON);
-
-    g_configured = 0U;
-    ep0_arm_setup();
-    return 0;
-}
-
-static int usb_cold_init(void) {
-    if (rd32(DWC2_GSNPSID) != DWC2_GSNPSID_EXPECTED) {
-        return -1;
-    }
-    if (usb_phy_init() != 0) {
-        return -1;
-    }
+    /* PHY pulse is best-effort in the ram-boot context: ROM+agent
+     * already powered the PHY, and on later builds the +0x144 bit
+     * apparently never clears (poll exhausts, cold init exits here
+     * and the connect step is never reached - pullup stays off
+     * forever).  Do not gate connect on the sample result. */
+    (void)usb_phy_init();
     usb_pmu_afe_phy_power();
 
     wr32(DWC2_GUSBCFG, rd32(DWC2_GUSBCFG) | (1U << 6)); /* FS PHY before reset */
@@ -443,17 +388,6 @@ static int usb_cold_init(void) {
     g_configured = 0U;
     ep0_arm_setup();
     return 0;
-}
-
-int usb_log_init(void) {
-    /* Ram-boot context: agent left the core clocked/configured and
-     * soft-disconnected - warm re-arm is the proven path there (agent
-     * uses it for every Boot ROM handover).  Cold PHY pulse sequence
-     * remains as fallback for a dead/absent core state. */
-    if (usb_warm_init() == 0) {
-        return 0;
-    }
-    return usb_cold_init();
 }
 
 int usb_is_configured(void) {

@@ -1,0 +1,83 @@
+/*
+ * exc_handlers.S - VBAR exception vector table and diagnostic handlers.
+ *
+ * Installed via CP15 VBAR (c12, c0, 0) with SCTLR.V=0 using a 32-byte
+ * aligned vector table in SDRAM instead of patching open_psi's ITCM
+ * slots at 0xFFFF0000.
+ *
+ * Each handler records kind/SPSR/raw LR (and DFAR/IFAR where
+ * applicable) then calls exc_report() in C, which logs best-effort
+ * and spins forever.  Returning via retry (the agent stub's
+ * `subs pc, lr, #8` on every slot) re-executes the faulting
+ * instruction forever - that is what turned every early bug into
+ * a silent hang with no log line (see docs/BRINGUP.md).
+ */
+
+    .section .vectors, "ax"
+    .global vector_table
+    .align 5
+vector_table:
+    ldr     pc, [pc, #24]       /* +0x00 Reset */
+    ldr     pc, [pc, #24]       /* +0x04 Undefined Instruction */
+    ldr     pc, [pc, #24]       /* +0x08 Supervisor Call (SWI) */
+    ldr     pc, [pc, #24]       /* +0x0C Prefetch Abort */
+    ldr     pc, [pc, #24]       /* +0x10 Data Abort */
+    nop                         /* +0x14 Reserved */
+    ldr     pc, [pc, #24]       /* +0x18 IRQ */
+    ldr     pc, [pc, #24]       /* +0x1C FIQ */
+    .word   _start              /* +0x20 */
+    .word   exc_undefined       /* +0x24 */
+    .word   exc_swi             /* +0x28 */
+    .word   exc_pabort          /* +0x2C */
+    .word   exc_dabort          /* +0x30 */
+    .word   0                   /* +0x34 */
+    .word   icu_dispatcher      /* +0x38 */
+    .word   exc_fiq             /* +0x3C */
+
+    .section .text.exc, "ax"
+    .global exc_undefined
+    .global exc_swi
+    .global exc_pabort
+    .global exc_dabort
+    .global exc_fiq
+    .align 3
+
+exc_undefined:
+    /* kind=1; LR_und = undefined instruction address + 4 */
+    mrs     r1, SPSR
+    mov     r2, lr
+    mov     r3, #0
+    mov     r0, #1
+    b       exc_report
+    .align 3
+exc_pabort:
+    /* kind=2; IFAR (CP15 c6,c0,2 on ARM1176JZF-S) = faulting instruction address */
+    mrs     r1, SPSR
+    mov     r2, lr
+    mrc     p15, 0, r3, c6, c0, 2
+    mov     r0, #2
+    b       exc_report
+    .align 3
+exc_dabort:
+    /* kind=3; DFAR (CP15 c6,c0,0) = faulting data address */
+    mrs     r1, SPSR
+    mov     r2, lr
+    mrc     p15, 0, r3, c6, c0, 0
+    mov     r0, #3
+    b       exc_report
+    .align 3
+exc_swi:
+    /* kind=4; LR_svc = instruction after SWI */
+    mrs     r1, SPSR
+    mov     r2, lr
+    mov     r3, #0
+    mov     r0, #4
+    b       exc_report
+    .align 3
+exc_fiq:
+    /* kind=5; LR_fiq = return address + 4 */
+    mrs     r1, SPSR
+    mov     r2, lr
+    mov     r3, #0
+    mov     r0, #5
+    b       exc_report

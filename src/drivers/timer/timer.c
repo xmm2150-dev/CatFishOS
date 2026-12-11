@@ -43,14 +43,15 @@ uint32_t timer_poll_read_view(void) {
 }
 
 /* CAPCOM register group used by CODE capcom_timer.c:
- *   0xE4000080 + 0x00 block base word (sub_401419B4 returns it)
- *   0xE4000084 IRQ-enable bits per channel (FUN_40141b10: |= 1<<chan)
+ *   0xE4000080 group base word (sub_401419B4 returns it)
+ *   0xE4000084 IRQ-enable bits per channel (FUN_40141b10: |= 1<<chan),
+ *              bit8 = master enable (sub_40141B00/sub_402092AA)
  *   0xE400008C ack (write 1<<chan, FUN_401419cc) / start (0x100 bit)
- * Channel period/config registers are NOT decoded yet.
- * TODO(capcom): decode channel config block (regs at +0x50+n*4 and the
- * +0x80 group) from CODE FUN_4014183C/sub_4014174C before relying on
- * periodic timer IRQs; until then capcom_timer0_start() only sets the
- * start bit exactly like stock sub_401419B4 does. */
+ *   0xE4000014/0x18 per-channel mode nibbles (sub_40141A5C: =4)
+ *   0xE4000050+n*4 period/compare value (sub_40141B64)
+ *   0xE4000010/0x04 global control, 0xE4000040/0x44 (sub_401419F8)
+ * Period value calibration (counter clock) is pending hardware
+ * measurement via the [TICK] poll= timestamps (see main.c). */
 
 #define CAPCOM_GRP80_BASE  (CAPCOM_BASE + 0x80U)
 #define CAPCOM_IRQ_EN      (CAPCOM_GRP80_BASE + 0x04U)
@@ -76,8 +77,72 @@ void capcom_ack(uint32_t chan) {
     wr32(CAPCOM_ACK_START, 1U << chan);
 }
 
+uint32_t capcom_read_reg(uint32_t offset) {
+    return rd32(CAPCOM_BASE + offset);
+}
+
 uint32_t capcom_timer0_start(void) {
     uint32_t v = rd32(CAPCOM_ACK_START);
     wr32(CAPCOM_ACK_START, (v & 0xFFFFFEFFU) | 0x100U);
     return rd32(CAPCOM_GRP80_BASE);
+}
+
+/* CAPCOM_GRP80_BASE is 0xE4000080; register offsets from CAPCOM_BASE. */
+int capcom_clc_enable(void) {
+    /* CODE sub_40130414(0xE4000000, 0) -> sub_40209288:
+     * write 0x100 to CAPCOM_CLC (+0x00), poll bits [15:8] != 0
+     * up to 0x2710 iterations. */
+    wr32(CAPCOM_BASE + 0x00U, 0x100U);
+    for (uint32_t i = 0U; i < 0x2710U; i++) {
+        if (((rd32(CAPCOM_BASE + 0x00U) >> 8) & 0xFFU) != 0U) {
+            return 0;
+        }
+    }
+    return -1;
+}
+
+void capcom_hw_init(void) {
+    /* sub_402092AA(base, 0): clear +0x84 bits[8:0] (all channel
+     * enables + overflow bit 8) - vendor does this inside a critical
+     * section; callers here run with CPU IRQs still masked. */
+    wr32(CAPCOM_BASE + 0x84U, rd32(CAPCOM_BASE + 0x84U) & ~0x1FFU);
+    wr32(CAPCOM_BASE + 0x10U, (rd32(CAPCOM_BASE + 0x10U) & ~8U) | 8U);
+    wr32(CAPCOM_BASE + 0x04U, (rd32(CAPCOM_BASE + 0x04U) & ~0x10U) | 0x10U);
+    wr32(CAPCOM_BASE + 0x10U, (rd32(CAPCOM_BASE + 0x10U) & ~7U) | 1U);
+    wr32(CAPCOM_BASE + 0x44U, rd32(CAPCOM_BASE + 0x44U) & 0xFFFF0000U);
+    wr32(CAPCOM_BASE + 0x40U, rd32(CAPCOM_BASE + 0x40U) & 0xFFFF0000U);
+    wr32(CAPCOM_BASE + 0x10U, (rd32(CAPCOM_BASE + 0x10U) & ~0x40U) | 0x40U);
+}
+
+void capcom_channel7_configure(void) {
+    /* sub_40141AD0: clear channel-7 IRQ enable bit while configuring. */
+    capcom_irq_enable(7U, 0);
+    /* sub_40141A5C: mode nibble for hw channel 7 = 4, in +0x18[15:12]. */
+    wr32(CAPCOM_BASE + 0x18U,
+         (rd32(CAPCOM_BASE + 0x18U) & ~(0xFU << 12)) | (4U << 12));
+    /* Clear all pending channel/overflow flags before arming. */
+    wr32(CAPCOM_BASE + 0x8CU, 0x1FFU);
+}
+
+void capcom_channel7_start(uint32_t delta) {
+    /* Seed compare deadline at 0xE400006C from live 16-bit counter +0x40,
+     * ack channel 7 (1<<7 in +0x8C), and enable only bit 7 in +0x84
+     * (bit 8 is timer overflow IRQ enable in CODE sub_401416CC). */
+    uint32_t now = rd32(CAPCOM_BASE + 0x40U) & 0xFFFFU;
+    wr32(CAPCOM_BASE + 0x6CU, (now + delta) & 0xFFFFU);
+    wr32(CAPCOM_BASE + 0x8CU, 1U << 7);
+    capcom_irq_enable(7U, 1);
+}
+
+void capcom_channel7_service(uint32_t delta) {
+    /* Ack channel 7 (and overflow bit 8 if somehow set), then advance
+     * the absolute 16-bit compare deadline; snap forward if now is
+     * already at or past next so a missed tick never wraps ~16 s. */
+    wr32(CAPCOM_BASE + 0x8CU, (1U << 7) | (1U << 8));
+    uint32_t now = rd32(CAPCOM_BASE + 0x40U) & 0xFFFFU;
+    uint32_t next = (rd32(CAPCOM_BASE + 0x6CU) + delta) & 0xFFFFU;
+    if (((now - next) & 0xFFFFU) < 0x8000U) {
+        next = (now + delta) & 0xFFFFU;
+    }
+    wr32(CAPCOM_BASE + 0x6CU, next);
 }

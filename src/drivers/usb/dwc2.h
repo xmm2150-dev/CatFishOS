@@ -29,4 +29,9 @@ int dwc2_bulk_in_start(const void *buf, uint32_t len);
 /* 1 = transfer complete (EP interrupt cleared), 0 = still pending. */
 int dwc2_bulk_in_done(void);
 
+/* Force the log EP back to idle (disable, clear, re-enable with DATA0).
+ * Recovery path when a transfer wedges and never completes; the caller
+ * owns dropping the chunk that was in flight. */
+void dwc2_bulk_in_abort(void);
+
 #endif /* OPEN_OS_DWC2_H */

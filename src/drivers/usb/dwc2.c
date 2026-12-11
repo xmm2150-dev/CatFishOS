@@ -56,6 +56,7 @@
 #define DEPCTL_EPENA        (1U << 31)
 #define EP_TYPE_BULK        (2U << 18)
 #define DIEPINT_XFERCOMPL   (1U << 0)
+#define DEPINT_EPDISBLD     (1U << 1)
 #define DOEPINT_XFERCOMPL   (1U << 0)
 #define DOEPINT_SETUP       (1U << 3)
 
@@ -389,6 +390,24 @@ int dwc2_bulk_in_start(const void *buf, uint32_t len) {
     ctl &= ~(DEPCTL_STALL | DEPCTL_EPDIS | DEPCTL_SNAK);
     wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
     return 0;
+}
+
+void dwc2_bulk_in_abort(void) {
+    /* Force EP1 idle (agent dwc2_ep_force_idle pattern), then re-enable
+     * it with a fresh DATA0 toggle via dwc2_enable_log_ep(). */
+    uint32_t ctl = rd32(DWC2_DIEPCTL(LOG_IN_EP));
+    if ((ctl & DEPCTL_EPENA) != 0U) {
+        wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl | DEPCTL_EPDIS);
+        for (uint32_t i = 0U; i < 10000U; i++) {
+            if ((rd32(DWC2_DIEPINT(LOG_IN_EP)) & DEPINT_EPDISBLD) != 0U) break;
+        }
+    }
+    ctl = rd32(DWC2_DIEPCTL(LOG_IN_EP));
+    ctl &= ~(DEPCTL_EPENA | DEPCTL_EPDIS | DEPCTL_STALL | DEPCTL_SNAK);
+    ctl |= DEPCTL_CNAK;
+    wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl);
+    wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
+    dwc2_enable_log_ep();
 }
 
 int dwc2_bulk_in_done(void) {

@@ -24,8 +24,13 @@ static volatile uint32_t s_timer0_ticks;
  * bulk-IN completion is polled, so a few bare flush calls right after
  * klogf() would not move anything. */
 static void flush_lines(void) {
+    /* NOTE: do not call usb_poll_ep0() before log_flush_poll() here.
+     * open_psi usb.c documents (verified on hardware) that polling EP0
+     * first can disrupt a just-started bulk transfer when its
+     * ENUMDONE/USBRST handling reconfigures FIFOs; dwc2_bulk_in_done()
+     * already polls EP0 after the DIEPINT check.  A hardware run wedged
+     * exactly between two log lines through this path - see BRINGUP. */
     for (uint32_t i = 0U; i < 200000U; i++) {
-        usb_poll_ep0();
         log_flush_poll();
     }
 }
@@ -129,8 +134,10 @@ void kmain(void) {
     uint32_t iter = 0U;
     int capcom_started = 0;
     for (;;) {
-        usb_poll_ep0();
+        /* DIEPINT (inside log_flush_poll) before EP0 poll - same
+         * ordering rule as flush_lines() above. */
         log_flush_poll();
+        usb_poll_ep0();
 
         if (!capcom_started) {
             /* One-shot, from thread context and only after the loop is

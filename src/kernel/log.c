@@ -31,6 +31,12 @@ static uint32_t s_dropped_bytes;
 static uint8_t s_dma_buf[LOG_DMA_BYTES] __attribute__((aligned(4)));
 static uint32_t s_dma_len;
 static int s_dma_busy;
+static uint32_t s_busy_polls;
+
+/* A bulk-IN transfer that never completes must not wedge the log (and,
+ * through flush loops, the boot path) forever: after this many polls
+ * the chunk is dropped and the endpoint is force-reset to idle. */
+#define LOG_BUSY_POLL_LIMIT 5000000U
 
 void log_init(void) {
     s_head = 0U;
@@ -38,6 +44,7 @@ void log_init(void) {
     s_dropped_bytes = 0U;
     s_dma_len = 0U;
     s_dma_busy = 0;
+    s_busy_polls = 0U;
 }
 
 uint32_t log_dropped_lines(void) {
@@ -183,6 +190,16 @@ void log_flush_poll(void) {
             s_tail += s_dma_len;
             s_dma_len = 0U;
             s_dma_busy = 0;
+            s_busy_polls = 0U;
+        } else if (++s_busy_polls > LOG_BUSY_POLL_LIMIT) {
+            /* Wedged transfer: drop this chunk, reset the endpoint,
+             * keep logging subsequent lines instead of stalling. */
+            dwc2_bulk_in_abort();
+            s_dropped_bytes += s_dma_len;
+            s_tail += s_dma_len;
+            s_dma_len = 0U;
+            s_dma_busy = 0;
+            s_busy_polls = 0U;
         }
         return;
     }

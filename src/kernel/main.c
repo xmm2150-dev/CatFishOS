@@ -16,6 +16,7 @@
 #include "dwc2.h"
 #include "icu.h"
 #include "log.h"
+#include "mmio.h"
 #include "timer.h"
 
 static volatile uint32_t s_timer0_ticks;
@@ -30,7 +31,7 @@ static void flush_lines(void) {
      * ENUMDONE/USBRST handling reconfigures FIFOs; dwc2_bulk_in_done()
      * already polls EP0 after the DIEPINT check.  A hardware run wedged
      * exactly between two log lines through this path - see BRINGUP. */
-    for (uint32_t i = 0U; i < 200000U; i++) {
+    for (uint32_t i = 0U; i < 200000U && log_has_pending(); i++) {
         log_flush_poll();
     }
 }
@@ -49,8 +50,13 @@ static void on_capcom_timer0(uint32_t src) {
 }
 
 void kmain(void) {
+    uint32_t cpsr_at_entry;
+    __asm__ volatile ("mrs %0, CPSR" : "=r" (cpsr_at_entry));
+    uint32_t sctlr_at_entry = cp15_read_c1();
+
     log_init();
-    klogf("[BOOT] open_os kmain, log ring ready\n");
+    klogf("[BOOT] open_os kmain cpsr=%x sctlr=%x\n",
+          (unsigned)cpsr_at_entry, (unsigned)sctlr_at_entry);
 
     while (usb_log_init() != 0) {
         /* Core/PHY not responding: retry the cold init.  The log line

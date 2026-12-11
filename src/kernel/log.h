@@ -19,4 +19,7 @@ void log_flush_poll(void);
 /* Log lines dropped because the ring was full (diagnostic counter). */
 uint32_t log_dropped_lines(void);
 
+/* 1 while ring data is waiting or a bulk-IN transfer is in flight. */
+int log_has_pending(void);
+
 #endif /* OPEN_OS_LOG_H */

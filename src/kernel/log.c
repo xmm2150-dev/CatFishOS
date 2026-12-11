@@ -36,7 +36,7 @@ static uint32_t s_busy_polls;
 /* A bulk-IN transfer that never completes must not wedge the log (and,
  * through flush loops, the boot path) forever: after this many polls
  * the chunk is dropped and the endpoint is force-reset to idle. */
-#define LOG_BUSY_POLL_LIMIT 5000000U
+#define LOG_BUSY_POLL_LIMIT 200000U
 
 void log_init(void) {
     s_head = 0U;
@@ -184,6 +184,10 @@ uint32_t __aeabi_umod(uint32_t numerator, uint32_t denominator) {
     return __aeabi_uidivmod(numerator, denominator).rem;
 }
 
+int log_has_pending(void) {
+    return (s_dma_busy || s_head != s_tail) ? 1 : 0;
+}
+
 void log_flush_poll(void) {
     if (s_dma_busy) {
         if (dwc2_bulk_in_done()) {
@@ -194,12 +198,15 @@ void log_flush_poll(void) {
         } else if (++s_busy_polls > LOG_BUSY_POLL_LIMIT) {
             /* Wedged transfer: drop this chunk, reset the endpoint,
              * keep logging subsequent lines instead of stalling. */
+            uint32_t dropped_len = s_dma_len;
             dwc2_bulk_in_abort();
             s_dropped_bytes += s_dma_len;
             s_tail += s_dma_len;
             s_dma_len = 0U;
             s_dma_busy = 0;
             s_busy_polls = 0U;
+            klogf("[LOG] wedged chunk dropped len=%u total_dropped=%u\n",
+                  (unsigned)dropped_len, (unsigned)s_dropped_bytes);
         }
         return;
     }

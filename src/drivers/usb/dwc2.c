@@ -1,5 +1,5 @@
 /*
- * dwc2.c - DWC2 USB device for the open_os log transport.
+ * dwc2.c - DWC2 USB device for the CatFishOS log transport.
  *
  * Adapted from open_psi/src/usb.c by the same tree: PHY/PMU-AFE power
  * sequence, core reset/config, FIFO setup, EP0 handling and DMA bulk-IN
@@ -100,10 +100,10 @@ static const uint8_t s_cfg_desc[25] = {
 };
 
 static const uint8_t s_str0_desc[4] = { 4, 0x03, 0x09, 0x04 };
-/* "open_os" = 7 chars -> bLength 2 + 2*7 = 16 (no trailing NUL in a
+/* "CatFishOS" = 9 chars -> bLength 2 + 2*9 = 20 (no trailing NUL in a
  * UTF-16LE string descriptor). */
-static const uint8_t s_str1_desc[16] = {
-    16, 0x03, 'o',0,'p',0,'e',0,'n',0,'_',0,'o',0,'s',0
+static const uint8_t s_str1_desc[20] = {
+    20, 0x03, 'C',0,'a',0,'t',0,'F',0,'i',0,'s',0,'h',0,'O',0,'S',0
 };
 static const uint8_t s_str2_desc[26] = {
     26, 0x03, 'X',0,'M',0,'M',0,'2',0,'1',0,'5',0,'0',0,' ',0,'L',0,'O',0,'G',0

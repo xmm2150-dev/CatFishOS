@@ -6,8 +6,8 @@
  * framebuffers and peripheral descriptors.  Persistent allocations only
  * (no kfree() yet).
  */
-#ifndef OPEN_OS_MM_H
-#define OPEN_OS_MM_H
+#ifndef CATFISHOS_MM_H
+#define CATFISHOS_MM_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -25,4 +25,4 @@ size_t mm_total_bytes(void);
 void mm_zero(void *dst, size_t len);
 void mm_copy(void *dst, const void *src, size_t len);
 
-#endif /* OPEN_OS_MM_H */
+#endif /* CATFISHOS_MM_H */

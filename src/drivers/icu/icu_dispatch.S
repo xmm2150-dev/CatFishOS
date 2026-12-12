@@ -1,5 +1,5 @@
 /*
- * icu_dispatch.S - ICU IRQ dispatcher for open_os, CODE semantics.
+ * icu_dispatch.S - ICU IRQ dispatcher for CatFishOS, CODE semantics.
  *
  * Entry/exit skeleton adapted from the boot-stage dispatcher
  * (psi_ram.bin+0xE05C, identical in EBL/tag_0c), but the exit path

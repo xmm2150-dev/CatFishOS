@@ -1,5 +1,5 @@
 /*
- * main.c - open_os kernel entry (kmain), called from start.S after stacks/BSS.
+ * main.c - CatFishOS kernel entry (kmain), called from start.S after stacks/BSS.
  *
  * Inherited state from open_psi_ram (RAM_EXEC): SDRAM initialized,
  * D-cache off, MMU off, CPU in SVC32 with IRQ/FIQ masked, USB
@@ -15,6 +15,7 @@
  */
 
 #include "dwc2.h"
+#include "fbcon.h"
 #include "icu.h"
 #include "irq.h"
 #include "lcd.h"
@@ -53,7 +54,7 @@ void kmain(void) {
     }
     irq_enable();
 
-    klog_info("[BOOT] open_os ready (vbar=%x, %uHz tick, heap=%u MiB)\n",
+    klog_info("[BOOT] CatFishOS ready (vbar=%x, %uHz tick, heap=%u MiB)\n",
               (unsigned)cp15_read_vbar(),
               (unsigned)TIME_HZ,
               (unsigned)(mm_free_bytes() / (1024U * 1024U)));
@@ -62,19 +63,36 @@ void kmain(void) {
              (unsigned)cp15_read_c1(), (unsigned)mm_total_bytes());
 
     /* LCD panel bring-up.  Stage 1 is a read-only probe (own log stage
-     * markers, no MMIO writes): docs/LCD.md §10 step 1, run one stage at
-     * a time per docs/BRINGUP.md because an access to an unclocked block
-     * hangs the AHB with no recoverable timeout.  Panel init (lcd_init)
-     * is wired in the next run, after this probe's log is reviewed. */
+     * markers, no MMIO writes).  Then wire kernel delay + SDRAM framebuffer
+     * before calling lcd_init() (staged by LCD_BRINGUP_STEP in Makefile). */
     if (lcd_bringup_probe() != LCD_OK) {
         klog_err("[LCD] probe failed, continuing without panel\n");
     }
+    lcd_set_delay_hook(msleep);
+    uint16_t *lcd_fb = (uint16_t *)kmalloc_aligned(LCD_FRAMEBUFFER_BYTES, 32U);
+    if (lcd_fb != NULL) {
+        lcd_attach_framebuffer(lcd_fb);
+        klog_dbg("[LCD] fb attached @%x (%uB)\n",
+                 (unsigned)(uintptr_t)lcd_fb, (unsigned)LCD_FRAMEBUFFER_BYTES);
+    } else {
+        klog_err("[LCD] fb alloc failed, continuing with direct PIO\n");
+    }
+    if (lcd_init() == LCD_OK) {
+#if LCD_BRINGUP_STEP >= 5 && LCD_BRINGUP_STEP != 9
+        if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
+            klog_info("[FBCON] 30x40 console active\n");
+        }
+#endif
+    } else {
+        klog_err("[LCD] panel bring-up incomplete (see step above)\n");
+    }
+    log_flush_sync(200000U);
 
     uint32_t last_hb_tick = 0U;
     for (;;) {
         log_service_or_wfi();
 
-        if (OPEN_OS_DEBUG) {
+        if (CATFISHOS_DEBUG) {
             uint32_t now = time_ticks();
             if ((uint32_t)(now - last_hb_tick) >= (TIME_HZ * 5U)) {
                 last_hb_tick = now;

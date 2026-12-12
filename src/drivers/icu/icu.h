@@ -5,8 +5,8 @@
  * vectors live in our own 32-byte aligned SDRAM table (`vector_table` in
  * exc_handlers.S), activated via CP15 VBAR (c12, c0, 0) with SCTLR.V=0.
  */
-#ifndef OPEN_OS_ICU_H
-#define OPEN_OS_ICU_H
+#ifndef CATFISHOS_ICU_H
+#define CATFISHOS_ICU_H
 
 #include <stdint.h>
 
@@ -80,4 +80,4 @@ uint32_t icu_active_source(void);
  * low byte alone hid the encoding when src read as 31 pre-unmask. */
 uint32_t icu_read_active_source_raw(void);
 
-#endif /* OPEN_OS_ICU_H */
+#endif /* CATFISHOS_ICU_H */

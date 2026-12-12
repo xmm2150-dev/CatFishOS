@@ -1,8 +1,8 @@
 /*
  * irq.h - CPU IRQ mask/unmask primitives (CPSR.I).
  */
-#ifndef OPEN_OS_IRQ_H
-#define OPEN_OS_IRQ_H
+#ifndef CATFISHOS_IRQ_H
+#define CATFISHOS_IRQ_H
 
 #include <stdint.h>
 
@@ -51,4 +51,4 @@ static inline int irq_enabled(void) {
     return (cpsr & 0x80U) == 0U;
 }
 
-#endif /* OPEN_OS_IRQ_H */
+#endif /* CATFISHOS_IRQ_H */

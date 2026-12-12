@@ -6,8 +6,8 @@
  * c12,c0,0) with SCTLR.V=0 is hardware-verified on PMB8815 (see
  * docs/BRINGUP.md).
  */
-#ifndef OPEN_OS_MMIO_H
-#define OPEN_OS_MMIO_H
+#ifndef CATFISHOS_MMIO_H
+#define CATFISHOS_MMIO_H
 
 #include <stdint.h>
 
@@ -101,4 +101,4 @@ static inline void cp15_write_vbar(uint32_t val) {
     __asm__ volatile ("mcr p15, 0, %0, c12, c0, 0" : : "r" (val) : "memory");
 }
 
-#endif /* OPEN_OS_MMIO_H */
+#endif /* CATFISHOS_MMIO_H */

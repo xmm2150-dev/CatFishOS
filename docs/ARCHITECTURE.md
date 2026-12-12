@@ -1,4 +1,4 @@
-# open_os — архитектура
+# CatFishOS — архитектура
 
 Карта проекта для продолжения разработки без чтения всех исходников.
 Правила запуска и сборки — `../README.md`, журнал железа и диагностики —
@@ -13,7 +13,7 @@ CAPCOM timer0 — см. `BRINGUP.md` и `../README.md`. Период CAPCOM не
 ## Дерево и слои
 
 ```
-open_os/
+CatFishOS/
   Makefile            # сборка + check (запрещённые инструкции)
   linker.ld           # образ в SDRAM 0x60000000, стеки, бюджет 512 КиБ
   README.md           # быстрый старт
@@ -34,8 +34,9 @@ open_os/
       icu/  icu.{c,h}         # ICU: VBAR, таблица, регистрация, enable/global
             icu_dispatch.S    # IRQ-диспетчер (CODE-семантика: порог, EOI +0x480=1)
       timer/ timer.{c,h}      # polling-счётчик 0xE4500000 + CAPCOM0 T0/ch7
-      lcd/  lcd.{c,h}         # LCD ILI9341 (MIPI DBI 0xE1000000): read-only
-                              # bring-up проба (SCU/PMU/CGU/DBI снапшоты)
+      lcd/  lcd.{c,h}         # LCD ILI9341 (MIPI DBI 0xE1000000): probe + DBI_CLC +
+                              # seq A (SMD/BOE) + seq F + RGB565 PIO/FB driver
+            fbcon.{c,h}       # 8x8 ASCII консоль (30x40) поверх LCD фреймбуфера
     kernel/
       main.c          # kmain: инициализация ядра/драйверов и цикл WFI/USB
       log.{c,h}       # кольцевой лог + уровни klog_{err,info,dbg} + USB flush
@@ -60,8 +61,8 @@ open_os/
 
 | Область | Кто хозяин | Что можно |
 |---|---|---|
-| SDRAM `0x60000000–0x6007FFFF` | open_os (образ + стеки ≤512 КиБ) | код, `.vectors` (32-байт выровнен), данные, стеки |
-| SDRAM `0x60100000–0x63E00000` | open_os (`kernel/mm`, 61 МиБ) | `kmalloc_aligned` (фреймбуферы, DMA-буферы; D-cache выкл.) |
+| SDRAM `0x60000000–0x6007FFFF` | CatFishOS (образ + стеки ≤512 КиБ) | код, `.vectors` (32-байт выровнен), данные, стеки |
+| SDRAM `0x60100000–0x63E00000` | CatFishOS (`kernel/mm`, 61 МиБ) | `kmalloc_aligned` (фреймбуферы, DMA-буферы; D-cache выкл.) |
 | SYSRAM `0x00080000–0x000BFFFF` | агент open_psi | **не писать** (код/стеки/буферы агента) |
 | ITCM `0xFFFF0000` | заглушки агента при входе (`SCTLR.V=1`) | **не трогать** (`icu_init` переводит на `VBAR`, `SCTLR.V=0`) |
 | SDRAM staging `0x63F00000` | агент (батч-буферы OFLS) | не использовать |

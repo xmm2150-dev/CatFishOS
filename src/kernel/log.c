@@ -8,6 +8,7 @@
 
 #include "log.h"
 #include "dwc2.h"
+#include "fbcon.h"
 #include "irq.h"
 #include "mm.h"
 #include "mmio.h"
@@ -21,6 +22,7 @@
 static uint8_t s_ring[LOG_RING_BYTES];
 static uint32_t s_head;
 static uint32_t s_tail;
+static uint32_t s_fb_tail;
 static uint32_t s_dropped_bytes;
 
 static uint8_t s_dma_buf[LOG_DMA_BYTES] __attribute__((aligned(4)));
@@ -36,6 +38,7 @@ static uint32_t s_busy_polls;
 void log_init(void) {
     s_head = 0U;
     s_tail = 0U;
+    s_fb_tail = 0U;
     s_dropped_bytes = 0U;
     s_dma_len = 0U;
     s_dma_busy = 0;
@@ -157,9 +160,51 @@ void klogf(const char *fmt, ...) {
  * reintroduce C definitions of __aeabi_uidivmod/__aeabi_uidiv/
  * __aeabi_umod here. */
 
+static void log_drain_fbcon(void) {
+    if (!fbcon_is_ready()) {
+        return;
+    }
+    char chunk[128];
+    int rendered = 0;
+
+    for (;;) {
+        uint32_t flags = irq_save();
+        uint32_t avail = s_head - s_fb_tail;
+        if (avail > LOG_RING_BYTES) {
+            s_fb_tail = s_head - LOG_RING_BYTES;
+            avail = LOG_RING_BYTES;
+        }
+        if (avail == 0U) {
+            irq_restore(flags);
+            break;
+        }
+        uint32_t n = (avail < (uint32_t)sizeof(chunk)) ? avail : (uint32_t)sizeof(chunk);
+        uint32_t off = s_fb_tail % LOG_RING_BYTES;
+        uint32_t first = LOG_RING_BYTES - off;
+        if (first >= n) {
+            mm_copy(chunk, &s_ring[off], n);
+        } else {
+            mm_copy(chunk, &s_ring[off], first);
+            mm_copy(&chunk[first], &s_ring[0], n - first);
+        }
+        s_fb_tail += n;
+        irq_restore(flags);
+
+        for (uint32_t i = 0U; i < n; i++) {
+            fbcon_putc(chunk[i]);
+        }
+        rendered = 1;
+    }
+
+    if (rendered) {
+        (void)fbcon_flush();
+    }
+}
+
 int log_has_pending(void) {
     uint32_t flags = irq_save();
-    int pending = (s_dma_busy || s_head != s_tail) ? 1 : 0;
+    int pending = (s_dma_busy || s_head != s_tail ||
+                   (fbcon_is_ready() && s_head != s_fb_tail)) ? 1 : 0;
     irq_restore(flags);
     return pending;
 }
@@ -181,6 +226,8 @@ void log_service_or_wfi(void) {
 }
 
 void log_flush_poll(void) {
+    log_drain_fbcon();
+
     if (s_dma_busy) {
         if (dwc2_bulk_in_done()) {
             uint32_t flags = irq_save();

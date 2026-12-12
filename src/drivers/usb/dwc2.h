@@ -1,12 +1,12 @@
 /*
- * dwc2.h - DWC2 USB device (log transport) for open_os.
+ * dwc2.h - DWC2 USB device (log transport) for CatFishOS.
  *
  * Minimal vendor-class device: EP0 control + one bulk-IN endpoint (EP1)
  * used as the kernel log sink.  Cold PHY/core init adapted from
  * open_psi/src/usb.c (same author tree); descriptors are ours.
  */
-#ifndef OPEN_OS_DWC2_H
-#define OPEN_OS_DWC2_H
+#ifndef CATFISHOS_DWC2_H
+#define CATFISHOS_DWC2_H
 
 #include <stdint.h>
 
@@ -41,4 +41,4 @@ int dwc2_bulk_in_done(void);
  * owns dropping the chunk that was in flight. */
 void dwc2_bulk_in_abort(void);
 
-#endif /* OPEN_OS_DWC2_H */
+#endif /* CATFISHOS_DWC2_H */

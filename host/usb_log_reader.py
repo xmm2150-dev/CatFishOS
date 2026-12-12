@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""usb_log_reader.py - host side of the open_os USB log transport.
+"""usb_log_reader.py - host side of the CatFishOS USB log transport.
 
-Finds the open_os vendor device (058b:0041, bulk IN EP 0x81) and prints
+Finds the CatFishOS vendor device (058b:0041, bulk IN EP 0x81) and prints
 everything it sends.  Requires pyusb:  pip install pyusb
 
 Usage:
@@ -10,9 +10,9 @@ Usage:
 Workflow: start this reader first (it retries until the device appears
 and survives disconnect/re-enumeration), then in another terminal boot
 the OS:
-    openifwd ram-boot -p usb -i dwdtoolsrc/open_os/build/open_os.bin \
+    openifwd ram-boot -p usb -i dwdtoolsrc/CatFishOS/build/CatFishOS.bin \
         --addr 0x60000000 --entry 0x60000000
-After RAM_EXEC the agent soft-disconnects USB and open_os re-enumerates
+After RAM_EXEC the agent soft-disconnects USB and CatFishOS re-enumerates
 as the log device; this reader picks it up and streams [BOOT]/[USB]/
 [ICU]/[TICK] lines.  On Windows the device needs a WinUSB driver
 (e.g. via Zadig) before pyusb can claim it - Linux needs none (vendor
@@ -67,7 +67,7 @@ def stream(dev):
 
 
 def main() -> int:
-    print("[*] waiting for open_os USB log device 058b:0041 ...", file=sys.stderr)
+    print("[*] waiting for CatFishOS USB log device 058b:0041 ...", file=sys.stderr)
     while True:
         dev = find_device()
         try:

@@ -2,14 +2,14 @@
  * log.h - kernel log: formatted lines into a ring buffer, flushed to the
  * USB bulk-IN log endpoint from thread context (never from ISR context).
  */
-#ifndef OPEN_OS_LOG_H
-#define OPEN_OS_LOG_H
+#ifndef CATFISHOS_LOG_H
+#define CATFISHOS_LOG_H
 
 #include <stdarg.h>
 #include <stdint.h>
 
-#ifndef OPEN_OS_DEBUG
-#define OPEN_OS_DEBUG 0
+#ifndef CATFISHOS_DEBUG
+#define CATFISHOS_DEBUG 0
 #endif
 
 void log_init(void);
@@ -24,7 +24,7 @@ void kvlogf(const char *fmt, va_list ap);
  *   klog_dbg  - verbose bring-up / trace diagnostics (DEBUG=1 only) */
 #define klog_err(...)  klogf(__VA_ARGS__)
 #define klog_info(...) klogf(__VA_ARGS__)
-#define klog_dbg(...)  do { if (OPEN_OS_DEBUG) { klogf(__VA_ARGS__); } } while (0)
+#define klog_dbg(...)  do { if (CATFISHOS_DEBUG) { klogf(__VA_ARGS__); } } while (0)
 
 /* Main-loop step: start/drain one USB IN transfer for buffered log data. */
 void log_flush_poll(void);
@@ -42,4 +42,4 @@ uint32_t log_dropped_lines(void);
 /* 1 while ring data is waiting or a bulk-IN transfer is in flight. */
 int log_has_pending(void);
 
-#endif /* OPEN_OS_LOG_H */
+#endif /* CATFISHOS_LOG_H */

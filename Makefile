@@ -1,9 +1,9 @@
-# open_os - bare-metal OS scaffold for PMB8815 / XMM2150 (GT-S5222).
+# CatFishOS - bare-metal OS scaffold for PMB8815 / XMM2150 (GT-S5222).
 # RAM-boot payload: loaded into SDRAM by open_psi_ram (RAM_WRITE/RAM_EXEC),
-# run via: openifwd ram-boot -p usb -i build/open_os.bin --addr 0x60000000
+# run via: openifwd ram-boot -p usb -i build/CatFishOS.bin --addr 0x60000000
 #
-# Build: make -C dwdtoolsrc/open_os        (from repo root)
-# Check: make -C dwdtoolsrc/open_os check  (forbidden-instruction scan)
+# Build: make -C dwdtoolsrc/CatFishOS        (from repo root)
+# Check: make -C dwdtoolsrc/CatFishOS check  (forbidden-instruction scan)
 # Layout rules: docs/ARCHITECTURE.md (layers, folder map, dependency rules).
 
 CROSS_COMPILE ?= arm-none-eabi-
@@ -22,9 +22,18 @@ INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel \
              -Isrc/drivers/lcd
 # Verbose debug logs & bring-up diagnostics (0=clean kernel logs, 1=verbose)
 DEBUG ?= 0
+# LCD bring-up staging: 0=probe only, 1=+CGU/DBI_CLC, 2=+DBI device_init,
+# 3=+LCD_RST, 4=+panel read probe, 5=+seq A, 6=+window/test pattern (default),
+# 9=diagnostic DBI_CLC + low-reg dump + 7-reg write-scan.
+LCD_BRINGUP_STEP ?= 6
+LCD_PANEL_BOE ?= 0
+LCD_SKIP_BACKLIGHT ?= 0
 CFLAGS    := $(CPUFLAGS) -O2 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
              -nostdlib -fno-stack-protector -ffunction-sections -fdata-sections \
-             -DOPEN_OS_DEBUG=$(DEBUG) \
+             -DCATFISHOS_DEBUG=$(DEBUG) \
+             -DLCD_BRINGUP_STEP=$(LCD_BRINGUP_STEP) \
+             -DLCD_PANEL_BOE_DEFAULT=$(LCD_PANEL_BOE) \
+             -DLCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT) \
              $(INCDIRS) -MMD -MP
 ASFLAGS   := $(CPUFLAGS) $(INCDIRS) -MMD -MP
 LDFLAGS   := -T linker.ld -nostdlib --gc-sections --no-warn-rwx-segments
@@ -44,14 +53,15 @@ SRCS_C := src/kernel/main.c src/kernel/log.c \
           src/drivers/usb/dwc2.c \
           src/drivers/icu/icu.c \
           src/drivers/timer/timer.c \
-          src/drivers/lcd/lcd.c
+          src/drivers/lcd/lcd.c \
+          src/drivers/lcd/fbcon.c
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/time.o \
         $(BUILD_DIR)/mm.o $(BUILD_DIR)/panic.o \
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
-        $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o
+        $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o
 
-all: $(BUILD_DIR)/open_os.bin
+all: $(BUILD_DIR)/CatFishOS.bin
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -62,22 +72,36 @@ $(BUILD_DIR)/%.o: %.S | $(BUILD_DIR)
 $(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/open_os.elf: $(OBJS) linker.ld
+$(BUILD_DIR)/CatFishOS.elf: $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
-$(BUILD_DIR)/open_os.bin: $(BUILD_DIR)/open_os.elf
+# Record which LCD_BRINGUP_STEP this image was built with.  Without it a
+# later `make` with the default step silently overwrites build/CatFishOS.bin
+# and the next ram-boot flashes the wrong staging level - that happened
+# once (2026-12-12): step 9 was built, then a default build replaced it and
+# the diagnostic image never ran.  `make step` prints this.
+$(BUILD_DIR)/CatFishOS.bin: $(BUILD_DIR)/CatFishOS.elf
 	$(OBJCOPY) -O binary $< $@
+	@echo "$(LCD_BRINGUP_STEP)" > $(BUILD_DIR)/step.txt
+
+# Print the staging level stored in build/ next to the image.
+step:
+	@if [ -f $(BUILD_DIR)/step.txt ]; then \
+		echo "build/CatFishOS.bin was built with LCD_BRINGUP_STEP=$$(cat $(BUILD_DIR)/step.txt)"; \
+	else \
+		echo "no $(BUILD_DIR)/step.txt - rebuild before flashing"; \
+	fi
 
 # AGENTS.md §1/§7 forbidden ARMv6T2/ARMv7 mnemonics must never appear in the
 # image.  This is a blunt grep over objdump output; a hit fails the build.
-check: $(BUILD_DIR)/open_os.elf
+check: $(BUILD_DIR)/CatFishOS.elf
 	@$(OBJDUMP) -d $< | grep -Eiq '\b(movw|movt|bfc|bfi|ubfx|sbfx|rbit|mls|dmb|dsb|isb|sdiv|udiv|ldrexb|strexb|ldrexh|strexh)\b' \
-		&& { echo "[-] forbidden instruction found in open_os.elf (see AGENTS.md §1/§7)"; \
+		&& { echo "[-] forbidden instruction found in CatFishOS.elf (see AGENTS.md §1/§7)"; \
 		     $(OBJDUMP) -d $< | grep -Ei '\b(movw|movt|bfc|bfi|ubfx|sbfx|rbit|mls|dmb|dsb|isb|sdiv|udiv|ldrexb|strexb|ldrexh|strexh)\b' | head -n 20; exit 1; } \
 		|| echo "[+] check: no forbidden ARMv6T2/ARMv7 instructions"
 	@size $<
 
-dis: $(BUILD_DIR)/open_os.elf
+dis: $(BUILD_DIR)/CatFishOS.elf
 	$(OBJDUMP) -d $<
 
 clean:
@@ -86,4 +110,4 @@ clean:
 DEPS := $(shell find $(BUILD_DIR) -name '*.d' 2>/dev/null)
 -include $(DEPS)
 
-.PHONY: all check dis clean
+.PHONY: all check dis clean step

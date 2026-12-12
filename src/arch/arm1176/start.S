@@ -1,5 +1,5 @@
 /*
- * start.S - _start for the open_os RAM-boot payload (SDRAM 0x60000000).
+ * start.S - _start for the CatFishOS RAM-boot payload (SDRAM 0x60000000).
  *
  * Entered via a plain BL from open_psi_ram (RAM_EXEC): CPU is in
  * SVC mode, D-cache off, MMU off, IRQs/FIQs masked.  Sets up per-mode

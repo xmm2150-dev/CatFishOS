@@ -12,8 +12,8 @@
  * prescaler T0I=7 gives f_poll/64 = 406,250 Hz on the 16-bit +0x40
  * counter; the ch7 deadline step is TIME_CAPCOM_DELTA (kernel/time.h).
  */
-#ifndef OPEN_OS_TIMER_H
-#define OPEN_OS_TIMER_H
+#ifndef CATFISHOS_TIMER_H
+#define CATFISHOS_TIMER_H
 
 #include <stdint.h>
 
@@ -64,4 +64,4 @@ void capcom_channel7_start(uint32_t delta);
  * in internal timer mode (T0M=0, T0I=7, hardware-verified). */
 void capcom_channel7_service(uint32_t delta);
 
-#endif /* OPEN_OS_TIMER_H */
+#endif /* CATFISHOS_TIMER_H */

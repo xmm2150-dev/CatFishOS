@@ -1,4 +1,4 @@
-# open_os — bare-metal OS scaffold for PMB8815 / XMM2150 (GT-S5222)
+# CatFishOS — bare-metal OS scaffold for PMB8815 / XMM2150 (GT-S5222)
 
 Рабочая база для постепенного написания своей ОС: драйверы добавляются
 по одному слоями (`docs/ARCHITECTURE.md`), проверка — только RAM-boot
@@ -17,15 +17,15 @@
 ## Как запускать (ram-boot)
 
 ```bash
-make -C dwdtoolsrc/open_os            # сборка (чистые логи), артефакт build/open_os.bin
-make -C dwdtoolsrc/open_os DEBUG=1    # сборка с verbose-логами (klog_dbg + heartbeat)
-make -C dwdtoolsrc/open_os check      # + скан запрещённых инструкций (AGENTS §1/§7)
+make -C dwdtoolsrc/CatFishOS            # сборка (чистые логи), артефакт build/CatFishOS.bin
+make -C dwdtoolsrc/CatFishOS DEBUG=1    # сборка с verbose-логами (klog_dbg + heartbeat)
+make -C dwdtoolsrc/CatFishOS check      # + скан запрещённых инструкций (AGENTS §1/§7)
 
 # терминал 1 (лог): ждёт устройство 058b:0041, переживает переподключения
-python3 dwdtoolsrc/open_os/host/usb_log_reader.py
+python3 dwdtoolsrc/CatFishOS/host/usb_log_reader.py
 
 # терминал 2 (загрузка и запуск ОС в SDRAM):
-openifwd ram-boot -p usb -i dwdtoolsrc/open_os/build/open_os.bin \
+openifwd ram-boot -p usb -i dwdtoolsrc/CatFishOS/build/CatFishOS.bin \
     --addr 0x60000000 --entry 0x60000000
 ```
 
@@ -43,8 +43,9 @@ src/platform/       mmio.h — аксессоры MMIO/CP15, cpu_wfi, базы �
 src/drivers/usb/    dwc2.{c,h} — DWC2 device, EP0 enumeration, bulk-IN EP1 (лог)
 src/drivers/icu/    icu.{c,h}, icu_dispatch.S — ICU: VBAR, таблица, EOI +0x480=1
 src/drivers/timer/  timer.{c,h} — polling-счётчик 0xE4500000, CAPCOM0 T0/ch7
-src/drivers/lcd/    lcd.{c,h} — LCD ILI9341 (MIPI DBI 0xE1000000),
-                    пока только read-only bring-up проба (SCU/PMU/CGU/DBI)
+src/drivers/lcd/    lcd.{c,h} — LCD ILI9341 (MIPI DBI 0xE1000000, backlight PCL 0x84,
+                                battery guard PCL 0x90), по умолчанию LCD_BRINGUP_STEP=6
+                    fbcon.{c,h} — 8x8 ASCII консоль (30x40) поверх фреймбуфера
 src/kernel/         main.c, log.{c,h}, time.{c,h}, mm.{c,h}, irq.h, panic.{c,h}
 host/               usb_log_reader.py — хост-ридер лога (pyusb)
 ```

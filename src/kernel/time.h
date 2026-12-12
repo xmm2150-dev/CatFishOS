@@ -1,8 +1,8 @@
 /*
  * time.h - kernel system tick (100 Hz CAPCOM ch7) and microsecond delays.
  */
-#ifndef OPEN_OS_TIME_H
-#define OPEN_OS_TIME_H
+#ifndef CATFISHOS_TIME_H
+#define CATFISHOS_TIME_H
 
 #include <stdint.h>
 
@@ -29,4 +29,4 @@ void msleep(uint32_t ms);
  * (started by time_init()); returns early if the counter never moves. */
 void udelay(uint32_t us);
 
-#endif /* OPEN_OS_TIME_H */
+#endif /* CATFISHOS_TIME_H */

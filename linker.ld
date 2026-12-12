@@ -1,4 +1,4 @@
-/* open_os - linker script for RAM-boot payload in SDRAM.
+/* CatFishOS - linker script for RAM-boot payload in SDRAM.
  *
  * Loaded by open_psi_ram via OFLS4 RAM_WRITE/RAM_EXEC (see README.md):
  * entry _start at 0x60000000, called as a plain C function from the agent
@@ -44,6 +44,7 @@ SECTIONS
         KEEP(*(.text.time_*))
         KEEP(*(.text.uptime_*))
         KEEP(*(.text.lcd_*))
+        KEEP(*(.text.fbcon_*))
         KEEP(*(.text.udelay))
         KEEP(*(.text.msleep))
         KEEP(*(.text.panic*))
@@ -89,7 +90,7 @@ SECTIONS
     /* Keep kernel image + stacks inside the first 512 KiB of SDRAM.
      * Kernel heap uses 0x60100000..0x63E00000 (61 MiB), leaving
      * 0x63F00000..0x63FFFFFF reserved for open_psi OFLS staging. */
-    ASSERT(_stack_svc_top <= 0x60080000, "open_os image exceeds its 512KiB SDRAM budget")
+    ASSERT(_stack_svc_top <= 0x60080000, "CatFishOS image exceeds its 512KiB SDRAM budget")
 
     __heap_start__ = 0x60100000;
     __heap_end__   = 0x63E00000;

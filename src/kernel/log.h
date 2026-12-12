@@ -1,22 +1,42 @@
 /*
  * log.h - kernel log: formatted lines into a ring buffer, flushed to the
- * USB bulk-IN log endpoint from the main loop (never from ISR context).
+ * USB bulk-IN log endpoint from thread context (never from ISR context).
  */
 #ifndef OPEN_OS_LOG_H
 #define OPEN_OS_LOG_H
 
+#include <stdarg.h>
 #include <stdint.h>
+
+#ifndef OPEN_OS_DEBUG
+#define OPEN_OS_DEBUG 0
+#endif
 
 void log_init(void);
 
 /* printf-lite: %s %d %i %u %x %X %c %% (no floats, no %p by design). */
 void klogf(const char *fmt, ...);
+void kvlogf(const char *fmt, va_list ap);
 
-/* Main-loop step: start/drain one USB IN transfer for buffered log data.
- * Call usb_poll_ep0() adjacency is internal (dwc2_bulk_in_done polls). */
+/* Level-filtered logging helpers:
+ *   klog_err  - errors (always enabled)
+ *   klog_info - normal boot & driver status (always enabled)
+ *   klog_dbg  - verbose bring-up / trace diagnostics (DEBUG=1 only) */
+#define klog_err(...)  klogf(__VA_ARGS__)
+#define klog_info(...) klogf(__VA_ARGS__)
+#define klog_dbg(...)  do { if (OPEN_OS_DEBUG) { klogf(__VA_ARGS__); } } while (0)
+
+/* Main-loop step: start/drain one USB IN transfer for buffered log data. */
 void log_flush_poll(void);
 
-/* Log lines dropped because the ring was full (diagnostic counter). */
+/* Best-effort synchronous drain (boot milestones, panic, exception halt). */
+void log_flush_sync(uint32_t max_polls);
+
+/* Service one USB-log/EP0 step, or sleep via WFI until the next IRQ
+ * when the log ring is empty.  Caller must ensure CPU IRQs are unmasked. */
+void log_service_or_wfi(void);
+
+/* Log bytes dropped because the ring was full or USB endpoint wedged. */
 uint32_t log_dropped_lines(void);
 
 /* 1 while ring data is waiting or a bulk-IN transfer is in flight. */

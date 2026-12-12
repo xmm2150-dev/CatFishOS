@@ -49,9 +49,7 @@ void exc_report(uint32_t kind, uint32_t spsr, uint32_t lr, uint32_t far) {
      * the exc_seen guard above prevents recursive reporting. */
     klogf("[EXC] kind=%u lr=%x spsr=%x far=%x\n", (unsigned)kind,
           (unsigned)lr, (unsigned)spsr, (unsigned)far);
-    for (uint32_t i = 0U; i < 200000U && log_has_pending(); i++) {
-        log_flush_poll();
-    }
+    log_flush_sync(200000U);
     for (;;) {}
 }
 
@@ -63,6 +61,15 @@ void icu_install_vector(void) {
     cp15_write_vbar((uint32_t)(uintptr_t)vector_table);
     cp15_write_c1(cp15_read_c1() & ~(1U << 13));
     cp15_prefetch_flush();
+}
+
+int icu_init(void) {
+    icu_install_vector();
+    if (icu_wait_ready(1000000U, NULL) != 0) {
+        return -1;
+    }
+    icu_global_enable(1);
+    return 0;
 }
 
 static int icu_src_valid(uint32_t src) {

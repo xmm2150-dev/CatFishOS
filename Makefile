@@ -18,35 +18,38 @@ OBJDUMP := $(CROSS_COMPILE)objdump
 ARCH_FLAGS := -mcpu=arm1176jzf-s -marm -march=armv6zk
 CPUFLAGS  := $(ARCH_FLAGS) -mfloat-abi=soft
 INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel \
-             -Isrc/drivers/usb -Isrc/drivers/icu -Isrc/drivers/timer
-# ICU bring-up stage gate (src/kernel/main.c): 0..8, default 8 (full VBAR + CAPCOM).
-ICU_STAGE ?= 8
-# Pullup-first diagnostic (src/kernel/main.c): 0=off (default), 1/2 = spin
-# points for the Binary A/B no-connect incident (docs/BRINGUP.md).
-PULLUP_TEST ?= 0
+             -Isrc/drivers/usb -Isrc/drivers/icu -Isrc/drivers/timer \
+             -Isrc/drivers/lcd
+# Verbose debug logs & bring-up diagnostics (0=clean kernel logs, 1=verbose)
+DEBUG ?= 0
 CFLAGS    := $(CPUFLAGS) -O2 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
              -nostdlib -fno-stack-protector -ffunction-sections -fdata-sections \
-             -DICU_STAGE=$(ICU_STAGE) -DPULLUP_TEST=$(PULLUP_TEST) \
+             -DOPEN_OS_DEBUG=$(DEBUG) \
              $(INCDIRS) -MMD -MP
-ASFLAGS   := $(CPUFLAGS) $(INCDIRS) -DICU_STAGE=$(ICU_STAGE) -MMD -MP
+ASFLAGS   := $(CPUFLAGS) $(INCDIRS) -MMD -MP
 LDFLAGS   := -T linker.ld -nostdlib --gc-sections --no-warn-rwx-segments
 
 BUILD_DIR := build
 
 # Layered sources (docs/ARCHITECTURE.md): arch -> platform -> drivers -> kernel.
 # Flat objects in build/ (basenames unique across layers); VPATH finds sources.
-VPATH := src/arch/arm1176 src/kernel src/drivers/usb src/drivers/icu src/drivers/timer
+VPATH := src/arch/arm1176 src/kernel src/drivers/usb src/drivers/icu \
+         src/drivers/timer src/drivers/lcd
 SRCS_S := src/arch/arm1176/start.S \
           src/arch/arm1176/aeabi_div.S \
           src/arch/arm1176/exc_handlers.S \
           src/drivers/icu/icu_dispatch.S
 SRCS_C := src/kernel/main.c src/kernel/log.c \
+          src/kernel/time.c src/kernel/mm.c src/kernel/panic.c \
           src/drivers/usb/dwc2.c \
           src/drivers/icu/icu.c \
-          src/drivers/timer/timer.c
-OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o \
+          src/drivers/timer/timer.c \
+          src/drivers/lcd/lcd.c
+OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
+        $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/time.o \
+        $(BUILD_DIR)/mm.o $(BUILD_DIR)/panic.o \
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
-        $(BUILD_DIR)/timer.o
+        $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o
 
 all: $(BUILD_DIR)/open_os.bin
 

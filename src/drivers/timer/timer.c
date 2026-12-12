@@ -50,8 +50,15 @@ uint32_t timer_poll_read_view(void) {
  *   0xE4000014/0x18 per-channel mode nibbles (sub_40141A5C: =4)
  *   0xE4000050+n*4 period/compare value (sub_40141B64)
  *   0xE4000010/0x04 global control, 0xE4000040/0x44 (sub_401419F8)
- * Period value calibration (counter clock) is pending hardware
- * measurement via the [TICK] poll= timestamps (see main.c). */
+ * Period/clock (decoded, hardware-verified 2026-12-11, BRINGUP.md):
+ * internal T0 mode with prescaler T0I=7 -> f_poll/64 = 406,250 Hz on the
+ * 16-bit +0x40 counter, so the ch7 deadline step 4063 (time.h
+ * TIME_CAPCOM_DELTA) is 99.988 Hz ~ 100 Hz.
+ * timer_poll_sync() is deliberately NOT called on the ram-boot path: the
+ * agent already started/synced the 0xE4500000 counter (open_psi board.c
+ * skips it under PSI_RAM) and stopping it would break udelay(), so
+ * time_init() only re-arms it via timer_poll_start().  The sync helper
+ * stays for the future standalone-boot path. */
 
 #define CAPCOM_GRP80_BASE  (CAPCOM_BASE + 0x80U)
 #define CAPCOM_IRQ_EN      (CAPCOM_GRP80_BASE + 0x04U)

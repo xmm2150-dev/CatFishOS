@@ -1,11 +1,10 @@
 /*
  * start.S - _start for the open_os RAM-boot payload (SDRAM 0x60000000).
  *
- * Entered via a plain BL from the open_psi agent (RAM_EXEC): CPU is in
- * SVC mode, D-cache off, MMU off, high vectors (ITCM) already installed
- * by the agent.  We only (re)own the stack pointers, zero .bss and call
- * kmain().  Exception vectors stay the agent's ITCM stubs; the IRQ slot
- * is replaced later by icu_install_vector() (see icu.c).
+ * Entered via a plain BL from open_psi_ram (RAM_EXEC): CPU is in
+ * SVC mode, D-cache off, MMU off, IRQs/FIQs masked.  Sets up per-mode
+ * stack pointers, zeroes .bss, and calls kmain().  icu_init() later
+ * installs VBAR (c12,c0,0) pointing to vector_table with SCTLR.V=0.
  */
 
     .section .text.boot, "ax"

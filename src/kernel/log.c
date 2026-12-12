@@ -8,20 +8,15 @@
 
 #include "log.h"
 #include "dwc2.h"
+#include "irq.h"
+#include "mm.h"
+#include "mmio.h"
 
 #include <stdarg.h>
 #include <stddef.h>
 
-/* No libc in this tree (README rule): hand-rolled copy, no memcpy call. */
-static void copy_bytes(uint8_t *dst, const uint8_t *src, uint32_t n) {
-    for (uint32_t i = 0U; i < n; i++) {
-        dst[i] = src[i];
-    }
-}
-
 #define LOG_RING_BYTES   16384U
 #define LOG_DMA_BYTES    512U
-#define LOG_LINE_MAX     192U
 
 static uint8_t s_ring[LOG_RING_BYTES];
 static uint32_t s_head;
@@ -101,9 +96,8 @@ static void ring_put_i32(int32_t v) {
     }
 }
 
-void klogf(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
+void kvlogf(const char *fmt, va_list ap) {
+    uint32_t flags = irq_save();
     for (const char *p = fmt; *p != '\0'; p++) {
         if (*p != '%') {
             ring_putc(*p);
@@ -144,6 +138,13 @@ void klogf(const char *fmt, ...) {
                 break;
         }
     }
+    irq_restore(flags);
+}
+
+void klogf(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    kvlogf(fmt, ap);
     va_end(ap);
 }
 
@@ -157,32 +158,58 @@ void klogf(const char *fmt, ...) {
  * __aeabi_umod here. */
 
 int log_has_pending(void) {
-    return (s_dma_busy || s_head != s_tail) ? 1 : 0;
+    uint32_t flags = irq_save();
+    int pending = (s_dma_busy || s_head != s_tail) ? 1 : 0;
+    irq_restore(flags);
+    return pending;
+}
+
+void log_flush_sync(uint32_t max_polls) {
+    for (uint32_t i = 0U; i < max_polls && log_has_pending(); i++) {
+        log_flush_poll();
+    }
+}
+
+void log_service_or_wfi(void) {
+    if (log_has_pending()) {
+        log_flush_poll();
+        usb_poll_ep0();
+    } else {
+        usb_poll_ep0();
+        cpu_wfi();
+    }
 }
 
 void log_flush_poll(void) {
     if (s_dma_busy) {
         if (dwc2_bulk_in_done()) {
+            uint32_t flags = irq_save();
             s_tail += s_dma_len;
             s_dma_len = 0U;
             s_dma_busy = 0;
             s_busy_polls = 0U;
+            irq_restore(flags);
         } else if (++s_busy_polls > LOG_BUSY_POLL_LIMIT) {
             /* Wedged transfer: drop this chunk, reset the endpoint,
              * keep logging subsequent lines instead of stalling. */
             uint32_t dropped_len = s_dma_len;
             dwc2_bulk_in_abort();
+            uint32_t flags = irq_save();
             s_dropped_bytes += s_dma_len;
             s_tail += s_dma_len;
             s_dma_len = 0U;
             s_dma_busy = 0;
             s_busy_polls = 0U;
+            irq_restore(flags);
             klogf("[LOG] wedged chunk dropped len=%u total_dropped=%u\n",
                   (unsigned)dropped_len, (unsigned)s_dropped_bytes);
         }
         return;
     }
+
+    uint32_t flags = irq_save();
     if (!usb_is_configured() || s_head == s_tail) {
+        irq_restore(flags);
         return;
     }
 
@@ -191,12 +218,14 @@ void log_flush_poll(void) {
     uint32_t off = s_tail % LOG_RING_BYTES;
     uint32_t first = LOG_RING_BYTES - off;
     if (first >= n) {
-        copy_bytes(s_dma_buf, &s_ring[off], n);
+        mm_copy(s_dma_buf, &s_ring[off], n);
     } else {
-        copy_bytes(s_dma_buf, &s_ring[off], first);
-        copy_bytes(&s_dma_buf[first], &s_ring[0], n - first);
+        mm_copy(s_dma_buf, &s_ring[off], first);
+        mm_copy(&s_dma_buf[first], &s_ring[0], n - first);
     }
     s_dma_len = n;
+    irq_restore(flags);
+
     if (dwc2_bulk_in_start(s_dma_buf, n) == 0) {
         s_dma_busy = 1;
     } else {

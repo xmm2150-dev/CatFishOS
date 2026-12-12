@@ -5,6 +5,11 @@
 `BRINGUP.md` в этом каталоге. Аппаратные ограничения всего репозитория —
 `AGENTS.md` корня (разделы 1, 7 обязательны здесь без исключений).
 
+**Дата сверки: 2026-12-11.** Статус: каркас ядра/драйверов рабочий;
+аппаратно подтверждены (ram-boot) VBAR `CP15 c12,c0,0`, регистрация ICU и
+CAPCOM timer0 — см. `BRINGUP.md` и `../README.md`. Период CAPCOM не
+расшифрован (TODO в `timer.c`).
+
 ## Дерево и слои
 
 ```
@@ -20,26 +25,34 @@ open_os/
   src/
     arch/arm1176/
       start.S         # точка входа: стеки мод, BSS, вызов kmain
+      exc_handlers.S  # таблица VBAR (.vectors) и обработчики Und/SWI/PAbt/DAbt/FIQ
+      aeabi_div.S     # RTABI деление __aeabi_uidivmod/__aeabi_uidiv/__aeabi_umod
     platform/
-      mmio.h          # rd32/wr32, CP15-хелперы, базы SoC-блоков
+      mmio.h          # rd32/wr32/rd16/wr16/rd8/wr8, cpu_wfi, CP15-хелперы, базы SoC
     drivers/
       usb/  dwc2.{c,h}        # DWC2 device: PHY/core init, EP0, bulk-IN EP1 (лог)
-      icu/  icu.{c,h}         # ICU: таблица, регистрация, enable/global
-            icu_dispatch.S    # IRQ-диспетчер (ассемблерная реплика boot-stage)
-      timer/ timer.{c,h}      # polling-счётчик 0xE4500000 + CAPCOM ch0
+      icu/  icu.{c,h}         # ICU: VBAR, таблица, регистрация, enable/global
+            icu_dispatch.S    # IRQ-диспетчер (CODE-семантика: порог, EOI +0x480=1)
+      timer/ timer.{c,h}      # polling-счётчик 0xE4500000 + CAPCOM0 T0/ch7
+      lcd/  lcd.{c,h}         # LCD ILI9341 (MIPI DBI 0xE1000000): read-only
+                              # bring-up проба (SCU/PMU/CGU/DBI снапшоты)
     kernel/
-      main.c          # kmain: порядок инициализации и главный цикл
-      log.{c,h}       # кольцевой лог + printf-lite, flush из главного цикла
+      main.c          # kmain: инициализация ядра/драйверов и цикл WFI/USB
+      log.{c,h}       # кольцевой лог + уровни klog_{err,info,dbg} + USB flush
+      time.{c,h}      # 100 Гц системный тик, uptime_ms, msleep, udelay
+      mm.{c,h}        # физический аллокатор в SDRAM (0x60100000..0x63E00000)
+      irq.h           # критические секции CPSR.I (irq_save/irq_restore)
+      panic.{c,h}     # panic() + KASSERT(): дамп в USB и останов CPU
 ```
 
 **Направление зависимостей (только вниз):**
 `kernel → drivers → platform/arch`. Конкретно:
 
-- `arch/` ни от кого не зависит (только символы линкера и `kmain`);
+- `arch/` ни от кого не зависит (только символы линкера, `kmain`, `exc_report`, `icu_dispatcher`);
 - `platform/` — только `<stdint.h>`, никаких драйверов;
 - драйверы (`drivers/*`) зависят от `platform/` и, для лога, от `kernel/log.h`;
   **драйверы не включают заголовки друг друга** — связи между ними
-  (например, timer ↔ icu) проводит только `kernel/main.c`;
+  проводит слой `kernel/` (`time.c`, `main.c`);
 - `kernel/` зависит от всех драйверов через их публичные `.h`;
 - `host/` — хост-код, в образ не входит.
 
@@ -47,9 +60,10 @@ open_os/
 
 | Область | Кто хозяин | Что можно |
 |---|---|---|
-| SDRAM `0x60000000…` | open_os (образ ≤512 КиБ по линкеру) | код, `.vectors` (32-байт выровнен), данные, стеки |
+| SDRAM `0x60000000–0x6007FFFF` | open_os (образ + стеки ≤512 КиБ) | код, `.vectors` (32-байт выровнен), данные, стеки |
+| SDRAM `0x60100000–0x63E00000` | open_os (`kernel/mm`, 61 МиБ) | `kmalloc_aligned` (фреймбуферы, DMA-буферы; D-cache выкл.) |
 | SYSRAM `0x00080000–0x000BFFFF` | агент open_psi | **не писать** (код/стеки/буферы агента) |
-| ITCM `0xFFFF0000` | заглушки агента при входе (`SCTLR.V=1`) | **не трогать** (`icu_install_vector` переводит на `VBAR`, `SCTLR.V=0`) |
+| ITCM `0xFFFF0000` | заглушки агента при входе (`SCTLR.V=1`) | **не трогать** (`icu_init` переводит на `VBAR`, `SCTLR.V=0`) |
 | SDRAM staging `0x63F00000` | агент (батч-буферы OFLS) | не использовать |
 | `0x60070000` | агент (MIDR stash, protocol.txt) | не писать |
 
@@ -79,10 +93,12 @@ soft-disconnected, CPU в SVC с замаскированными IRQ/FIQ, high-
 
 - Флаги как у open_psi + `-Werror`; запрещённые ARMv6T2/ARMv7 инструкции
   ловит `make check` (objdump по ELF);
-- без VBAR (CP15 c12), без включения кэшей вслепую, перед DMA — drain
-  write buffer (`c7,c10,4`, DSB не существует на ARMv6KZ);
-- без malloc в ядре: статики, кольцевые буферы, размеры стеков фиксирует линкер;
-- ISR ничего не печатает и не аллоцирует: только счётчик/флаг, работа — в main;
+- без включения D-cache/MMU вслепую; перед DMA — drain write buffer
+  (`c7,c10,4`, DSB не существует на ARMv6KZ);
+- для буферов драйверов (фреймбуферы, DMA) — `kmalloc_aligned()` из
+  `kernel/mm` (`0x60100000..0x63E00000`, без освобождения);
+- ISR ничего не печатает и не аллоцирует: только счётчик/ack в железе;
+  вывод логов и тяжёлая работа — в thread context;
 - факт о железе = ссылка на адрес/доку в комменте; догадка = `/* HYPOTHESIS */`
   или `TODO(имя)` в коде + строка в BRINGUP.md;
 - блоки OneNAND 978–1023 не трогать никогда; тест — только `ram-boot`, не flash.

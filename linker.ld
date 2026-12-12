@@ -20,7 +20,34 @@ SECTIONS
         KEEP(*(.vectors))
     }
 
+    /* Public API sections are link-time roots.  --gc-sections otherwise
+     * silently drops a documented module interface (icu_read_*,
+     * timer_poll_*, capcom_*, kmalloc*, msleep/udelay, log_*,
+     * dwc2_ep0_*) as soon as the current build has no caller for it,
+     * contradicting the "drivers expose their public .h, kernel wires
+     * them" contract in docs/ARCHITECTURE.md.  With -ffunction-sections
+     * each function is its own .text.<name> section, so the prefixes
+     * below pin exactly the documented API (one-shot keep-all of
+     * .text.* would defeat --gc-sections entirely). */
     .text : ALIGN(4) {
+        KEEP(*(.text.icu_*))
+        KEEP(*(.text.timer_*))
+        KEEP(*(.text.capcom_*))
+        KEEP(*(.text.usb_*))
+        KEEP(*(.text.dwc2_*))
+        KEEP(*(.text.mm_*))
+        KEEP(*(.text.kmalloc*))
+        KEEP(*(.text.kzalloc*))
+        KEEP(*(.text.log_*))
+        KEEP(*(.text.klog*))
+        KEEP(*(.text.kvlog*))
+        KEEP(*(.text.time_*))
+        KEEP(*(.text.uptime_*))
+        KEEP(*(.text.lcd_*))
+        KEEP(*(.text.udelay))
+        KEEP(*(.text.msleep))
+        KEEP(*(.text.panic*))
+        KEEP(*(.text.exc_report))
         *(.text*)
     }
 
@@ -59,9 +86,13 @@ SECTIONS
         _stack_svc_top = .;
     }
 
-    /* M0 budget: keep the whole image inside the first 512 KiB of SDRAM
-     * (leaves the rest free for future segments / scatter-like copies). */
+    /* Keep kernel image + stacks inside the first 512 KiB of SDRAM.
+     * Kernel heap uses 0x60100000..0x63E00000 (61 MiB), leaving
+     * 0x63F00000..0x63FFFFFF reserved for open_psi OFLS staging. */
     ASSERT(_stack_svc_top <= 0x60080000, "open_os image exceeds its 512KiB SDRAM budget")
+
+    __heap_start__ = 0x60100000;
+    __heap_end__   = 0x63E00000;
 
     /DISCARD/ : {
         *(.ARM.exidx*)

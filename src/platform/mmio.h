@@ -18,8 +18,15 @@
 #define ICU_BASE        0xE0000000U /* interrupt controller; doc: docs/icu_0xE0000000.md */
 #define CAPCOM_BASE     0xE4000000U /* CAPCOM timer/PWM block */
 #define DWC2_BASE       0xE2200000U /* USB DWC2 OTG core */
-#define USB_PHY_BASE    0xE4800000U /* USB PHY/wrapper glue */
+#define USB_PHY_BASE    0xE4800000U /* USB PHY/wrapper glue; the CGU clock
+                                     * array the LCD/DBI path uses lives at
+                                     * USB_PHY_BASE+0x20 (docs/LCD.md §8 as
+                                     * corrected 2026-12-12: vendor
+                                     * sub_401ECEB8 writes
+                                     * 0xE4800000+4*idx+0x20, see lcd.c) */
 #define PMU_AFE_BASE    0xE4A00000U /* PMU/AFE block (USB PHY power/mux lives here) */
+#define LCD_DBI_BASE    0xE1000000U /* MIPI DBI controller; docs/LCD.md §1/§4
+                                     * (vendor sub_4017C5C8) */
 
 static inline uint32_t rd32(uint32_t addr) {
     return *(volatile uint32_t *)(uintptr_t)addr;
@@ -37,9 +44,22 @@ static inline void wr16(uint32_t addr, uint16_t val) {
     *(volatile uint16_t *)(uintptr_t)addr = val;
 }
 
+static inline uint8_t rd8(uint32_t addr) {
+    return *(volatile uint8_t *)(uintptr_t)addr;
+}
+
+static inline void wr8(uint32_t addr, uint8_t val) {
+    *(volatile uint8_t *)(uintptr_t)addr = val;
+}
+
 /* Compiler barrier: keep MMIO accesses ordered relative to each other. */
 static inline void mmio_barrier(void) {
     __asm__ volatile ("" ::: "memory");
+}
+
+/* ARMv6K Wait For Interrupt: halts core until an enabled IRQ/FIQ arrives. */
+static inline void cpu_wfi(void) {
+    __asm__ volatile ("wfi" ::: "memory");
 }
 
 static inline uint32_t cp15_read_c1(void) {

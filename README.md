@@ -17,7 +17,8 @@
 ## Как запускать (ram-boot)
 
 ```bash
-make -C dwdtoolsrc/open_os            # сборка, артефакт build/open_os.bin
+make -C dwdtoolsrc/open_os            # сборка (чистые логи), артефакт build/open_os.bin
+make -C dwdtoolsrc/open_os DEBUG=1    # сборка с verbose-логами (klog_dbg + heartbeat)
 make -C dwdtoolsrc/open_os check      # + скан запрещённых инструкций (AGENTS §1/§7)
 
 # терминал 1 (лог): ждёт устройство 058b:0041, переживает переподключения
@@ -37,12 +38,14 @@ USB заново поднимает сама ОС (cold-init DWC2/PHY из `open
 ## Структура (кратко; полностью — ARCHITECTURE.md)
 
 ```
-src/arch/arm1176/   start.S — стеки мод, BSS, вызов kmain
-src/platform/       mmio.h — аксессоры MMIO/CP15, базы блоков
+src/arch/arm1176/   start.S, exc_handlers.S (VBAR + [EXC]), aeabi_div.S
+src/platform/       mmio.h — аксессоры MMIO/CP15, cpu_wfi, базы блоков
 src/drivers/usb/    dwc2.{c,h} — DWC2 device, EP0 enumeration, bulk-IN EP1 (лог)
-src/drivers/icu/    icu.{c,h}, icu_dispatch.S — ICU: таблица, регистрация, диспетчер
-src/drivers/timer/  timer.{c,h} — polling-счётчик 0xE4500000, CAPCOM ch0
-src/kernel/         main.c (порядок инициализации, главный цикл), log.{c,h} (кольцевой лог)
+src/drivers/icu/    icu.{c,h}, icu_dispatch.S — ICU: VBAR, таблица, EOI +0x480=1
+src/drivers/timer/  timer.{c,h} — polling-счётчик 0xE4500000, CAPCOM0 T0/ch7
+src/drivers/lcd/    lcd.{c,h} — LCD ILI9341 (MIPI DBI 0xE1000000),
+                    пока только read-only bring-up проба (SCU/PMU/CGU/DBI)
+src/kernel/         main.c, log.{c,h}, time.{c,h}, mm.{c,h}, irq.h, panic.{c,h}
 host/               usb_log_reader.py — хост-ридер лога (pyusb)
 ```
 
@@ -71,7 +74,7 @@ host/               usb_log_reader.py — хост-ридер лога (pyusb)
   вслепую; перед DMA — drain write buffer (`c7,c10,4`);
 - MMIO — только через аксессоры `platform/mmio.h`, с именем и ссылкой на
   источник факта в комменте; догадки — `/* HYPOTHESIS */` / `TODO(имя)`;
-- без malloc в ядре, ISR тонкий (только счётчик/маскировка), лог — кольцевой
-  буфер с выводом из главного цикла;
+- постоянные буферы драйверов (фреймбуферы и т.п.) — через `kmalloc_aligned()`
+  (`kernel/mm.h`); ISR тонкий, лог — кольцевой буфер с выводом из thread context;
 - блоки OneNAND 978–1023 не трогать никогда; тест — только через ram-boot;
   `open_psi` (агент/recovery) под нужды ОС не модифицировать.

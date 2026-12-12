@@ -10,6 +10,7 @@
  */
 
 #include "dwc2.h"
+#include "log.h"
 #include "mmio.h"
 
 #define DWC2_GAHBCFG        (DWC2_BASE + 0x008U)
@@ -62,6 +63,7 @@
 
 #define DWC2_GSNPSID_EXPECTED 0x4F54270AU /* open_psi usb.h: DWC2 v2.70a */
 #define LOG_IN_EP           1U
+#define EP0_MPS             64U
 #define EP0_POLL_TIMEOUT    5000000U
 
 static uint8_t ep0_setup_buf[8] __attribute__((aligned(4)));
@@ -70,6 +72,17 @@ static uint8_t ep0_data_buf[256] __attribute__((aligned(4)));
 static uint32_t g_bulk_mps = 64U;
 static uint32_t g_bulk_mps_shift = 6U;
 static volatile uint32_t g_configured = 0U;
+
+/* EP0 health counters (see dwc2.h); the first timeout is also logged,
+ * so a broken control transfer is visible even with DEBUG=0. */
+static uint32_t s_ep0_timeouts;
+static uint32_t s_ep0_overruns;
+
+static void ep0_timeout(void) {
+    if (s_ep0_timeouts++ == 0U) {
+        klogf("[USB] EP0 transfer timeout (first)\n");
+    }
+}
 
 /* Device descriptor: vendor class, 058b:0041 (same ids as the agent). */
 static const uint8_t s_dev_desc[18] = {
@@ -87,8 +100,10 @@ static const uint8_t s_cfg_desc[25] = {
 };
 
 static const uint8_t s_str0_desc[4] = { 4, 0x03, 0x09, 0x04 };
-static const uint8_t s_str1_desc[18] = {
-    18, 0x03, 'o',0,'p',0,'e',0,'n',0,'_',0,'o',0,'s',0
+/* "open_os" = 7 chars -> bLength 2 + 2*7 = 16 (no trailing NUL in a
+ * UTF-16LE string descriptor). */
+static const uint8_t s_str1_desc[16] = {
+    16, 0x03, 'o',0,'p',0,'e',0,'n',0,'_',0,'o',0,'s',0
 };
 static const uint8_t s_str2_desc[26] = {
     26, 0x03, 'X',0,'M',0,'M',0,'2',0,'1',0,'5',0,'0',0,' ',0,'L',0,'O',0,'G',0
@@ -176,14 +191,24 @@ static void ep0_status_out(void) {
 
     volatile uint32_t t = EP0_POLL_TIMEOUT;
     while (((rd32(DWC2_DOEPINT(0U)) & DOEPINT_XFERCOMPL) == 0U) && --t) {}
+    if (t == 0U) {
+        ep0_timeout();
+    }
     wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
 }
 
 static void ep0_send_data(const void *buf, uint32_t len) {
+    /* All callers pass descriptors <= 26 B (or 0/2 B), but the payload is
+     * staged in ep0_data_buf: never copy past it.  Clamping cannot cut a
+     * real transfer, only a caller bug, which is counted. */
+    if (len > sizeof(ep0_data_buf)) {
+        len = sizeof(ep0_data_buf);
+        s_ep0_overruns++;
+    }
     if (len > 0U && buf != (const void *)ep0_data_buf) {
         safe_memcpy(ep0_data_buf, buf, len);
     }
-    uint32_t pktcnt = (len == 0U) ? 1U : ((len + 63U) / 64U);
+    uint32_t pktcnt = (len == 0U) ? 1U : ((len + EP0_MPS - 1U) / EP0_MPS);
     wr32(DWC2_DIEPINT(0U), 0xFFFFFFFFU);
     wr32(DWC2_DIEPTSIZ(0U), (pktcnt << 19) | (len & 0x7FFFFU));
     wr32(DWC2_DIEPDMA(0U), (uint32_t)(uintptr_t)ep0_data_buf);
@@ -193,6 +218,9 @@ static void ep0_send_data(const void *buf, uint32_t len) {
 
     volatile uint32_t t = EP0_POLL_TIMEOUT;
     while (((rd32(DWC2_DIEPINT(0U)) & DIEPINT_XFERCOMPL) == 0U) && --t) {}
+    if (t == 0U) {
+        ep0_timeout();
+    }
     wr32(DWC2_DIEPINT(0U), 0xFFFFFFFFU);
 }
 
@@ -380,7 +408,7 @@ int usb_log_init(void) {
     gcfg |= (1U << 6) | 0x2400U | 7U;
     wr32(DWC2_GUSBCFG, gcfg);
 
-    wr32(DWC2_DCFG, (rd32(DWC2_DCFG) & ~3U) | 7U); /* DevSpd=3 (FS) */
+    wr32(DWC2_DCFG, (rd32(DWC2_DCFG) & ~3U) | 7U); /* DevSpd=3 (FS) + NZStsOUTHShk, as open_psi usb.c */
     dwc2_configure_fifos();
     wr32(DWC2_GINTSTS, 0xFFFFFFFFU);
     wr32(DWC2_DCTL, rd32(DWC2_DCTL) & ~DCTL_SFTDISCON); /* Connect */
@@ -392,6 +420,14 @@ int usb_log_init(void) {
 
 int usb_is_configured(void) {
     return (g_configured != 0U) ? 1 : 0;
+}
+
+uint32_t dwc2_ep0_timeouts(void) {
+    return s_ep0_timeouts;
+}
+
+uint32_t dwc2_ep0_overruns(void) {
+    return s_ep0_overruns;
 }
 
 int dwc2_bulk_in_start(const void *buf, uint32_t len) {

@@ -22,6 +22,10 @@ typedef void (*icu_handler_t)(uint32_t src);
 /* Point CP15 VBAR at vector_table and clear SCTLR.V (V=0).  Call once. */
 void icu_install_vector(void);
 
+/* Install VBAR vectors, wait ICU ready, and turn on global IRQ enable.
+ * CPU IRQs stay masked until caller invokes irq_enable().  Returns 0 or -1. */
+int icu_init(void);
+
 /* Register handler for a source (1..0x70, the CODE wrapper's range).
  * Writes the priority word at 0xE0000050+src*4.  Returns 0 or -1. */
 int icu_register(uint32_t src, icu_handler_t handler, uint8_t prio);
@@ -47,8 +51,9 @@ uint32_t icu_read_mask_word(uint32_t src);
 /* Raw mask word by index (0..5; src groups beyond the valid
  * 1..0x70 registration range live in words 4-5). */
 uint32_t icu_read_mask_reg(uint32_t word);
-/* Per-source dispatcher entry counter (incremented in asm before
- * any handler/threshold work; diagnostic for stage >=5). */
+/* Per-source dispatcher entry counter (incremented in asm before any
+ * handler/threshold work; in-bounds sources 1..127 only).  Read by the
+ * DEBUG heartbeat in main.c - the ISR itself only increments it. */
 extern volatile uint32_t icu_dbg_hits[128];
 uint32_t icu_read_global(void);
 /* Active priority register +0x488 (0 = no active interrupt). */

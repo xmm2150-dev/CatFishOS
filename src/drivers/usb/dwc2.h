@@ -22,6 +22,13 @@ void usb_poll_ep0(void);
 /* 1 once the host issued SET_CONFIGURATION with our config value. */
 int usb_is_configured(void);
 
+/* EP0 diagnostics: control transfers that never completed before the
+ * poll timeout, and GET_DESCRIPTOR/… payloads longer than the 256-byte
+ * control staging buffer (clamped).  Both are 0 in normal operation and
+ * are surfaced in the DEBUG heartbeat (main.c). */
+uint32_t dwc2_ep0_timeouts(void);
+uint32_t dwc2_ep0_overruns(void);
+
 /* Start one bulk-IN DMA transfer on EP1.  buf must remain valid and
  * untouched until dwc2_bulk_in_done() reports completion. */
 int dwc2_bulk_in_start(const void *buf, uint32_t len);

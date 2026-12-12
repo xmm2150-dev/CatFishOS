@@ -52,17 +52,12 @@ icu_dispatcher:
     ldr     r0, [r3]
     add     r0, r0, #1
     str     r0, [r3]                /* icu_dbg_hits[src]++ (diagnostic) */
-#if ICU_STAGE >= 6
-    /* Full path below.  Only r0-r4 are used before the handler
-     * push/pop block (like the stock dispatcher): r5-r11 are
-     * callee-saved thread registers and must survive entry/exit.
-     * r1 = src*8 offset, r2 = &table[src]. */
     ldr     r3, =icu_table
     mov     r1, r4, lsl #3          /* entry offset = src*8 */
     add     r2, r3, r1              /* r2 = &table[src] */
     ldrb    r0, [r2, #5]            /* prio byte from RAM table (CODE) */
     cmp     r0, #0
-    beq     .Licu_prio0             /* prio 0: mask off, EOI, return */
+    beq     .Licu_prio0             /* prio 0: disable prio, EOI, return */
     ldr     r3, =0xE0000470
     ldr     r1, [r3]                /* r1 = old threshold */
     stmfd   sp!, {r1}
@@ -73,32 +68,17 @@ icu_dispatcher:
     ldr     r1, [r2]                /* handler */
     cmp     r1, #0
     beq     .Licu_skip_call
-#if ICU_STAGE >= 7
     push    {r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, sl, fp, ip, lr}
     mov     r0, r4                  /* arg: source number */
     blx     r1
     pop     {r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, sl, fp, ip, lr}
-#endif
 .Licu_skip_call:
     ldmfd   sp!, {r2}
     ldr     r3, =0xE0000470
     str     r2, [r3]                /* restore threshold */
-#if ICU_STAGE >= 8
-    /* Normal CODE path: peripheral handler acks its own source and
-     * EOI (*0xE0000480 = 1) completes the interrupt without disabling
-     * the source in ICU. */
     b       .Licu_eoi
-#else
-    /* Stage <8 diagnostic: no peripheral ack, so disable by prio=0. */
-    b       .Licu_prio0
-#endif
-#else
-    /* Minimal diagnostic path (stage < 6): no threshold write,
-       no handler call - disable prio + EOI + return only. */
-    b       .Licu_prio0
-#endif
 .Licu_prio0:
-    /* Spurious or stage<8 path: disable source by writing 0 to its
+    /* Spurious or prio==0 path: disable source by writing 0 to its
      * priority register (0xE0000050 + src*4, CODE sub_40187FF8) - never
      * write 0xE0000000..+0x14 (software IRQ trigger). */
     cmp     r4, #112

@@ -7,8 +7,10 @@
  * CAPCOM facts (CODE capcom_timer.c cluster 0x40141xxx):
  * channel regs at 0xE4000050+n*4, IRQ-enable bits at +0x84
  * (base 0xE4000080 group), ack = write (1<<chan) to +0x8C, start =
- * set 0x100 at +0x8C (sub_401419B4).  Period programming registers are
- * NOT yet decoded - see TODO in timer.c.
+ * set 0x100 at +0x8C (sub_401419B4).  Period/clock is decoded AND
+ * hardware-verified (2026-12-11, docs/BRINGUP.md): internal T0 mode with
+ * prescaler T0I=7 gives f_poll/64 = 406,250 Hz on the 16-bit +0x40
+ * counter; the ch7 deadline step is TIME_CAPCOM_DELTA (kernel/time.h).
  */
 #ifndef OPEN_OS_TIMER_H
 #define OPEN_OS_TIMER_H
@@ -23,9 +25,10 @@ int timer_poll_sync(void);
 int timer_poll_start(void);
 int timer_poll_stop(void);
 
-/* Full counter value (+0x20) and view (+0x24 >> 4). Frequency is the
- * ~26 MHz APB-ish clock noted in docs - do not convert to time units
- * until calibrated on hardware (TODO). */
+/* Full counter value (+0x20) and view (+0x24 >> 4).  The counter runs at
+ * 26 MHz (TIME_POLL_HZ in kernel/time.h; hardware-verified against the
+ * CAPCOM +0x40 ratio of exactly 64:1), so full counts convert directly
+ * to microseconds at 26 counts/us. */
 uint32_t timer_poll_read_full(void);
 uint32_t timer_poll_read_view(void);
 

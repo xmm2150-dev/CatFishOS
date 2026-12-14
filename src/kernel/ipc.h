@@ -27,6 +27,7 @@ enum ipc_port_id {
     IPC_PORT_TIMER    = 2,
     IPC_PORT_USB      = 3,
     IPC_PORT_INPUT    = 4,
+    IPC_PORT_SHELL    = 5,
     IPC_PORT_DYN_BASE = 8
 };
 
@@ -54,6 +55,7 @@ enum ipc_msg_type {
     IPC_MSG_KEY_DOWN    = 4,  /* arg[0]=key, arg[1]=1, arg[2]=mask, arg[3]=irq_hits */
     IPC_MSG_KEY_UP      = 5,  /* arg[0]=key, arg[1]=0, arg[2]=mask, arg[3]=irq_hits */
     IPC_MSG_REPLY       = 6,  /* reply payload for IPC_FLAG_EXPECT_REPLY */
+    IPC_MSG_USB_RX      = 7,  /* arg[0]=buffered_bytes on USB Bulk-OUT */
     IPC_MSG_USER_BASE   = 0x100U
 };
 

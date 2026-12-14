@@ -1,0 +1,533 @@
+/*
+ * shell.c - interactive USB debug shell over IPC_PORT_SHELL.
+ *
+ * Host builds can compile this translation unit with -DCATFISHOS_HOST_TEST
+ * to unit-test line editing, parsing, and argument bounds under ASan/UBSan.
+ */
+
+#include "shell.h"
+
+#include "dwc2.h"
+#include "fbcon.h"
+#include "icu.h"
+#include "ipc.h"
+#include "kpd.h"
+#include "lcd.h"
+#include "log.h"
+#include "mm.h"
+#include "mmio.h"
+#include "time.h"
+
+#include <stdint.h>
+
+#define SHELL_LINE_MAX    128U
+#define SHELL_MAX_TOKENS  4U
+#define SHELL_RD_MAX      32U
+
+static char   s_line_buf[SHELL_LINE_MAX];
+static size_t s_line_len;
+static int    s_line_overflow;
+
+#ifdef CATFISHOS_HOST_TEST
+extern uint32_t host_test_mmio_rd32(uint32_t addr);
+extern void     host_test_mmio_wr32(uint32_t addr, uint32_t val);
+extern uint32_t host_test_read_cpsr(void);
+extern uint32_t host_test_read_sctlr(void);
+
+static uint32_t shell_mmio_rd32(uint32_t addr) {
+    return host_test_mmio_rd32(addr);
+}
+static void shell_mmio_wr32(uint32_t addr, uint32_t val) {
+    host_test_mmio_wr32(addr, val);
+}
+static uint32_t shell_read_cpsr(void) {
+    return host_test_read_cpsr();
+}
+static uint32_t shell_read_sctlr(void) {
+    return host_test_read_sctlr();
+}
+#else
+static uint32_t shell_mmio_rd32(uint32_t addr) {
+    return rd32(addr);
+}
+static void shell_mmio_wr32(uint32_t addr, uint32_t val) {
+    wr32(addr, val);
+}
+static uint32_t shell_read_cpsr(void) {
+    uint32_t cpsr;
+    __asm__ volatile ("mrs %0, cpsr" : "=r" (cpsr));
+    return cpsr;
+}
+static uint32_t shell_read_sctlr(void) {
+    return cp15_read_c1();
+}
+#endif
+
+static int str_eq(const char *a, const char *b) {
+    while (*a != '\0' && *b != '\0') {
+        if (*a != *b) {
+            return 0;
+        }
+        a++;
+        b++;
+    }
+    return (*a == '\0' && *b == '\0') ? 1 : 0;
+}
+
+static const char *skip_ws(const char *p) {
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    return p;
+}
+
+static void fmt_hex32(char out[9], uint32_t v) {
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 7; i >= 0; i--) {
+        out[i] = hex[v & 0xFU];
+        v >>= 4;
+    }
+    out[8] = '\0';
+}
+
+static int parse_u32_hex(const char *s, uint32_t *out) {
+    if (s == NULL || *s == '\0') {
+        return -1;
+    }
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        s += 2;
+        if (*s == '\0') {
+            return -1;
+        }
+    }
+    uint32_t val = 0U;
+    uint32_t digits = 0U;
+    for (; *s != '\0'; s++) {
+        uint32_t d;
+        char c = *s;
+        if (c >= '0' && c <= '9') {
+            d = (uint32_t)(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            d = (uint32_t)(c - 'a') + 10U;
+        } else if (c >= 'A' && c <= 'F') {
+            d = (uint32_t)(c - 'A') + 10U;
+        } else {
+            return -1;
+        }
+        if (digits >= 8U) {
+            return -1;
+        }
+        val = (val << 4) | d;
+        digits++;
+    }
+    *out = val;
+    return 0;
+}
+
+static int parse_u32_dec(const char *s, uint32_t *out) {
+    if (s == NULL || *s == '\0') {
+        return -1;
+    }
+    uint32_t val = 0U;
+    for (; *s != '\0'; s++) {
+        if (*s < '0' || *s > '9') {
+            return -1;
+        }
+        uint32_t d = (uint32_t)(*s - '0');
+        if (val > (0xFFFFFFFFU - d) / 10U) {
+            return -1;
+        }
+        val = val * 10U + d;
+    }
+    *out = val;
+    return 0;
+}
+
+static int cmd_help(void) {
+    klogf("[SHELL] commands:\n");
+    klogf("  help                    - list commands\n");
+    klogf("  info                    - system summary (tick, cpu, heap, usb)\n");
+    klogf("  ipc                     - IPC dispatcher counters\n");
+    klogf("  icu [src]               - ICU global state or source 1..127 details\n");
+    klogf("  kpd                     - KPD matrix, IRQ, and SCU clock snapshot\n");
+    klogf("  rd <hex_addr> [count]   - read 1..32 aligned 32-bit words\n");
+    klogf("  wr <hex_addr> <hex_val> - write one aligned 32-bit word\n");
+    klogf("  lcd bl <0..100>         - set LCD backlight percentage\n");
+    klogf("  lcd fill <rgb565_hex>   - fill LCD with 16-bit RGB565 color\n");
+    klogf("  fb clear | <text>       - clear or append line to fbcon\n");
+    return 0;
+}
+
+static int cmd_info(void) {
+    struct ipc_stats st;
+    ipc_get_stats(&st);
+    uint32_t sctlr = shell_read_sctlr();
+    uint32_t cpsr = shell_read_cpsr();
+    uint32_t vec = ((sctlr & (1U << 13)) != 0U) ? ITCM_VECTOR_BASE : 0U;
+
+    klogf("[SHELL] up=%ums ticks=%u vec=%x sctlr=%x cpsr=%x\n",
+          (unsigned)uptime_ms(),
+          (unsigned)time_ticks(),
+          (unsigned)vec,
+          (unsigned)sctlr,
+          (unsigned)cpsr);
+    klogf("[SHELL] heap used=%uB free=%uB total=%uB\n",
+          (unsigned)mm_used_bytes(),
+          (unsigned)mm_free_bytes(),
+          (unsigned)mm_total_bytes());
+    klogf("[SHELL] usb_rx pkts=%u drop=%u ep0_to=%u ep0_ovr=%u log_drop=%u\n",
+          (unsigned)dwc2_rx_packets(),
+          (unsigned)dwc2_rx_dropped(),
+          (unsigned)dwc2_ep0_timeouts(),
+          (unsigned)dwc2_ep0_overruns(),
+          (unsigned)log_dropped_lines());
+    klogf("[SHELL] ipc sent=%u isr=%u disp=%u drop=%u\n",
+          (unsigned)st.sent,
+          (unsigned)st.isr_sent,
+          (unsigned)st.dispatched,
+          (unsigned)st.dropped);
+    return 0;
+}
+
+static int cmd_ipc(void) {
+    struct ipc_stats st;
+    ipc_get_stats(&st);
+    klogf("[SHELL] ipc sent=%u isr=%u disp=%u drop=%u timers=%u wfi=%u\n",
+          (unsigned)st.sent,
+          (unsigned)st.isr_sent,
+          (unsigned)st.dispatched,
+          (unsigned)st.dropped,
+          (unsigned)st.timers_fired,
+          (unsigned)st.wfi_sleeps);
+    return 0;
+}
+
+static int cmd_icu(int argc, char *argv[]) {
+    if (argc == 1) {
+        klogf("[SHELL] icu st=%x act=%u actprio=%u thr=%u glob=%u hits(usb=%u cc0=%u kpd=%u)\n",
+              (unsigned)icu_read_status(),
+              (unsigned)icu_active_source(),
+              (unsigned)icu_read_active_priority(),
+              (unsigned)icu_read_threshold(),
+              (unsigned)icu_read_global(),
+              (unsigned)icu_dbg_hits[ICU_SRC_USB],
+              (unsigned)icu_dbg_hits[ICU_SRC_CAPCOM_CC0],
+              (unsigned)icu_dbg_hits[ICU_SRC_KPD]);
+        return 0;
+    }
+    if (argc != 2) {
+        klogf("[SHELL] err: usage: icu [src]\n");
+        return -1;
+    }
+    uint32_t src = 0U;
+    if (parse_u32_dec(argv[1], &src) != 0 || src == 0U || src >= 128U) {
+        klogf("[SHELL] err: src must be 1..127\n");
+        return -1;
+    }
+    klogf("[SHELL] icu src=%u prio=%x mask=%x hits=%u fn=%x tprio=%u\n",
+          (unsigned)src,
+          (unsigned)icu_read_priority(src),
+          (unsigned)icu_read_mask_word(src),
+          (unsigned)icu_dbg_hits[src],
+          (unsigned)icu_table_handler(src),
+          (unsigned)icu_table_prio(src));
+    return 0;
+}
+
+static int cmd_kpd(void) {
+    uint32_t lo = 0U, hi = 0U;
+    kpd_read_raw(&lo, &hi);
+    klogf("[SHELL] kpd id=%x ctrl=%x mis=%x imsc=%x scan=%x,%x mask=%x irq=%u drop=%u\n",
+          (unsigned)shell_mmio_rd32(KPD_BASE + 0x08U),
+          (unsigned)shell_mmio_rd32(KPD_BASE + 0x10U),
+          (unsigned)shell_mmio_rd32(KPD_BASE + 0x88U),
+          (unsigned)shell_mmio_rd32(KPD_BASE + 0x84U),
+          (unsigned)lo,
+          (unsigned)hi,
+          (unsigned)kpd_pressed_mask(),
+          (unsigned)kpd_irq_count(),
+          (unsigned)kpd_dropped_events());
+    klogf("[SHELL] kpd scu 10a0=%x 10b4=%x 10b8=%x 10c0=%x\n",
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10A0U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B4U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B8U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C0U));
+    return 0;
+}
+
+static int cmd_rd(int argc, char *argv[]) {
+    if (argc < 2 || argc > 3) {
+        klogf("[SHELL] err: usage: rd <hex_addr> [1..32]\n");
+        return -1;
+    }
+    uint32_t addr = 0U;
+    if (parse_u32_hex(argv[1], &addr) != 0 || addr == 0U || (addr & 3U) != 0U) {
+        klogf("[SHELL] err: addr must be non-zero 4-byte aligned hex\n");
+        return -1;
+    }
+    uint32_t count = 1U;
+    if (argc == 3) {
+        if (parse_u32_dec(argv[2], &count) != 0 || count == 0U || count > SHELL_RD_MAX) {
+            klogf("[SHELL] err: count must be 1..32\n");
+            return -1;
+        }
+    }
+    if (addr > 0xFFFFFFFFU - (count - 1U) * 4U) {
+        klogf("[SHELL] err: address wrap\n");
+        return -1;
+    }
+
+    char abuf[9];
+    char vbuf[9];
+    for (uint32_t i = 0U; i < count; i += 4U) {
+        uint32_t row_addr = addr + i * 4U;
+        fmt_hex32(abuf, row_addr);
+        klogf("%s:", abuf);
+        uint32_t n = ((count - i) > 4U) ? 4U : (count - i);
+        for (uint32_t j = 0U; j < n; j++) {
+            uint32_t val = shell_mmio_rd32(row_addr + j * 4U);
+            fmt_hex32(vbuf, val);
+            klogf(" %s", vbuf);
+        }
+        klogf("\n");
+    }
+    return 0;
+}
+
+static int cmd_wr(int argc, char *argv[]) {
+    if (argc != 3) {
+        klogf("[SHELL] err: usage: wr <hex_addr> <hex_val>\n");
+        return -1;
+    }
+    uint32_t addr = 0U;
+    uint32_t val = 0U;
+    if (parse_u32_hex(argv[1], &addr) != 0 || addr == 0U || (addr & 3U) != 0U) {
+        klogf("[SHELL] err: addr must be non-zero 4-byte aligned hex\n");
+        return -1;
+    }
+    if (parse_u32_hex(argv[2], &val) != 0) {
+        klogf("[SHELL] err: invalid hex val\n");
+        return -1;
+    }
+    uint32_t before = shell_mmio_rd32(addr);
+    shell_mmio_wr32(addr, val);
+    uint32_t after = shell_mmio_rd32(addr);
+    char abuf[9], bbuf[9], nbuf[9];
+    fmt_hex32(abuf, addr);
+    fmt_hex32(bbuf, before);
+    fmt_hex32(nbuf, after);
+    klogf("[SHELL] wr %s: %s -> %s\n", abuf, bbuf, nbuf);
+    return 0;
+}
+
+static int cmd_lcd(int argc, char *argv[]) {
+    if (argc != 3) {
+        klogf("[SHELL] err: usage: lcd bl <0..100> | lcd fill <rgb565_hex>\n");
+        return -1;
+    }
+    if (str_eq(argv[1], "bl")) {
+        uint32_t pct = 0U;
+        if (parse_u32_dec(argv[2], &pct) != 0 || pct > 100U) {
+            klogf("[SHELL] err: backlight must be 0..100\n");
+            return -1;
+        }
+        int rc = lcd_set_backlight((uint8_t)pct);
+        klogf("[SHELL] lcd bl=%u rc=%d\n", (unsigned)pct, rc);
+        return (rc == LCD_OK) ? 0 : -1;
+    }
+    if (str_eq(argv[1], "fill")) {
+        uint32_t color = 0U;
+        if (parse_u32_hex(argv[2], &color) != 0 || color > 0xFFFFU) {
+            klogf("[SHELL] err: color must be 0000..ffff\n");
+            return -1;
+        }
+        int rc = lcd_fill((uint16_t)color);
+        klogf("[SHELL] lcd fill=%x rc=%d\n", (unsigned)color, rc);
+        return (rc == LCD_OK) ? 0 : -1;
+    }
+    klogf("[SHELL] err: unknown lcd subcommand\n");
+    return -1;
+}
+
+static int cmd_fb(const char *arg_tail) {
+    if (!fbcon_is_ready()) {
+        klogf("[SHELL] err: fbcon not ready\n");
+        return -1;
+    }
+    const char *p = skip_ws(arg_tail);
+    if (*p == '\0') {
+        klogf("[SHELL] err: usage: fb clear | fb <text>\n");
+        return -1;
+    }
+    /* Match exact "clear" followed by optional whitespace only. */
+    if (p[0] == 'c' && p[1] == 'l' && p[2] == 'e' &&
+        p[3] == 'a' && p[4] == 'r') {
+        const char *after = skip_ws(p + 5);
+        if (*after == '\0') {
+            fbcon_clear();
+            fbcon_flush();
+            klogf("[SHELL] fb cleared\n");
+            return 0;
+        }
+    }
+    fbcon_puts(p);
+    fbcon_putc('\n');
+    fbcon_flush();
+    return 0;
+}
+
+int shell_exec_line(const char *line) {
+    if (line == NULL) {
+        return -1;
+    }
+
+    const char *raw = skip_ws(line);
+    if (*raw == '\0') {
+        return 0;
+    }
+
+    /* Special-case `fb <freeform text>` before tokenizing whitespace. */
+    if (raw[0] == 'f' && raw[1] == 'b' &&
+        (raw[2] == ' ' || raw[2] == '\t' || raw[2] == '\0')) {
+        return cmd_fb(raw + 2);
+    }
+
+    char scratch[SHELL_LINE_MAX];
+    size_t n = 0U;
+    while (raw[n] != '\0') {
+        if (n >= sizeof(scratch) - 1U) {
+            klogf("[SHELL] err: line too long (max 127)\n");
+            return -1;
+        }
+        scratch[n] = raw[n];
+        n++;
+    }
+    scratch[n] = '\0';
+
+    char *argv[SHELL_MAX_TOKENS];
+    int argc = 0;
+    char *p = scratch;
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t') {
+            *p++ = '\0';
+        }
+        if (*p == '\0') {
+            break;
+        }
+        if (argc >= (int)SHELL_MAX_TOKENS) {
+            klogf("[SHELL] err: too many arguments\n");
+            return -1;
+        }
+        argv[argc++] = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t') {
+            p++;
+        }
+    }
+
+    if (argc == 0) {
+        return 0;
+    }
+    if (str_eq(argv[0], "help")) {
+        return (argc == 1) ? cmd_help() : (klogf("[SHELL] err: usage: help\n"), -1);
+    }
+    if (str_eq(argv[0], "info")) {
+        return (argc == 1) ? cmd_info() : (klogf("[SHELL] err: usage: info\n"), -1);
+    }
+    if (str_eq(argv[0], "ipc")) {
+        return (argc == 1) ? cmd_ipc() : (klogf("[SHELL] err: usage: ipc\n"), -1);
+    }
+    if (str_eq(argv[0], "icu")) {
+        return cmd_icu(argc, argv);
+    }
+    if (str_eq(argv[0], "kpd")) {
+        return (argc == 1) ? cmd_kpd() : (klogf("[SHELL] err: usage: kpd\n"), -1);
+    }
+    if (str_eq(argv[0], "rd")) {
+        return cmd_rd(argc, argv);
+    }
+    if (str_eq(argv[0], "wr")) {
+        return cmd_wr(argc, argv);
+    }
+    if (str_eq(argv[0], "lcd")) {
+        return cmd_lcd(argc, argv);
+    }
+
+    klogf("[SHELL] unknown command '%s' (try 'help')\n", argv[0]);
+    return -1;
+}
+
+void shell_feed_bytes(const char *data, size_t len) {
+    if (data == NULL) {
+        return;
+    }
+    for (size_t i = 0U; i < len; i++) {
+        unsigned char c = (unsigned char)data[i];
+        if (c == '\r' || c == '\n') {
+            if (s_line_overflow) {
+                klogf("[SHELL] err: line too long (max 127)\n");
+                s_line_overflow = 0;
+                s_line_len = 0U;
+            } else if (s_line_len > 0U) {
+                s_line_buf[s_line_len] = '\0';
+                s_line_len = 0U;
+                (void)shell_exec_line(s_line_buf);
+            }
+            continue;
+        }
+        if (c == '\b' || c == 0x7FU) {
+            if (!s_line_overflow && s_line_len > 0U) {
+                s_line_len--;
+            }
+            continue;
+        }
+        if (c == 0x15U) { /* Ctrl-U */
+            s_line_overflow = 0;
+            s_line_len = 0U;
+            continue;
+        }
+        if (c == '\t') {
+            c = ' ';
+        } else if (c < 0x20U || c > 0x7EU) {
+            continue;
+        }
+        if (s_line_overflow) {
+            continue;
+        }
+        if (s_line_len >= (SHELL_LINE_MAX - 1U)) {
+            s_line_overflow = 1;
+            continue;
+        }
+        s_line_buf[s_line_len++] = (char)c;
+    }
+}
+
+static void on_shell_usb_rx(const struct ipc_msg *msg, void *ctx) {
+    (void)ctx;
+    if (msg == NULL || msg->type != IPC_MSG_USB_RX) {
+        return;
+    }
+    uint8_t buf[64];
+    for (;;) {
+        uint32_t n = dwc2_rx_read(buf, (uint32_t)sizeof(buf));
+        if (n == 0U) {
+            break;
+        }
+        shell_feed_bytes((const char *)buf, (size_t)n);
+    }
+}
+
+void shell_init(void) {
+    s_line_len = 0U;
+    s_line_overflow = 0;
+    (void)ipc_port_bind(IPC_PORT_SHELL, on_shell_usb_rx, NULL);
+    dwc2_set_rx_port(IPC_PORT_SHELL);
+
+    uint8_t buf[64];
+    for (;;) {
+        uint32_t n = dwc2_rx_read(buf, (uint32_t)sizeof(buf));
+        if (n == 0U) {
+            break;
+        }
+        shell_feed_bytes((const char *)buf, (size_t)n);
+    }
+}

@@ -230,7 +230,8 @@ int log_ipc_idle_step(void *ctx) {
     (void)ctx;
     log_flush_poll();
     usb_poll_ep0();
-    return log_has_pending();
+    (void)dwc2_poll_rx();
+    return log_has_pending() || (dwc2_rx_available() > 0U);
 }
 
 void log_flush_poll(void) {

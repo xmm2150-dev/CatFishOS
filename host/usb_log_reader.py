@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""usb_log_reader.py - host side of the CatFishOS USB log transport.
+"""usb_log_reader.py - host side of the CatFishOS USB log + shell transport.
 
-Finds the CatFishOS vendor device (058b:0041, bulk IN EP 0x81) and prints
-everything it sends.  Requires pyusb:  pip install pyusb
+Finds the CatFishOS vendor device (058b:0041, bulk IN EP 0x81, optional
+bulk OUT EP 0x02) and prints everything it sends.  Requires pyusb:
+    pip install pyusb
 
 Usage:
-    python3 host/usb_log_reader.py
+    python3 host/usb_log_reader.py       # log reader only
+    python3 host/usb_log_reader.py -i    # log reader + interactive shell (EP 0x02)
 
 Workflow: start this reader first (it retries until the device appears
 and survives disconnect/re-enumeration), then in another terminal boot
@@ -14,7 +16,7 @@ the OS:
         --addr 0x60000000 --entry 0x60000000
 After RAM_EXEC the agent soft-disconnects USB and CatFishOS re-enumerates
 as the log device; this reader picks it up and streams [BOOT]/[USB]/
-[ICU]/[TICK] lines.  On Windows the device needs a WinUSB driver
+[ICU]/[TICK]/[SHELL] lines.  On Windows the device needs a WinUSB driver
 (e.g. via Zadig) before pyusb can claim it - Linux needs none (vendor
 class, no kernel driver binds).
 
@@ -23,7 +25,10 @@ iteration claimed the interface and was not disposed, set_configuration
 fails EBUSY against *ourselves*.  Resources are disposed in finally.
 """
 
+import argparse
+import queue
 import sys
+import threading
 import time
 
 try:
@@ -35,10 +40,27 @@ except ImportError:
 
 VID, PID = 0x058B, 0x0041
 EP_IN = 0x81
+EP_OUT = 0x02
+
+
+def _match_endpoints(intf) -> tuple[bool, bool]:
+    """Return (matches_catfish, has_bulk_out) for interface descriptor."""
+    if intf.bInterfaceClass != 0xFF or intf.bNumEndpoints not in (1, 2):
+        return False, False
+    addrs = set()
+    for ep in intf:
+        if usb.util.endpoint_type(ep.bmAttributes) != usb.util.ENDPOINT_TYPE_BULK:
+            return False, False
+        addrs.add(ep.bEndpointAddress)
+    if EP_IN not in addrs:
+        return False, False
+    if intf.bNumEndpoints == 2 and EP_OUT not in addrs:
+        return False, False
+    return True, (EP_OUT in addrs)
 
 
 def is_catfish_log_device(dev) -> bool:
-    """Match CatFishOS log transport only (never hijack open_psi EP 0x02/0x83)."""
+    """Match CatFishOS log/shell device (never hijack open_psi EP 0x02/0x83)."""
     try:
         cfg = dev.get_active_configuration()
     except usb.core.USBError:
@@ -48,11 +70,8 @@ def is_catfish_log_device(dev) -> bool:
             return False
     if cfg.bNumInterfaces != 1:
         return False
-    intf = cfg[(0, 0)]
-    if intf.bInterfaceClass != 0xFF or intf.bNumEndpoints != 1:
-        return False
-    ep = intf[0]
-    if ep.bEndpointAddress != EP_IN or usb.util.endpoint_type(ep.bmAttributes) != usb.util.ENDPOINT_TYPE_BULK:
+    ok, _ = _match_endpoints(cfg[(0, 0)])
+    if not ok:
         return False
     if dev.iProduct:
         try:
@@ -77,20 +96,44 @@ def find_device():
         time.sleep(0.5)
 
 
-def stream(dev):
+def _start_stdin_thread(tx_q: queue.Queue) -> None:
+    def _worker():
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                return
+            tx_q.put(line.encode("utf-8", errors="replace"))
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+
+
+def stream(dev, tx_q: queue.Queue | None):
     try:
         dev.detach_kernel_driver(0)
     except (usb.core.USBError, NotImplementedError):
         pass  # no kernel driver bound (the expected case for vendor class)
     try:
-        dev.get_active_configuration()
+        cfg = dev.get_active_configuration()
     except usb.core.USBError:
         dev.set_configuration(1)  # kernel has not configured it yet
+        cfg = dev.get_active_configuration()
+    _, has_out = _match_endpoints(cfg[(0, 0)])
     usb.util.claim_interface(dev, 0)
-    print("[*] connected, streaming log (Ctrl+C to stop)", file=sys.stderr)
+    mode = "log+shell (EP 0x81/0x02)" if (tx_q is not None and has_out) else "log (EP 0x81)"
+    print(f"[*] connected [{mode}], streaming log (Ctrl+C to stop)", file=sys.stderr)
+    if tx_q is not None and not has_out:
+        print("[!] device has no EP 0x02 OUT endpoint; shell input disabled", file=sys.stderr)
+
+    read_timeout = 50 if (tx_q is not None and has_out) else 1000
     while True:
+        if tx_q is not None and has_out:
+            while not tx_q.empty():
+                payload = tx_q.get_nowait()
+                for off in range(0, len(payload), 64):
+                    dev.write(EP_OUT, payload[off:off + 64], timeout=1000)
         try:
-            data = dev.read(EP_IN, 512, timeout=1000)
+            data = dev.read(EP_IN, 512, timeout=read_timeout)
         except usb.core.USBTimeoutError:
             continue
         if data:
@@ -99,11 +142,21 @@ def stream(dev):
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser(description="CatFishOS USB log reader and interactive shell")
+    ap.add_argument("-i", "--shell", action="store_true",
+                    help="forward stdin lines to CatFishOS shell over Bulk OUT EP 0x02")
+    args = ap.parse_args()
+
+    tx_q: queue.Queue | None = None
+    if args.shell:
+        tx_q = queue.Queue()
+        _start_stdin_thread(tx_q)
+
     print("[*] waiting for CatFishOS USB log device 058b:0041 ...", file=sys.stderr)
     while True:
         dev = find_device()
         try:
-            stream(dev)
+            stream(dev, tx_q)
         except usb.core.USBError as e:
             if getattr(e, "errno", None) == 16:  # EBUSY
                 print("[!] device present but interface busy (EBUSY): a kernel "
@@ -122,4 +175,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(0)

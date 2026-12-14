@@ -57,6 +57,7 @@ SRCS_S := src/arch/arm1176/start.S \
           src/drivers/icu/icu_dispatch.S
 SRCS_C := src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
           src/kernel/time.c src/kernel/mm.c src/kernel/panic.c \
+          src/kernel/shell.c \
           src/drivers/usb/dwc2.c \
           src/drivers/icu/icu.c \
           src/drivers/timer/timer.c \
@@ -65,7 +66,7 @@ SRCS_C := src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
           src/drivers/kpd/kpd.c
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/time.o \
-        $(BUILD_DIR)/mm.o $(BUILD_DIR)/panic.o \
+        $(BUILD_DIR)/mm.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/shell.o \
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
         $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o \
         $(BUILD_DIR)/kpd.o

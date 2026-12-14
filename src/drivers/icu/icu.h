@@ -10,6 +10,8 @@
 
 #include <stdint.h>
 
+/* USB DWC2 OTG core ("USB_LISR" in CODE datapump.c:349 / "USB_HAL_ISR" in PSI). */
+#define ICU_SRC_USB           9U
 /* CAPCOM timer0 overflow ("c0t0lisr" in CODE capcom_timer.c). */
 #define ICU_SRC_CAPCOM_TIMER0 49U
 /* CAPCOM0 channels 0..7 ("cc00lisr".."cc07lisr", CODE 0x60076294 + sub_40133CC0). */

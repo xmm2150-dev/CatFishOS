@@ -18,6 +18,7 @@
 
 #include <stddef.h>
 
+#define KPD_CLC             (KPD_BASE + 0x00U)
 #define KPD_ID              (KPD_BASE + 0x08U)
 #define KPD_CTRL            (KPD_BASE + 0x10U)
 #define KPD_SCAN_LO         (KPD_BASE + 0x18U)
@@ -25,6 +26,7 @@
 #define KPD_IMSC            (KPD_BASE + 0x84U)
 #define KPD_MIS             (KPD_BASE + 0x88U)
 #define KPD_ICR             (KPD_BASE + 0x8CU)
+#define KPD_ISR             (KPD_BASE + 0x90U)
 
 #define KPD_IRQ_ALL         0x0FU
 
@@ -32,6 +34,9 @@
  *   0 -> 13 MHz, 2 -> 32768 Hz, 1 -> off. */
 #define KPD_SCU_CLK_REG     (SCU_BASE + 0x10C0U)
 #define KPD_SCU_CLK_MASK    (3U << 13)
+#define KPD_SCU_10B8_REG    (SCU_BASE + 0x10B8U)
+#define KPD_SCU_10B4_REG    (SCU_BASE + 0x10B4U)
+#define KPD_SCU_10A0_REG    (SCU_BASE + 0x10A0U)
 
 /* PCL pinmux slots (0xE4800020 + 4*idx, CODE sub_4008F3C8 + 0x6348C564). */
 #define KPD_PCL_ARRAY       (USB_PHY_BASE + 0x20U)
@@ -75,6 +80,7 @@ static uint32_t s_last_raw_lo;
 static uint32_t s_last_raw_hi;
 
 static volatile uint32_t s_irq_hits;
+static uint32_t s_poll_count;
 static volatile uint8_t s_irq_enabled;
 static volatile uint8_t s_irq_storm_masked;
 
@@ -96,6 +102,49 @@ static void kpd_emit_event(uint8_t key, uint8_t pressed, uint32_t mask) {
     }
 }
 
+/* Enable the KPD scan clocks, replicating the traceable hardware effects
+ * of stock sub_4008F214(1) (CGU consumers 48/49 around every register
+ * access; lowisr/HISR wrappers in CODE call it before MIS/IMSC/scan):
+ * consumer 48 runs at a single frequency index 3 = 32768 Hz
+ * (sub_400A7290(48,3,3)); the 32768 Hz gate setter sub_40209C44
+ * (clock type 0x0F) sets SCU+0x10B4 bit 24. Consumer 49 / domain 11
+ * setter sub_4020A27C writes SCU+0x10B8 [21:19]=3, [18:16]=0 (26 MHz
+ * pattern); domain 20 setter sub_4020BB6C selects 13 MHz via
+ * SCU+0x10C0[14:13]=0. Frequency fields alone are not an enable: the
+ * 0x10B4 gate bit is also set here. Hardware status 2026-12-14: with
+ * all of the above writes sticking, scan registers still stayed
+ * static (0xFFFFFFFF) and MIS never set (SW-trigger MIS works, so
+ * the fault is scan-engine clocking below MIS). Clock-id 6 gate
+ * (SCU+0x10A0 bits 3+11) is the current candidate, tested below;
+ * see docs/KEYPAD.md. Kept on permanently; stock idle-off
+ * (sub_4008F214(0)) is a power optimisation. The exact
+ * consumer-48 -> bit-24 mapping is not statically proven in image0
+ * (parent/deps chain in image1 CGU code not traced). */
+static void kpd_clocks_on(void)
+{
+    uint32_t v = rd32(KPD_SCU_10B4_REG);
+    wr32(KPD_SCU_10B4_REG, v | (1U << 24));
+    mmio_barrier();
+    v = rd32(KPD_SCU_10B8_REG);
+    wr32(KPD_SCU_10B8_REG, (v & ~(7U << 19 | 7U << 16)) | (3U << 19));
+    mmio_barrier();
+    v = rd32(KPD_SCU_CLK_REG);
+    wr32(KPD_SCU_CLK_REG, v & ~KPD_SCU_CLK_MASK);
+    mmio_barrier();
+    /* Clock-id 6 gate (setter sub_4020C720(1): SCU+0x10A0 bits 3+11).
+     * Inherited SCU+0x10A0 has clocks 5/6 off (bits 2,3,10,11 clear);
+     * clock 6 is a pure boolean gate with no mux fields, so it is
+     * tested first. If the scan stays dead, clock 5 is next
+     * (SCU+0x10AC mux bits[14:11]=2, [10:8]=1 + bits 2+10 in 0x10A0). */
+    v = rd32(KPD_SCU_10A0_REG);
+    wr32(KPD_SCU_10A0_REG, v | (1U << 3) | (1U << 11));
+    mmio_barrier();
+    /* NOTE: a module-CLC write to KPD+0x00 (RMC=1/DISR=0, LCD/CAPCOM
+     * pattern) was tested on hardware 2026-12-14 and the scan stayed
+     * dead, so those writes were removed. KPD+0x00 is treated as an
+     * unimplemented offset (no stock callsite); see docs/KEYPAD.md. */
+}
+
 void kpd_read_raw(uint32_t *lo, uint32_t *hi) {
     if (lo != NULL) {
         *lo = rd32(KPD_SCAN_LO);
@@ -106,6 +155,7 @@ void kpd_read_raw(uint32_t *lo, uint32_t *hi) {
 }
 
 uint32_t kpd_pressed_mask(void) {
+    kpd_clocks_on();
     uint32_t lo = rd32(KPD_SCAN_LO);
     uint32_t hi = rd32(KPD_SCAN_HI);
     uint32_t mask = 0U;
@@ -123,6 +173,7 @@ uint32_t kpd_pressed_mask(void) {
 int kpd_init(void) {
     s_dropped = 0U;
     s_irq_hits = 0U;
+    s_poll_count = 0U;
     s_irq_enabled = 0U;
     s_irq_storm_masked = 0U;
     if (s_kpd_timer_id != 0U) {
@@ -133,11 +184,19 @@ int kpd_init(void) {
     klog_info("[KPD] probe: begin\n");
     log_flush_sync(200000U);
 
+    /* E0 (read-only): KPD+0x00/+0x04 and SCU CGU status words. A real
+     * CLC at +0x00 would read a defined reset value; 0xFFFFFFFF means
+     * the offset is unimplemented. No writes to KPD+0x00 here. */
+    uint32_t kpd00 = rd32(KPD_CLC);
+    uint32_t kpd04 = rd32(KPD_BASE + 0x04U);
+    uint32_t scu10a0 = rd32(SCU_BASE + 0x10A0U);
+    uint32_t scu10c8 = rd32(SCU_BASE + 0x10C8U);
+    uint32_t scu10b4_before = rd32(KPD_SCU_10B4_REG);
+    uint32_t scu10b8_before = rd32(KPD_SCU_10B8_REG);
     uint32_t scu10c0_before = rd32(KPD_SCU_CLK_REG);
-    if ((scu10c0_before & KPD_SCU_CLK_MASK) != 0U) {
-        wr32(KPD_SCU_CLK_REG, scu10c0_before & ~KPD_SCU_CLK_MASK);
-        mmio_barrier();
-    }
+    kpd_clocks_on();
+    uint32_t scu10b4_after = rd32(KPD_SCU_10B4_REG);
+    uint32_t scu10b8_after = rd32(KPD_SCU_10B8_REG);
     uint32_t scu10c0_after = rd32(KPD_SCU_CLK_REG);
 
     uint32_t id = rd32(KPD_ID);
@@ -145,8 +204,12 @@ int kpd_init(void) {
     uint32_t raw_hi = 0U;
     kpd_read_raw(&raw_lo, &raw_hi);
 
-    klog_info("[KPD] probe id=%x scu10c0=%x->%x scan=%x,%x\n",
-              (unsigned)id, (unsigned)scu10c0_before, (unsigned)scu10c0_after,
+    klog_info("[KPD] probe id=%x kpd00=%x kpd04=%x scu10a0=%x scu10c8=%x scu10b4=%x->%x scu10b8=%x->%x scu10c0=%x->%x scan=%x,%x\n",
+              (unsigned)id, (unsigned)kpd00, (unsigned)kpd04,
+              (unsigned)scu10a0, (unsigned)scu10c8,
+              (unsigned)scu10b4_before, (unsigned)scu10b4_after,
+              (unsigned)scu10b8_before, (unsigned)scu10b8_after,
+              (unsigned)scu10c0_before, (unsigned)scu10c0_after,
               (unsigned)raw_lo, (unsigned)raw_hi);
     log_flush_sync(200000U);
 
@@ -159,21 +222,8 @@ int kpd_init(void) {
     wr32(KPD_IMSC, 0U);
     mmio_barrier();
 
-    /* Configure the 4 keypad matrix PCL pins before sampling key state. */
-    uint32_t pcl_after[4];
-    for (uint32_t i = 0U; i < 4U; i++) {
-        uint32_t addr = KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[i].idx;
-        uint32_t before = rd32(addr);
-        wr32(addr, (uint32_t)s_kpd_pins[i].mode0);
-        mmio_barrier();
-        pcl_after[i] = rd32(addr);
-        klog_dbg("[KPD] pcl 0x%x (idx %u): %x->%x\n",
-                 (unsigned)s_kpd_pins[i].reg, (unsigned)s_kpd_pins[i].idx,
-                 (unsigned)before, (unsigned)pcl_after[i]);
-        (void)before;
-    }
-
-    /* Scan/idle interval = 20ms (2 << 8), debounce = 20ms ((20/10 - 1) = 1). */
+    /* Scan/idle interval = 20ms (2 << 8), debounce = 20ms ((20/10 - 1) = 1).
+     * Stock order (sub_4008FB4C): timings + ICR before the PCL pin writes. */
     uint32_t ctrl = rd32(KPD_CTRL);
     uint32_t ctrl_new = (ctrl & ~0x0000FF0FU) | (2U << 8) | 1U;
     wr32(KPD_CTRL, ctrl_new);
@@ -181,6 +231,33 @@ int kpd_init(void) {
     mmio_barrier();
 
     uint32_t ctrl_after = rd32(KPD_CTRL);
+
+    /* Configure the 4 keypad matrix PCL pins. E2: mode2 (0x4100)
+     * first-touch phase before mode0, as proven for DBI pins in the
+     * LCD driver (vendor order mode2 -> mode0). Bit9 readback after
+     * each phase is logged; KB: stock key init writes mode0 only in
+     * the traced path, so this phase is a hardware discriminator. */
+    uint32_t pcl_before[4];
+    uint32_t pcl_mode2[4];
+    uint32_t pcl_after[4];
+    for (uint32_t i = 0U; i < 4U; i++) {
+        uint32_t addr = KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[i].idx;
+        pcl_before[i] = rd32(addr);
+        wr32(addr, 0x4100U);
+        mmio_barrier();
+        pcl_mode2[i] = rd32(addr);
+    }
+    log_flush_sync(200000U);
+    for (uint32_t i = 0U; i < 4U; i++) {
+        uint32_t addr = KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[i].idx;
+        wr32(addr, (uint32_t)s_kpd_pins[i].mode0);
+        mmio_barrier();
+        pcl_after[i] = rd32(addr);
+        klog_dbg("[KPD] pcl 0x%x (idx %u): %x->%x->%x\n",
+                 (unsigned)s_kpd_pins[i].reg, (unsigned)s_kpd_pins[i].idx,
+                 (unsigned)pcl_before[i], (unsigned)pcl_mode2[i],
+                 (unsigned)pcl_after[i]);
+    }
     kpd_read_raw(&raw_lo, &raw_hi);
     s_last_raw_lo = raw_lo;
     s_last_raw_hi = raw_hi;
@@ -191,6 +268,29 @@ int kpd_init(void) {
               (unsigned)pcl_after[0], (unsigned)pcl_after[1],
               (unsigned)pcl_after[2], (unsigned)pcl_after[3],
               (unsigned)raw_lo, (unsigned)raw_hi, (unsigned)s_last_mask);
+    log_flush_sync(200000U);
+
+    /* E1: software IRQ trigger discriminator (stock sub_4008F2E4/F2FC
+     * write KPD_ISR=1). IMSC=1 is bracketed around the trigger: repo
+     * evidence does not establish whether MIS reads raw or masked
+     * pending, so an unmasked read is required for a negative result
+     * to mean anything. Src71 has no handler registered yet; the ICU
+     * dispatcher's prio-0 path handles a spurious line safely.
+     * Cleared via ICR, IMSC restored to 0. */
+    {
+        wr32(KPD_IMSC, 1U);
+        mmio_barrier();
+        uint32_t mis_before = rd32(KPD_MIS);
+        wr32(KPD_ISR, 1U);
+        mmio_barrier();
+        uint32_t mis_after = rd32(KPD_MIS);
+        wr32(KPD_ICR, KPD_IRQ_ALL);
+        mmio_barrier();
+        wr32(KPD_IMSC, 0U);
+        mmio_barrier();
+        klog_info("[KPD] swtrig mis=%x->%x\n", (unsigned)mis_before,
+                  (unsigned)mis_after);
+    }
     log_flush_sync(200000U);
 
     if (ipc_is_initialized()) {
@@ -208,6 +308,14 @@ int kpd_init(void) {
 }
 
 static void kpd_scan_and_emit(void) {
+    kpd_clocks_on();
+    s_poll_count++;
+    if ((s_poll_count % 20U) == 0U) {
+        klog_dbg("[KPD] poll=%u irq=%u mis=%x raw=%x,%x\n",
+                 (unsigned)s_poll_count, (unsigned)s_irq_hits,
+                 (unsigned)(rd32(KPD_MIS) & KPD_IRQ_ALL),
+                 (unsigned)rd32(KPD_SCAN_LO), (unsigned)rd32(KPD_SCAN_HI));
+    }
     uint32_t lo = 0U;
     uint32_t hi = 0U;
     kpd_read_raw(&lo, &hi);
@@ -260,12 +368,11 @@ static void kpd_svc_handler(const struct ipc_msg *msg, void *ctx) {
             (void)ipc_timer_add(s_kpd_svc_port, KPD_FALLBACK_POLL_MS, 1, 0U,
                                 &s_kpd_timer_id);
         }
-    } else if (msg != NULL && msg->type == IPC_MSG_IRQ_EVENT &&
-               s_kpd_timer_id != 0U) {
-        /* Healthy KPD IRQ arrived and MIS cleared cleanly: cancel fallback timer. */
-        (void)ipc_timer_cancel(s_kpd_timer_id);
-        s_kpd_timer_id = 0U;
     }
+    /* The fallback timer stays armed even after clean IRQ events: cancelling
+     * it on the first clean IRQ previously left only the (then broken) IRQ
+     * path. Revisit once IRQ delivery is proven on hardware. */
+    (void)msg;
 }
 
 void kpd_set_target_port(ipc_port_t dst) {
@@ -283,6 +390,7 @@ void kpd_irq_enable(int on) {
 
 void kpd_irq_handler(uint32_t src) {
     s_irq_hits++;
+    kpd_clocks_on();
 
     uint32_t mis = rd32(KPD_MIS) & KPD_IRQ_ALL;
     if (mis != 0U) {

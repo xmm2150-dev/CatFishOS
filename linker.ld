@@ -41,6 +41,7 @@ SECTIONS
         KEEP(*(.text.klog*))
         KEEP(*(.text.kvlog*))
         KEEP(*(.text.ipc_*))
+        KEEP(*(.text.shell_*))
         KEEP(*(.text.time_*))
         KEEP(*(.text.uptime_*))
         KEEP(*(.text.lcd_*))

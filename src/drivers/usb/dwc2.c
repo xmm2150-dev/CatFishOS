@@ -2,9 +2,9 @@
  * dwc2.c - DWC2 USB device for the CatFishOS log transport.
  *
  * Adapted from open_psi/src/usb.c by the same tree: PHY/PMU-AFE power
- * sequence, core reset/config, FIFO setup, EP0 handling and DMA bulk-IN
- * are the agent's cold-init path, trimmed to one vendor interface with a
- * single bulk-IN endpoint (EP1).  No CDC-ACM, no OUT data path.
+ * sequence, core reset/config, FIFO setup, EP0 handling and DMA bulk
+ * endpoints are the agent's cold-init path, trimmed to one vendor
+ * interface with EP1 bulk-IN (log) and EP2 bulk-OUT (shell input).
  * Device identity deliberately reuses 058b:0041 so host-side tooling
  * (pyusb reader in ../host/) finds it the same way it finds the agent.
  */
@@ -63,11 +63,23 @@
 
 #define DWC2_GSNPSID_EXPECTED 0x4F54270AU /* open_psi usb.h: DWC2 v2.70a */
 #define LOG_IN_EP           1U
+#define SHELL_OUT_EP        2U
 #define EP0_MPS             64U
 #define EP0_POLL_TIMEOUT    5000000U
+#define EP_DISABLE_TIMEOUT  10000U
+#define SHELL_RX_RING_BYTES 256U
 
 static uint8_t ep0_setup_buf[8] __attribute__((aligned(4)));
 static uint8_t ep0_data_buf[256] __attribute__((aligned(4)));
+static uint8_t s_rx_dma_buf[512] __attribute__((aligned(4)));
+static uint8_t s_rx_ring[SHELL_RX_RING_BYTES];
+static uint32_t s_rx_head;
+static uint32_t s_rx_tail;
+static uint32_t s_rx_armed_len;
+static uint32_t s_rx_dropped;
+static uint32_t s_rx_packets;
+static int s_rx_armed;
+static ipc_port_t s_rx_port = IPC_PORT_NONE;
 
 static uint32_t g_bulk_mps = 64U;
 static uint32_t g_bulk_mps_shift = 6U;
@@ -92,11 +104,12 @@ static const uint8_t s_dev_desc[18] = {
     0x00, 0x01, 1, 2, 0, 1      /* bcdDevice 1.00, iMfg=1, iProd=2, iSer=0, NumCfg=1 */
 };
 
-/* Config: one vendor interface, EP1 IN bulk (the log sink).  Total 25. */
-static const uint8_t s_cfg_desc[25] = {
-    9, 0x02, 25, 0x00, 1, 1, 0, 0xC0, 50,
-    9, 0x04, 0, 0, 1, 0xFF, 0x00, 0x00, 0,
-    7, 0x05, 0x81, 0x02, 64, 0, 0
+/* Config: one vendor interface, EP1 IN bulk (log) + EP2 OUT bulk (shell). */
+static const uint8_t s_cfg_desc[32] = {
+    9, 0x02, 32, 0x00, 1, 1, 0, 0xC0, 50,
+    9, 0x04, 0, 0, 2, 0xFF, 0x00, 0x00, 0,
+    7, 0x05, 0x81, 0x02, 64, 0, 0,
+    7, 0x05, 0x02, 0x02, 64, 0, 0
 };
 
 static const uint8_t s_str0_desc[4] = { 4, 0x03, 0x09, 0x04 };
@@ -164,6 +177,22 @@ static void dwc2_configure_fifos(void) {
     g_bulk_mps_shift = (enumspd == 0U) ? 9U : 6U;
 }
 
+static void dwc2_ep_disable(uint32_t ctl_reg, uint32_t int_reg) {
+    uint32_t ctl = rd32(ctl_reg);
+    if ((ctl & DEPCTL_EPENA) != 0U) {
+        wr32(ctl_reg, ctl | DEPCTL_SNAK | DEPCTL_EPDIS);
+        for (uint32_t i = 0U; i < EP_DISABLE_TIMEOUT; i++) {
+            if ((rd32(int_reg) & DEPINT_EPDISBLD) != 0U) {
+                break;
+            }
+        }
+    }
+    ctl = rd32(ctl_reg);
+    ctl &= ~(DEPCTL_EPENA | DEPCTL_EPDIS | DEPCTL_STALL | DEPCTL_SNAK);
+    wr32(ctl_reg, ctl | DEPCTL_CNAK);
+    wr32(int_reg, 0xFFFFFFFFU);
+}
+
 static void dwc2_enable_log_ep(void) {
     uint32_t mps = g_bulk_mps & 0x7FFU;
     uint32_t ctl = rd32(DWC2_DIEPCTL(LOG_IN_EP));
@@ -171,6 +200,39 @@ static void dwc2_enable_log_ep(void) {
     ctl |= mps | DEPCTL_USBAEP | EP_TYPE_BULK |
            (LOG_IN_EP << DEPCTL_TXFNUM_SHIFT) | DEPCTL_CNAK | DEPCTL_SETD0PID;
     wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl);
+}
+
+static void dwc2_enable_rx_ep(void) {
+    dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP));
+    uint32_t mps = g_bulk_mps & 0x7FFU;
+    uint32_t ctl = rd32(DWC2_DOEPCTL(SHELL_OUT_EP));
+    ctl &= ~0x7FFU;
+    ctl |= mps | DEPCTL_USBAEP | EP_TYPE_BULK | DEPCTL_CNAK | DEPCTL_SETD0PID;
+    wr32(DWC2_DOEPCTL(SHELL_OUT_EP), ctl);
+    s_rx_armed = 0;
+}
+
+static void dwc2_rx_arm(void) {
+    if (g_configured == 0U || s_rx_armed != 0) {
+        return;
+    }
+    if ((rd32(DWC2_DOEPCTL(SHELL_OUT_EP)) & DEPCTL_EPENA) != 0U) {
+        dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP));
+    }
+    uint32_t len = g_bulk_mps;
+    if (len > sizeof(s_rx_dma_buf)) {
+        len = sizeof(s_rx_dma_buf);
+    }
+    s_rx_armed_len = len;
+    wr32(DWC2_DOEPINT(SHELL_OUT_EP), 0xFFFFFFFFU);
+    wr32(DWC2_DOEPTSIZ(SHELL_OUT_EP), (1U << 19) | (len & 0x7FFFFU));
+    wr32(DWC2_DOEPDMA(SHELL_OUT_EP), (uint32_t)(uintptr_t)s_rx_dma_buf);
+    cp15_drain_write_buffer();
+
+    uint32_t ctl = rd32(DWC2_DOEPCTL(SHELL_OUT_EP));
+    ctl &= ~(DEPCTL_STALL | DEPCTL_EPDIS | DEPCTL_SNAK);
+    wr32(DWC2_DOEPCTL(SHELL_OUT_EP), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
+    s_rx_armed = 1;
 }
 
 static void ep0_arm_setup(void) {
@@ -239,7 +301,14 @@ static void ep0_handle_setup(void) {
         } else if (b_req == 0x09U) { /* SET_CONFIGURATION */
             dwc2_configure_fifos();
             dwc2_enable_log_ep();
-            g_configured = (w_val != 0U) ? 1U : 0U;
+            if (w_val != 0U) {
+                dwc2_enable_rx_ep();
+                g_configured = 1U;
+                dwc2_rx_arm();
+            } else {
+                g_configured = 0U;
+                s_rx_armed = 0;
+            }
             ep0_send_data(0, 0U);
         } else if (b_req == 0x06U) { /* GET_DESCRIPTOR */
             uint8_t dtype = (uint8_t)(w_val >> 8);
@@ -299,6 +368,9 @@ void usb_poll_ep0(void) {
         wr32(DWC2_DIEPCTL(0U), rd32(DWC2_DIEPCTL(0U)) & ~(DEPCTL_STALL | 0x3U));
         wr32(DWC2_DOEPCTL(0U), rd32(DWC2_DOEPCTL(0U)) & ~(DEPCTL_STALL | 0x3U));
         g_configured = 0U;
+        s_rx_armed = 0;
+        s_rx_head = 0U;
+        s_rx_tail = 0U;
         ep0_arm_setup();
     }
     if (gint & GINTSTS_ENUMDONE) {
@@ -472,4 +544,75 @@ int dwc2_bulk_in_done(void) {
     }
     usb_poll_ep0();
     return 0;
+}
+
+void dwc2_set_rx_port(ipc_port_t dst) {
+    s_rx_port = dst;
+}
+
+int dwc2_poll_rx(void) {
+    if (g_configured == 0U) {
+        return 0;
+    }
+    if (s_rx_armed == 0) {
+        dwc2_rx_arm();
+        return 0;
+    }
+    if ((rd32(DWC2_DOEPINT(SHELL_OUT_EP)) & DOEPINT_XFERCOMPL) == 0U) {
+        return 0;
+    }
+    wr32(DWC2_DOEPINT(SHELL_OUT_EP), 0xFFFFFFFFU);
+    uint32_t rem = rd32(DWC2_DOEPTSIZ(SHELL_OUT_EP)) & 0x7FFFFU;
+    uint32_t got = (rem <= s_rx_armed_len) ? (s_rx_armed_len - rem) : 0U;
+    s_rx_armed = 0;
+    s_rx_packets++;
+
+    uint32_t pushed = 0U;
+    for (uint32_t i = 0U; i < got; i++) {
+        uint32_t used = s_rx_head - s_rx_tail;
+        if (used >= SHELL_RX_RING_BYTES) {
+            s_rx_dropped += (got - i);
+            break;
+        }
+        s_rx_ring[s_rx_head & (SHELL_RX_RING_BYTES - 1U)] = s_rx_dma_buf[i];
+        s_rx_head++;
+        pushed++;
+    }
+
+    dwc2_rx_arm();
+
+    if (pushed > 0U && s_rx_port != IPC_PORT_NONE && ipc_is_initialized()) {
+        struct ipc_msg ev = {
+            .type = IPC_MSG_USB_RX,
+            .src  = IPC_PORT_USB,
+            .dst  = s_rx_port,
+            .arg  = { pushed, s_rx_head - s_rx_tail, s_rx_packets, s_rx_dropped }
+        };
+        (void)ipc_send(s_rx_port, &ev);
+    }
+    return (int)pushed;
+}
+
+uint32_t dwc2_rx_available(void) {
+    return s_rx_head - s_rx_tail;
+}
+
+uint32_t dwc2_rx_read(uint8_t *buf, uint32_t max_len) {
+    if (buf == 0 || max_len == 0U) {
+        return 0U;
+    }
+    uint32_t n = 0U;
+    while (n < max_len && s_rx_tail != s_rx_head) {
+        buf[n++] = s_rx_ring[s_rx_tail & (SHELL_RX_RING_BYTES - 1U)];
+        s_rx_tail++;
+    }
+    return n;
+}
+
+uint32_t dwc2_rx_dropped(void) {
+    return s_rx_dropped;
+}
+
+uint32_t dwc2_rx_packets(void) {
+    return s_rx_packets;
 }

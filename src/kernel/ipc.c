@@ -95,6 +95,7 @@ void ipc_init(void) {
     init_well_known_port(IPC_PORT_TIMER,  "timer");
     init_well_known_port(IPC_PORT_USB,    "usb");
     init_well_known_port(IPC_PORT_INPUT,  "input");
+    init_well_known_port(IPC_PORT_SHELL,  "shell");
 
     s_initialized = 1;
     irq_restore(flags);

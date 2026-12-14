@@ -25,6 +25,7 @@
 #include "mm.h"
 #include "mmio.h"
 #include "panic.h"
+#include "shell.h"
 #include "time.h"
 
 #include <stddef.h>
@@ -176,9 +177,15 @@ void kmain(void) {
     (void)ipc_port_bind(IPC_PORT_INPUT, on_input_event, NULL);
     (void)ipc_port_bind(IPC_PORT_USB, on_usb_event, &usb_state);
     (void)ipc_port_bind(IPC_PORT_KERNEL, on_kernel_event, NULL);
+    shell_init();
+    klog_info("[SHELL] ipc port %u ready (type 'help' via usb -i)\n",
+              (unsigned)IPC_PORT_SHELL);
 
     if (kpd_init() == KPD_OK) {
         if (icu_register(ICU_SRC_KPD, kpd_irq_handler, 6U) == 0) {
+            klog_info("[KPD] icu71 prio=%x maskword=%x\n",
+                      (unsigned)icu_read_priority(ICU_SRC_KPD),
+                      (unsigned)icu_read_mask_word(ICU_SRC_KPD));
             kpd_irq_enable(1);
         } else {
             klog_err("[KPD] icu_register failed (IPC timer fallback)\n");

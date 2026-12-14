@@ -1,12 +1,14 @@
 /*
- * dwc2.h - DWC2 USB device (log transport) for CatFishOS.
+ * dwc2.h - DWC2 USB device (log + shell transport) for CatFishOS.
  *
- * Minimal vendor-class device: EP0 control + one bulk-IN endpoint (EP1)
- * used as the kernel log sink.  Cold PHY/core init adapted from
- * open_psi/src/usb.c (same author tree); descriptors are ours.
+ * Minimal vendor-class device: EP0 control, EP1 bulk-IN (kernel log sink),
+ * and EP2 bulk-OUT (interactive shell command stream).  Cold PHY/core init
+ * adapted from open_psi/src/usb.c (same author tree); descriptors are ours.
  */
 #ifndef CATFISHOS_DWC2_H
 #define CATFISHOS_DWC2_H
+
+#include "ipc.h"
 
 #include <stdint.h>
 
@@ -40,5 +42,20 @@ int dwc2_bulk_in_done(void);
  * Recovery path when a transfer wedges and never completes; the caller
  * owns dropping the chunk that was in flight. */
 void dwc2_bulk_in_abort(void);
+
+/* Bulk-OUT (EP2) command stream: register destination IPC port for
+ * IPC_MSG_USB_RX notifications (default IPC_PORT_NONE). */
+void dwc2_set_rx_port(ipc_port_t dst);
+
+/* Non-blocking RX step: polls EP2 OUT completion, copies received bytes
+ * into the internal RX ring, re-arms EP2, and notifies the registered RX
+ * port when bytes are buffered.  Returns bytes pushed in this step. */
+int dwc2_poll_rx(void);
+
+/* Pop up to max_len buffered RX bytes from EP2 into buf. */
+uint32_t dwc2_rx_read(uint8_t *buf, uint32_t max_len);
+uint32_t dwc2_rx_available(void);
+uint32_t dwc2_rx_dropped(void);
+uint32_t dwc2_rx_packets(void);
 
 #endif /* CATFISHOS_DWC2_H */

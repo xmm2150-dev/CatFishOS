@@ -29,7 +29,7 @@ CatFishOS/
     ARCHITECTURE.md   # этот файл: слои, карта файлов, как добавлять драйверы
     BRINGUP.md        # журнал запуска: словарь лога, где висим, гипотезы
   host/
-    usb_log_reader.py # хост-ридер USB-лога (pyusb)
+    usb_log_reader.py # хост-ридер USB-лога (EP 0x81) и shell-клиент (-i, EP 0x02)
   src/
     arch/arm1176/
       start.S         # точка входа: стеки мод, BSS, вызов kmain
@@ -38,7 +38,7 @@ CatFishOS/
     platform/
       mmio.h          # rd32/wr32/rd16/wr16/rd8/wr8, cpu_wfi, CP15-хелперы, базы SoC
     drivers/
-      usb/  dwc2.{c,h}        # DWC2 device: PHY/core init, EP0, bulk-IN EP1 (лог)
+      usb/  dwc2.{c,h}        # DWC2 device: PHY/core init, EP0, EP1 bulk-IN (лог), EP2 bulk-OUT (shell RX)
       icu/  icu.{c,h}         # ICU: ITCM 0xFFFF0000, таблица, регистрация, enable/global
             icu_dispatch.S    # IRQ-диспетчер в .itcm.irq (VMA 0xFFFF0040+, EOI +0x480=1)
       timer/ timer.{c,h}      # polling-счётчик 0xE4500000 + CAPCOM0 T0/ch7
@@ -49,6 +49,7 @@ CatFishOS/
     kernel/
       main.c          # kmain: инициализация ядра/драйверов, IPC wiring и запуск ipc_run()
       ipc.{c,h}       # шина IPC: порты, 32-Б msg, RPC ipc_call/reply, таймеры, ipc_run()
+      shell.{c,h}     # интерактивная оболочка поверх IPC_PORT_SHELL (help/info/ipc/icu/kpd/rd/wr/lcd/fb)
       log.{c,h}       # кольцевой лог + уровни klog_{err,info,dbg} + USB/fbcon idle hook
       time.{c,h}      # 100 Гц системный тик (+ IPC tick hook), uptime_ms, msleep, udelay
       mm.{c,h}        # физический аллокатор в SDRAM (0x60100000..0x63E00000)

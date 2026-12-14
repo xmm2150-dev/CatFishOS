@@ -2,8 +2,8 @@
  * icu.h - ICU interrupt controller driver (0xE0000000).
  *
  * Register facts: docs/icu_0xE0000000.md (level A by code).  Exception
- * vectors live in our own 32-byte aligned SDRAM table (`vector_table` in
- * exc_handlers.S), activated via CP15 VBAR (c12, c0, 0) with SCTLR.V=0.
+ * vectors live in ITCM at 0xFFFF0000 with SCTLR.V=1 (matching stock CODE
+ * and open_psi), populated by icu_install_vector() from vector_table.
  */
 #ifndef CATFISHOS_ICU_H
 #define CATFISHOS_ICU_H
@@ -21,10 +21,10 @@
 
 typedef void (*icu_handler_t)(uint32_t src);
 
-/* Point CP15 VBAR at vector_table and clear SCTLR.V (V=0).  Call once. */
+/* Copy vector_table into ITCM (0xFFFF0000) and set SCTLR.V=1.  Call once. */
 void icu_install_vector(void);
 
-/* Install VBAR vectors, wait ICU ready, and turn on global IRQ enable.
+/* Install ITCM high vectors, wait ICU ready, and turn on global IRQ enable.
  * CPU IRQs stay masked until caller invokes irq_enable().  Returns 0 or -1. */
 int icu_init(void);
 

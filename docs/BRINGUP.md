@@ -9,7 +9,7 @@
 > **Точные тексты строк задаются в коде** (`src/kernel/main.c`, драйверы) и
 > **меняются** при правках (CatFishOS активно переписывается). Поэтому словарь —
 > по префиксу/ключевому токену. В текущей сборке:
-> `[BOOT] CatFishOS ready (vbar=…, …Hz tick, heap=… MiB)`, `[BOOT] entry cpsr=…
+> `[BOOT] CatFishOS ready (vec=…, …Hz tick, ipc=on, heap=… MiB)`, `[BOOT] entry cpsr=…
 > sctlr=… …` (только `DEBUG=1`/`CATFISHOS_DEBUG`), `[HB] …` (`DEBUG=1`),
 > `[LOG] wedged chunk dropped …`, `[EXC] kind=… lr=… spsr=… far=…`,
 > `[PANIC] …`, `[USB] EP0 transfer timeout`. Строки `[VBAR]`/`[ICU]`/`[CAPCOM]`/
@@ -18,7 +18,7 @@
 
 | Строка (префикс/токен) | Что означает | Актуальность |
 |---|---|---|
-| `[BOOT]` | `start.S` отработал (стеки/BSS), `kmain` запустилась; печатает `vbar`/частоту тика/кучу (и, в `DEBUG=1`, входные `CPSR/SCTLR`). `…kmain, log ring ready` — исторический текст | текущая |
+| `[BOOT]` | `start.S` отработал (стеки/BSS), `kmain` запустилась; печатает базу векторов (`vec=ffff0000`)/частоту тика/кучу (и, в `DEBUG=1`, входные `CPSR/SCTLR`). `vbar=…` / `…kmain, log ring ready` — исторические тексты | текущая |
 | `[USB]` | `EP0 transfer timeout` — таймаут EP0 (диагностика); `dwc2 cold init done` / `host configured` — исторические стадии подъёма DWC2 и SET_CONFIGURATION | текущая (таймаут) / исторические |
 | `[VBAR]`, `[VBAR1]` | проба/установка `CP15 c12,c0,0`: `V=0 set`, `phase2 swi_hits=… restored sctlr=… vbar=…`; `[VBAR1]` — фазы `VBAR_PROBE=…` | диагностические |
 | `[TIMER]` | polling-таймер `0xE4500000` / sync; `poll sync skipped` — историческая строка (sync сознательно убран с ram-boot пути) | диагностические |
@@ -1426,3 +1426,9 @@ CA38  device_init:
    - Введён `src/kernel/ipc.{c,h}`: статические порты (`IPC_PORT_KERNEL..IPC_PORT_INPUT`) + динамические `8..23`, 32-байтные `struct ipc_msg`, `ipc_send_from_isr()`, синхронный RPC `ipc_call()`/`ipc_reply()` с битовой маской активных портов `s_dispatching_mask` (защита от повторного входа и циклов `A->B->A`), round-robin выбор готовых портов, программные таймеры `ipc_timer_add()` поверх 100 Гц CAPCOM-тика и диспетчер `ipc_run()` с `cpu_wfi()`.
    - Из `kmain` полностью убран poll-цикл `for (;;)`: `kpd` переведён на порт `kpd_svc` (`IPC_MSG_IRQ_EVENT` из ISR с безопасной storm-веткой — 50 мс fallback-таймер отменяется только при чистом `MIS == 0` и перевзводится при storm — и публикацией `IPC_MSG_KEY_DOWN`/`UP` в `IPC_PORT_INPUT`, мёртвый `kpd_poll()` убран), `log_has_pending()` не держит CPU при неподключённом USB, ретрай USB и heartbeat оформлены как таймеры IPC.
    - **Прогон на железе (`2026-12-14`):** старт дошёл до рабочего экрана и `ipc_run()`: `[BOOT] CatFishOS ready (vbar=60000080, 100Hz tick, ipc=on, heap=61 MiB)`, `[LCD] pwr bat_pcl=2001 pmu200=4 pmu208=4`, `[LCD] ready (SMD, bl=100%)`, `[FBCON] 30x40 console active`, `[KPD] probe id=4600 scu10c0=81e11492->81e11492 ctrl=64a0->2a1 pcl=2201,2201,10,1010 post=ffffffff,ffffffff mask=0`. Экран светит, зависаний нет; разбор отсутствия событий при нажатии кнопок по-прежнему отложен.
+6. **Перевод векторов исключений с VBAR на ITCM `0xFFFF0000` (`2026-12-14`):**
+   - `icu_install_vector()` (`src/drivers/icu/icu.c`) больше не пишет `CP15 c12` (`VBAR`): проверяет включение ITCM (`CP15 c9,c1,1` для банка 0 → `0xFFFF000D`), копирует 64-байтную таблицу `vector_table..vector_table_end` (`ldr pc, [pc, #24]` + 8 адресов обработчиков) в `0xFFFF0000..0xFFFF003C`, дренирует буфер записи, сбрасывает I-cache и выставляет `SCTLR.V=1`, как в стоковых `CODE`/`PSI`. В логе загрузки печатается `vec=ffff0000`.
+   - **Прогон на железе (`2026-12-14`):** работает — загрузка, CAPCOM 100 Гц IRQ (`msleep()` при инициализации LCD), `fbcon` и `ipc_run()` проходят штатно через векторы ITCM `0xFFFF0000`.
+7. **Перенос `icu_dispatcher` в ITCM и секция `.itcm` (`2026-12-14`):**
+   - `linker.ld` переведён на `MEMORY` (`SDRAM` + `ITCM 4K @ 0xFFFF0000`): секция `.itcm` (`KEEP(*(.vectors)) KEEP(*(.itcm.irq)) *(.itcm.text*)`) линкуется на VMA `0xFFFF0000` с LMA в SDRAM (`LOADADDR(.itcm)`), с `ASSERT` на 4 КиБ Bank 0 и границу `.bss`.
+   - `icu_dispatch.S` переведён в `.section .itcm.irq, "ax"` с `.ltorg`: `vector_table` (`0xFFFF0000..0xFFFF003C`) и `icu_dispatcher` (`0xFFFF0040..0xFFFF0144`, `324` байта суммарно) целиком копируются в ITCM `icu_install_vector()`. Вход/диспетчеризация/EOI IRQ выполняются из 0-wait-state ITCM без обращения к SDRAM до вызова зарегистрированного C-обработчика. Ждёт контрольного прогона на железе.

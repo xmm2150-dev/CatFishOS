@@ -26,7 +26,7 @@
  * this dispatcher forever (stage-5 unmask hang diagnostic).
  */
 
-    .section .text.irq, "ax"
+    .section .itcm.irq, "ax"
     .global icu_dispatcher
     .align 3
 icu_dispatcher:
@@ -96,3 +96,4 @@ icu_dispatcher:
     pop     {r0, r1, r2, r3, r4, lr}
     msr     SPSR_fc, lr
     ldm     sp!, {pc}^
+    .ltorg

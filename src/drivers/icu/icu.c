@@ -29,7 +29,9 @@ _Static_assert(sizeof(struct icu_entry) == 8, "icu_entry must stay 8 bytes (disp
 /* Global (not static): referenced by literal in icu_dispatch.S. */
 struct icu_entry icu_table[128];
 
-extern uint32_t vector_table[];
+extern const uint32_t __itcm_load_start__[];
+extern const uint32_t __itcm_start__[];
+extern const uint32_t __itcm_end__[];
 
 /* Diagnostic exception capture (exc_handlers.S): kind/SPSR/LR/DFAR
  * of the most recent Undefined/PrefetchAbort/DataAbort/SWI/FIQ. */
@@ -54,12 +56,26 @@ void exc_report(uint32_t kind, uint32_t spsr, uint32_t lr, uint32_t far) {
 }
 
 void icu_install_vector(void) {
-    /* Point CP15 VBAR (c12, c0, 0) at our 32-byte aligned SDRAM vector_table
-     * and clear SCTLR.V (bit 13 = 0) instead of patching open_psi ITCM slots. */
+    /* Match stock CODE / open_psi: place the vector table + icu_dispatcher
+     * (.itcm section, linked at VMA 0xFFFF0000) into ITCM Bank 0 with
+     * SCTLR.V=1 (bit 13).  Verify TCM bank 0 is enabled at 0xFFFF0000 first. */
+    cp15_write_tcm_sel(0U);
+    cp15_prefetch_flush();
+    if ((cp15_read_itcm_region() & 0xFFFFF001U) != (ITCM_VECTOR_BASE | 1U)) {
+        cp15_write_itcm_region(ITCM_REGION_CFG);
+        cp15_prefetch_flush();
+    }
+
+    uint32_t words = (uint32_t)(__itcm_end__ - __itcm_start__);
+    const uint32_t *src = __itcm_load_start__;
+    uint32_t dst = (uint32_t)(uintptr_t)__itcm_start__;
+    for (uint32_t i = 0U; i < words; i++) {
+        wr32(dst + i * 4U, src[i]);
+    }
+
     cp15_drain_write_buffer();
     cp15_inval_icache();
-    cp15_write_vbar((uint32_t)(uintptr_t)vector_table);
-    cp15_write_c1(cp15_read_c1() & ~(1U << 13));
+    cp15_write_c1(cp15_read_c1() | (1U << 13));
     cp15_prefetch_flush();
 }
 

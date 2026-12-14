@@ -8,7 +8,7 @@
  * Boot sequence:
  *   1. mm_init() + log_init() + ipc_init()
  *   2. USB DWC2 cold-init & bounded wait for host enumeration (log sink)
- *   3. icu_init() (VBAR + ICU global enable)
+ *   3. icu_init() (ITCM 0xFFFF0000 high vectors + ICU global enable)
  *   4. time_init() (CAPCOM ch7 @ 100 Hz on ICU src 51 + 26 MHz poll timer)
  *   5. irq_enable()
  *   6. Driver init & IPC port bindings -> ipc_run() event-driven dispatcher
@@ -138,8 +138,9 @@ void kmain(void) {
     }
     irq_enable();
 
-    klog_info("[BOOT] CatFishOS ready (vbar=%x, %uHz tick, ipc=on, heap=%u MiB)\n",
-              (unsigned)cp15_read_vbar(),
+    uint32_t vec_base = ((cp15_read_c1() & (1U << 13)) != 0U) ? ITCM_VECTOR_BASE : 0U;
+    klog_info("[BOOT] CatFishOS ready (vec=%x, %uHz tick, ipc=on, heap=%u MiB)\n",
+              (unsigned)vec_base,
               (unsigned)TIME_HZ,
               (unsigned)(mm_free_bytes() / (1024U * 1024U)));
     klog_dbg("[BOOT] entry cpsr=%x sctlr=%x cur_sctlr=%x heap=%uB\n",

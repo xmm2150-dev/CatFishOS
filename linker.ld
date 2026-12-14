@@ -7,18 +7,17 @@
  */
 ENTRY(_start)
 
+MEMORY
+{
+    SDRAM (rwx) : ORIGIN = 0x60000000, LENGTH = 512K
+    ITCM  (rx)  : ORIGIN = 0xFFFF0000, LENGTH = 4K
+}
+
 SECTIONS
 {
-    . = 0x60000000;
-
     .text.boot : {
         KEEP(*(.text.boot))
-    }
-
-    /* VBAR (CP15 c12,c0,0) requires 32-byte alignment (bits[4:0] == 0). */
-    .vectors : ALIGN(32) {
-        KEEP(*(.vectors))
-    }
+    } > SDRAM
 
     /* Public API sections are link-time roots.  --gc-sections otherwise
      * silently drops a documented module interface (icu_read_*,
@@ -52,24 +51,41 @@ SECTIONS
         KEEP(*(.text.panic*))
         KEEP(*(.text.exc_report))
         *(.text*)
-    }
+    } > SDRAM
 
     .rodata : ALIGN(4) {
         *(.rodata*)
-    }
+    } > SDRAM
 
     .data : ALIGN(4) {
         *(.data*)
-    }
+    } > SDRAM
 
-    . = ALIGN(4);
-    __bss_start__ = .;
-    .bss (NOLOAD) : {
+    /* ITCM resident code (0xFFFF0000 Bank 0, 4 KiB): exception vector table
+     * immediately followed by icu_dispatcher (and optional .itcm.text* hot
+     * routines).  LMA sits contiguously in CatFishOS.bin after .data and is
+     * copied to VMA 0xFFFF0000 by icu_install_vector(). */
+    .itcm : ALIGN(4) {
+        __itcm_start__ = .;
+        KEEP(*(.vectors))
+        KEEP(*(.itcm.irq))
+        *(.itcm.text*)
+        . = ALIGN(4);
+        __itcm_end__ = .;
+    } > ITCM AT > SDRAM
+    __itcm_load_start__ = LOADADDR(.itcm);
+    ASSERT(__itcm_start__ == 0xFFFF0000, "ITCM section must start at 0xFFFF0000")
+    ASSERT(SIZEOF(.itcm) <= 0x1000, "ITCM payload exceeds 4KiB Bank 0")
+
+    .bss (NOLOAD) : ALIGN(4) {
+        __bss_start__ = .;
         *(.bss*)
         *(COMMON)
-    }
-    . = ALIGN(4);
-    __bss_end__ = .;
+        . = ALIGN(4);
+        __bss_end__ = .;
+    } > SDRAM
+    ASSERT(__bss_start__ >= __itcm_load_start__ + SIZEOF(.itcm), ".bss overlaps .itcm load image")
+    ASSERT(__bss_start__ < 0x60080000 && __bss_end__ <= 0x60080000, ".bss out of SDRAM budget")
 
     /* Per-mode stacks carved right above .bss (tops are the symbols
      * start.S loads into sp). Single section, symbols mark each top. */
@@ -87,7 +103,7 @@ SECTIONS
         _stack_sys_top = .;
         . += 0x8000;
         _stack_svc_top = .;
-    }
+    } > SDRAM
 
     /* Keep kernel image + stacks inside the first 512 KiB of SDRAM.
      * Kernel heap uses 0x60100000..0x63E00000 (61 MiB), leaving

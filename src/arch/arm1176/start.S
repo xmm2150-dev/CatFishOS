@@ -4,7 +4,7 @@
  * Entered via a plain BL from open_psi_ram (RAM_EXEC): CPU is in
  * SVC mode, D-cache off, MMU off, IRQs/FIQs masked.  Sets up per-mode
  * stack pointers, zeroes .bss, and calls kmain().  icu_init() later
- * installs VBAR (c12,c0,0) pointing to vector_table with SCTLR.V=0.
+ * copies vector_table into ITCM (0xFFFF0000) and ensures SCTLR.V=1.
  */
 
     .section .text.boot, "ax"

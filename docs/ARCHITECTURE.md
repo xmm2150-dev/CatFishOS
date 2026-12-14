@@ -6,8 +6,10 @@
 `AGENTS.md` корня (разделы 1, 7 обязательны здесь без исключений).
 
 **Дата сверки: 2026-12-14.** Статус: каркас ядра/драйверов рабочий, цикл `kmain`
-переведён с poll-цикла на **событийную модель IPC (`src/kernel/ipc.{c,h}`, `ipc_run()`)**;
-на железе (`ram-boot` 2026-12-14) подтверждены VBAR `CP15 c12,c0,0`, ICU, CAPCOM
+переведён с poll-цикла на **событийную модель IPC (`src/kernel/ipc.{c,h}`, `ipc_run()`)**,
+а векторы исключений переведены на **ITCM `0xFFFF0000` (`SCTLR.V=1`)** как в стоке —
+оба изменения **подтверждены на железе 2026-12-14** (`ram-boot`).
+На железе подтверждены ITCM-векторы `0xFFFF0000` (`SCTLR.V=1`), ICU, CAPCOM
 timer0 (`~100 Гц` / `10 мс` тик откалиброван в `timer.h`), ядро на IPC (`ipc=on`,
 `msleep` через `ipc_step_or_wfi()`), LCD DBI TX + подсветка `PCL 0x84` + защита
 батареи `PCL 0x90` + `fbcon` — см. `BRINGUP.md`, `../README.md` и корневой
@@ -31,14 +33,14 @@ CatFishOS/
   src/
     arch/arm1176/
       start.S         # точка входа: стеки мод, BSS, вызов kmain
-      exc_handlers.S  # таблица VBAR (.vectors) и обработчики Und/SWI/PAbt/DAbt/FIQ
+      exc_handlers.S  # 64-Б ITCM-шаблон (.vectors) и обработчики Und/SWI/PAbt/DAbt/FIQ
       aeabi_div.S     # RTABI деление __aeabi_uidivmod/__aeabi_uidiv/__aeabi_umod
     platform/
-      mmio.h          # rd32/wr32/rd16/wr16/rd8/wr8, cpu_wfi, CP15-хелперы, базы SoC
+      mmio.h          # rd32/wr32/rd16/wr16/rd8/wr8, cpu_wfi, CP15/TCM-хелперы, базы SoC
     drivers/
       usb/  dwc2.{c,h}        # DWC2 device: PHY/core init, EP0, bulk-IN EP1 (лог)
-      icu/  icu.{c,h}         # ICU: VBAR, таблица, регистрация, enable/global
-            icu_dispatch.S    # IRQ-диспетчер (CODE-семантика: порог, EOI +0x480=1)
+      icu/  icu.{c,h}         # ICU: ITCM 0xFFFF0000, таблица, регистрация, enable/global
+            icu_dispatch.S    # IRQ-диспетчер в .itcm.irq (VMA 0xFFFF0040+, EOI +0x480=1)
       timer/ timer.{c,h}      # polling-счётчик 0xE4500000 + CAPCOM0 T0/ch7
       lcd/  lcd.{c,h}         # LCD ILI9341 (MIPI DBI 0xE1000000): probe + DBI_CLC +
                               # seq A (SMD/BOE) + seq F + RGB565 PIO/FB driver
@@ -69,19 +71,20 @@ CatFishOS/
 
 | Область | Кто хозяин | Что можно |
 |---|---|---|
-| SDRAM `0x60000000–0x6007FFFF` | CatFishOS (образ + стеки ≤512 КиБ) | код, `.vectors` (32-байт выровнен), данные, стеки |
+| SDRAM `0x60000000–0x6007FFFF` | CatFishOS (образ + стеки ≤512 КиБ) | код, шаблон `.vectors`, данные, стеки |
 | SDRAM `0x60100000–0x63E00000` | CatFishOS (`kernel/mm`, 61 МиБ) | `kmalloc_aligned` (фреймбуферы, DMA-буферы; D-cache выкл.) |
 | SYSRAM `0x00080000–0x000BFFFF` | агент open_psi | **не писать** (код/стеки/буферы агента) |
-| ITCM `0xFFFF0000` | заглушки агента при входе (`SCTLR.V=1`) | **не трогать** (`icu_init` переводит на `VBAR`, `SCTLR.V=0`) |
+| ITCM `0xFFFF0000` | CatFishOS (`SCTLR.V=1`, `.itcm` в Bank 0 `≤4 КиБ`) | `icu_install_vector()` копирует из `__itcm_load_start__` в `0xFFFF0000`: 64 Б `vector_table` + `icu_dispatcher` + `.itcm.text*` |
 | SDRAM staging `0x63F00000` | агент (батч-буферы OFLS) | не использовать |
 | `0x60070000` | агент (MIDR stash, protocol.txt) | не писать |
 
 На входе в `_start` гарантировано агентом: SDRAM уже инициализирована,
 D-cache выключен, I-cache сброшен, write-buffer выдренен, USB
-soft-disconnected, CPU в SVC с замаскированными IRQ/FIQ, high-векторы
-(ITCM) стоят заглушками `subs pc,lr,#8` до вызова `icu_install_vector()`,
-который настраивает `VBAR` (`c12,c0,0`) на `vector_table` в SDRAM и
-сбрасывает `SCTLR.V`. Свой board-init (TCM/SCTLR/SDRAM)
+soft-disconnected, CPU в SVC с замаскированными IRQ/FIQ, ITCM (`0xFFFF0000`)
+настроен (`c9,c1,1 = 0xFFFF000D`, `SCTLR.V=1`) и содержит заглушки агента
+до вызова `icu_install_vector()`, которая копирует секцию `.itcm` (`vector_table`
++ `icu_dispatcher` + `.itcm.text*`, связанную на VMA `0xFFFF0000`) из SDRAM
+LMA в `0xFFFF0000` (сохраняя `SCTLR.V=1`, как в стоковых `CODE`/`PSI`). Свой board-init (TCM/SDRAM)
 на этом пути **не нужен и не делается** — standalone boot это отдельная
 будущая веха (см. BRINGUP.md).
 

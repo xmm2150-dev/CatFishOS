@@ -1,11 +1,13 @@
 /*
- * exc_handlers.S - VBAR exception vector table and diagnostic handlers.
+ * exc_handlers.S - ITCM high-vector table template and diagnostic handlers.
  *
- * Installed via CP15 VBAR (c12, c0, 0) with SCTLR.V=0 using a 32-byte
- * aligned vector table in SDRAM instead of patching open_psi's ITCM
- * slots at 0xFFFF0000.
+ * icu_install_vector() copies the .itcm image (this 64-byte vector table
+ * followed directly by icu_dispatcher in .text.irq) from SDRAM LMA to ITCM
+ * VMA 0xFFFF0000 and sets SCTLR.V=1, matching stock CODE and open_psi
+ * (docs/icu_0xE0000000.md §9).  IRQ vector +0x18 jumps straight into ITCM
+ * icu_dispatcher without leaving TCM until calling the registered C handler.
  *
- * Each handler records kind/SPSR/raw LR (and DFAR/IFAR where
+ * Each fault handler records kind/SPSR/raw LR (and DFAR/IFAR where
  * applicable) then calls exc_report() in C, which logs best-effort
  * and spins forever.  Returning via retry (the agent stub's
  * `subs pc, lr, #8` on every slot) re-executes the faulting
@@ -31,7 +33,7 @@ vector_table:
     .word   exc_pabort          /* +0x2C */
     .word   exc_dabort          /* +0x30 */
     .word   0                   /* +0x34 */
-    .word   icu_dispatcher      /* +0x38 */
+    .word   icu_dispatcher      /* +0x38 (VMA in ITCM 0xFFFF0040+) */
     .word   exc_fiq             /* +0x3C */
 
     .section .text.exc, "ax"

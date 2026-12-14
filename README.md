@@ -38,10 +38,10 @@ USB заново поднимает сама ОС (cold-init DWC2/PHY из `open
 ## Структура (кратко; полностью — ARCHITECTURE.md)
 
 ```
-src/arch/arm1176/   start.S, exc_handlers.S (VBAR + [EXC]), aeabi_div.S
-src/platform/       mmio.h — аксессоры MMIO/CP15, cpu_wfi, базы блоков
+src/arch/arm1176/   start.S, exc_handlers.S (ITCM-таблица + [EXC]), aeabi_div.S
+src/platform/       mmio.h — аксессоры MMIO/CP15/TCM, cpu_wfi, базы блоков
 src/drivers/usb/    dwc2.{c,h} — DWC2 device, EP0 enumeration, bulk-IN EP1 (лог)
-src/drivers/icu/    icu.{c,h}, icu_dispatch.S — ICU: VBAR, таблица, EOI +0x480=1
+src/drivers/icu/    icu.{c,h}, icu_dispatch.S — ICU: ITCM 0xFFFF0000, таблица, EOI +0x480=1
 src/drivers/timer/  timer.{c,h} — polling-счётчик 0xE4500000, CAPCOM0 T0/ch7
 src/drivers/lcd/    lcd.{c,h} — LCD ILI9341 (MIPI DBI 0xE1000000, backlight PCL 0x84,
                                 battery guard PCL 0x90), по умолчанию LCD_BRINGUP_STEP=6
@@ -57,8 +57,12 @@ host/               usb_log_reader.py — хост-ридер лога (pyusb)
 
 ## Текущее состояние железа
 
-- **VBAR (`CP15 c12,c0,0`) работает в основном образе:** `vector_table=60000080`,
-  `vbar=60000080`, `sctlr=455178` (`SCTLR.V=0`, ITCM агента не трогается).
+- **Векторы исключений и диспетчер IRQ в ITCM (`0xFFFF0000`, `SCTLR.V=1`):** векторы в ITCM
+  подтверждены на железе (`2026-12-14`: загрузка, CAPCOM IRQ-тики в `msleep()`,
+  LCD/IPC работают). Дополнительно в секцию `.itcm` (`VMA 0xFFFF0000`, `LMA`
+  в SDRAM) вместе с 64-байтной таблицей `vector_table` перенесён сам
+  `icu_dispatcher` (`0xFFFF0040..0xFFFF0140`) и зарезервирован `.itcm.text*` для
+  критического по задержке кода (требует контрольного прогона на железе).
 - **ICU (`0xE0000000`) очищен и доставляет реальные IRQ:** `0xE0000000..+0x14` —
   SW-триггер, включение/отключение — только приоритетом `0xE0000050 + src*4`,
   EOI — `*0xE0000480 = 1`. Каналы `0..7` CAPCOM0 используют `src=51` (`cc00..07lisr`).
@@ -80,7 +84,7 @@ host/               usb_log_reader.py — хост-ридер лога (pyusb)
 
 - Только `-mcpu=arm1176jzf-s -marm -march=armv6zk -mfloat-abi=soft`, жёстко
   `-Wall -Wextra -Werror`; запрещённые инструкции ловит `make check`;
-- векторы через VBAR (`c12,c0,0`, проверено на железе) без включения кэшей
+- векторы в ITCM `0xFFFF0000` (`SCTLR.V=1`, как в стоке) без включения кэшей
   вслепую; перед DMA — drain write buffer (`c7,c10,4`);
 - MMIO — только через аксессоры `platform/mmio.h`, с именем и ссылкой на
   источник факта в комменте; догадки — `/* HYPOTHESIS */` / `TODO(имя)`;

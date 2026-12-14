@@ -9,7 +9,7 @@
 переведён с poll-цикла на **событийную модель IPC (`src/kernel/ipc.{c,h}`, `ipc_run()`)**,
 а векторы исключений переведены на **ITCM `0xFFFF0000` (`SCTLR.V=1`)** как в стоке —
 оба изменения **подтверждены на железе 2026-12-14** (`ram-boot`).
-На железе подтверждены ITCM-векторы `0xFFFF0000` (`SCTLR.V=1`), ICU, CAPCOM
+На железе подтверждены ITCM-векторы `0xFFFF0000` (`SCTLR.V=1`) + `icu_dispatcher` в `.itcm`, ICU, CAPCOM
 timer0 (`~100 Гц` / `10 мс` тик откалиброван в `timer.h`), ядро на IPC (`ipc=on`,
 `msleep` через `ipc_step_or_wfi()`), LCD DBI TX + подсветка `PCL 0x84` + защита
 батареи `PCL 0x90` + `fbcon` — см. `BRINGUP.md`, `../README.md` и корневой
@@ -36,7 +36,7 @@ CatFishOS/
       exc_handlers.S  # 64-Б ITCM-шаблон (.vectors) и обработчики Und/SWI/PAbt/DAbt/FIQ
       aeabi_div.S     # RTABI деление __aeabi_uidivmod/__aeabi_uidiv/__aeabi_umod
     platform/
-      mmio.h          # rd32/wr32/rd16/wr16/rd8/wr8, cpu_wfi, CP15/TCM-хелперы, базы SoC
+      mmio.h          # rd32/wr32/rd16/wr16/rd8/wr8, cpu_wfi, CP15-хелперы, базы SoC
     drivers/
       usb/  dwc2.{c,h}        # DWC2 device: PHY/core init, EP0, bulk-IN EP1 (лог)
       icu/  icu.{c,h}         # ICU: ITCM 0xFFFF0000, таблица, регистрация, enable/global
@@ -74,17 +74,18 @@ CatFishOS/
 | SDRAM `0x60000000–0x6007FFFF` | CatFishOS (образ + стеки ≤512 КиБ) | код, шаблон `.vectors`, данные, стеки |
 | SDRAM `0x60100000–0x63E00000` | CatFishOS (`kernel/mm`, 61 МиБ) | `kmalloc_aligned` (фреймбуферы, DMA-буферы; D-cache выкл.) |
 | SYSRAM `0x00080000–0x000BFFFF` | агент open_psi | **не писать** (код/стеки/буферы агента) |
-| ITCM `0xFFFF0000` | CatFishOS (`SCTLR.V=1`, `.itcm` в Bank 0 `≤4 КиБ`) | `icu_install_vector()` копирует из `__itcm_load_start__` в `0xFFFF0000`: 64 Б `vector_table` + `icu_dispatcher` + `.itcm.text*` |
+| ITCM `0xFFFF0000` | CatFishOS (`SCTLR.V=1`, `.itcm` `≤4 КиБ`) | `icu_install_vector()` копирует из `__itcm_load_start__` в `0xFFFF0000`: 64 Б `vector_table` + `icu_dispatcher` + `.itcm.text*` |
 | SDRAM staging `0x63F00000` | агент (батч-буферы OFLS) | не использовать |
 | `0x60070000` | агент (MIDR stash, protocol.txt) | не писать |
 
 На входе в `_start` гарантировано агентом: SDRAM уже инициализирована,
 D-cache выключен, I-cache сброшен, write-buffer выдренен, USB
 soft-disconnected, CPU в SVC с замаскированными IRQ/FIQ, ITCM (`0xFFFF0000`)
-настроен (`c9,c1,1 = 0xFFFF000D`, `SCTLR.V=1`) и содержит заглушки агента
-до вызова `icu_install_vector()`, которая копирует секцию `.itcm` (`vector_table`
-+ `icu_dispatcher` + `.itcm.text*`, связанную на VMA `0xFFFF0000`) из SDRAM
-LMA в `0xFFFF0000` (сохраняя `SCTLR.V=1`, как в стоковых `CODE`/`PSI`). Свой board-init (TCM/SDRAM)
+уже настроен и включён агентом (`board.c`, `SCTLR.V=1`) и содержит заглушки
+агента до вызова `icu_install_vector()`, которая копирует секцию `.itcm`
+(`vector_table` + `icu_dispatcher` + `.itcm.text*`, связанную на VMA
+`0xFFFF0000`) из SDRAM LMA в `0xFFFF0000` (сохраняя `SCTLR.V=1`, как в стоке,
+без записи неизученных битов `CP15 c9,c2,0`). Свой board-init (TCM/SDRAM)
 на этом пути **не нужен и не делается** — standalone boot это отдельная
 будущая веха (см. BRINGUP.md).
 

@@ -85,28 +85,13 @@ static inline void cp15_inval_icache(void) {
     __asm__ volatile ("mcr p15, 0, %0, c7, c5, 0" : : "r" (zero) : "memory");
 }
 
-#define ITCM_VECTOR_BASE 0xFFFF0000U /* High exception vector table in ITCM (stock/PSI) */
-#define ITCM_REGION_CFG  0xFFFF000DU /* Base 0xFFFF0000 | 4KB/enable (open_psi board.c) */
+#define ITCM_VECTOR_BASE 0xFFFF0000U /* High exception vector table in ITCM (enabled by Boot ROM/PSI) */
 
-/* Flush Prefetch Buffer / IMB (ARMv6: c7,c5,4).  Used after CP15
- * system-register updates (SCTLR/TCM); ISB does not exist on ARMv6KZ. */
+/* Flush Prefetch Buffer / IMB (ARMv6: c7,c5,4).  Used after SCTLR.V
+ * update; ISB does not exist on ARMv6KZ. */
 static inline void cp15_prefetch_flush(void) {
     uint32_t zero = 0U;
     __asm__ volatile ("mcr p15, 0, %0, c7, c5, 4" : : "r" (zero) : "memory");
-}
-
-static inline void cp15_write_tcm_sel(uint32_t val) {
-    __asm__ volatile ("mcr p15, 0, %0, c9, c2, 0" : : "r" (val) : "memory");
-}
-
-static inline uint32_t cp15_read_itcm_region(void) {
-    uint32_t val;
-    __asm__ volatile ("mrc p15, 0, %0, c9, c1, 1" : "=r" (val));
-    return val;
-}
-
-static inline void cp15_write_itcm_region(uint32_t val) {
-    __asm__ volatile ("mcr p15, 0, %0, c9, c1, 1" : : "r" (val) : "memory");
 }
 
 #endif /* CATFISHOS_MMIO_H */

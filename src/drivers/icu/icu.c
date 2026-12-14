@@ -57,15 +57,9 @@ void exc_report(uint32_t kind, uint32_t spsr, uint32_t lr, uint32_t far) {
 
 void icu_install_vector(void) {
     /* Match stock CODE / open_psi: place the vector table + icu_dispatcher
-     * (.itcm section, linked at VMA 0xFFFF0000) into ITCM Bank 0 with
-     * SCTLR.V=1 (bit 13).  Verify TCM bank 0 is enabled at 0xFFFF0000 first. */
-    cp15_write_tcm_sel(0U);
-    cp15_prefetch_flush();
-    if ((cp15_read_itcm_region() & 0xFFFFF001U) != (ITCM_VECTOR_BASE | 1U)) {
-        cp15_write_itcm_region(ITCM_REGION_CFG);
-        cp15_prefetch_flush();
-    }
-
+     * (.itcm section, linked at VMA 0xFFFF0000) into ITCM with SCTLR.V=1
+     * (bit 13).  Relies on ITCM 0xFFFF0000 already enabled by open_psi
+     * board.c, avoiding unverified CP15 c9,c2,0 writes. */
     uint32_t words = (uint32_t)(__itcm_end__ - __itcm_start__);
     const uint32_t *src = __itcm_load_start__;
     uint32_t dst = (uint32_t)(uintptr_t)__itcm_start__;

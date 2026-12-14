@@ -61,10 +61,10 @@ SECTIONS
         *(.data*)
     } > SDRAM
 
-    /* ITCM resident code (0xFFFF0000 Bank 0, 4 KiB): exception vector table
-     * immediately followed by icu_dispatcher (and optional .itcm.text* hot
-     * routines).  LMA sits contiguously in CatFishOS.bin after .data and is
-     * copied to VMA 0xFFFF0000 by icu_install_vector(). */
+    /* ITCM resident code (0xFFFF0000, conservative 4 KiB budget): exception
+     * vector table immediately followed by icu_dispatcher (and optional
+     * .itcm.text* hot routines).  LMA sits contiguously in CatFishOS.bin after
+     * .data and is copied to VMA 0xFFFF0000 by icu_install_vector(). */
     .itcm : ALIGN(4) {
         __itcm_start__ = .;
         KEEP(*(.vectors))
@@ -75,7 +75,7 @@ SECTIONS
     } > ITCM AT > SDRAM
     __itcm_load_start__ = LOADADDR(.itcm);
     ASSERT(__itcm_start__ == 0xFFFF0000, "ITCM section must start at 0xFFFF0000")
-    ASSERT(SIZEOF(.itcm) <= 0x1000, "ITCM payload exceeds 4KiB Bank 0")
+    ASSERT(SIZEOF(.itcm) <= 0x1000, "ITCM payload exceeds 4KiB budget")
 
     .bss (NOLOAD) : ALIGN(4) {
         __bss_start__ = .;

@@ -2,7 +2,7 @@
  * exc_handlers.S - ITCM high-vector table template and diagnostic handlers.
  *
  * icu_install_vector() copies the .itcm image (this 64-byte vector table
- * followed directly by icu_dispatcher in .text.irq) from SDRAM LMA to ITCM
+ * followed directly by icu_dispatcher in .itcm.irq) from SDRAM LMA to ITCM
  * VMA 0xFFFF0000 and sets SCTLR.V=1, matching stock CODE and open_psi
  * (docs/icu_0xE0000000.md §9).  IRQ vector +0x18 jumps straight into ITCM
  * icu_dispatcher without leaving TCM until calling the registered C handler.

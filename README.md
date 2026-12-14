@@ -46,12 +46,14 @@ src/drivers/timer/  timer.{c,h} — polling-счётчик 0xE4500000, CAPCOM0 T
 src/drivers/lcd/    lcd.{c,h} — LCD ILI9341 (MIPI DBI 0xE1000000, backlight PCL 0x84,
                                 battery guard PCL 0x90), по умолчанию LCD_BRINGUP_STEP=6
                     fbcon.{c,h} — 8x8 ASCII консоль (30x40) поверх фреймбуфера
-src/kernel/         main.c, log.{c,h}, time.{c,h}, mm.{c,h}, irq.h, panic.{c,h}
+src/drivers/kpd/    kpd.{c,h} — клавиатура 0xE4200000 (2x2 матрица, ICU 71 -> IPC_PORT_INPUT)
+src/kernel/         main.c, ipc.{c,h}, log.{c,h}, time.{c,h}, mm.{c,h}, irq.h, panic.{c,h}
 host/               usb_log_reader.py — хост-ридер лога (pyusb)
 ```
 
 Зависимости — только вниз: `kernel → drivers → platform/arch`;
-драйверы между собой не связаны, связи проводит `kernel/main.c`.
+драйверы между собой не связаны, взаимодействие идёт через `kernel/ipc.{c,h}`
+и `kernel/main.c` (poll-циклы в `kmain` запрещены, `AGENTS.md` §7.11).
 
 ## Текущее состояние железа
 
@@ -65,6 +67,13 @@ host/               usb_log_reader.py — хост-ридер лога (pyusb)
   (`poll/cap40 = 64.0000`, при 26 МГц это `406.25 кГц`); при `delta=254`
   измерено ровно `dcap40 = 254.00/тик` (`dpoll = 16256.00/тик`, `~1.6 кГц`).
   Выставлен `CAPCOM_TICK_DELTA = 4063` (~`100.0 Гц`, `10 мс` системный тик).
+- **LCD + консоль `fbcon` (подтверждено на железе 2026-12-12):** DBI TX
+  (`0xE1000000`) и вывод изображения `SMD`, 1-wire подсветка `PCL 0x84`,
+  датчик батареи `PCL 0x90` (без батареи подсветка блокируется) и консоль
+  `fbcon` (30×40) работают на железе; DBI RX (`reg04/D3/09`) пока читает нули.
+- **Клавиатура `kpd` (`0xE4200000`, 2026-12-13):** драйвер и ICU `71`
+  собраны и подключены, но на прогоне 2026-12-13 нажатия кнопок в логах
+  пока не появляются (диагностика отложена).
   Детали — в `docs/BRINGUP.md`.
 
 ## Правила кода (кратко)

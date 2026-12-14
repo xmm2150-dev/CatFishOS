@@ -37,11 +37,43 @@ VID, PID = 0x058B, 0x0041
 EP_IN = 0x81
 
 
+def is_catfish_log_device(dev) -> bool:
+    """Match CatFishOS log transport only (never hijack open_psi EP 0x02/0x83)."""
+    try:
+        cfg = dev.get_active_configuration()
+    except usb.core.USBError:
+        try:
+            cfg = dev[0]
+        except Exception:
+            return False
+    if cfg.bNumInterfaces != 1:
+        return False
+    intf = cfg[(0, 0)]
+    if intf.bInterfaceClass != 0xFF or intf.bNumEndpoints != 1:
+        return False
+    ep = intf[0]
+    if ep.bEndpointAddress != EP_IN or usb.util.endpoint_type(ep.bmAttributes) != usb.util.ENDPOINT_TYPE_BULK:
+        return False
+    if dev.iProduct:
+        try:
+            prod = usb.util.get_string(dev, dev.iProduct)
+            if prod and "LOG" not in prod:
+                return False
+        except usb.core.USBError:
+            pass  # endpoint layout already distinguishes CatFishOS from open_psi
+    return True
+
+
 def find_device():
     while True:
-        dev = usb.core.find(idVendor=VID, idProduct=PID)
-        if dev is not None:
-            return dev
+        devs = usb.core.find(find_all=True, idVendor=VID, idProduct=PID)
+        for dev in devs:
+            if is_catfish_log_device(dev):
+                return dev
+            try:
+                usb.util.dispose_resources(dev)
+            except Exception:
+                pass
         time.sleep(0.5)
 
 

@@ -6,24 +6,97 @@
  * soft-disconnected.
  *
  * Boot sequence:
- *   1. mm_init() + log_init()
- *   2. USB DWC2 cold-init & wait for host enumeration (log sink)
+ *   1. mm_init() + log_init() + ipc_init()
+ *   2. USB DWC2 cold-init & bounded wait for host enumeration (log sink)
  *   3. icu_init() (VBAR + ICU global enable)
  *   4. time_init() (CAPCOM ch7 @ 100 Hz on ICU src 51 + 26 MHz poll timer)
  *   5. irq_enable()
- *   6. Driver init hooks -> idle WFI / USB-log loop
+ *   6. Driver init & IPC port bindings -> ipc_run() event-driven dispatcher
  */
 
 #include "dwc2.h"
 #include "fbcon.h"
 #include "icu.h"
+#include "ipc.h"
 #include "irq.h"
+#include "kpd.h"
 #include "lcd.h"
 #include "log.h"
 #include "mm.h"
 #include "mmio.h"
 #include "panic.h"
 #include "time.h"
+
+#include <stddef.h>
+
+#define KERNEL_TIMER_COOKIE_HEARTBEAT 1U
+
+struct usb_svc_state {
+    int      ready;
+    uint32_t retry_timer_id;
+};
+
+static void on_input_event(const struct ipc_msg *msg, void *ctx) {
+    (void)ctx;
+    if (msg == NULL) {
+        return;
+    }
+    if (msg->type == IPC_MSG_KEY_DOWN || msg->type == IPC_MSG_KEY_UP) {
+        uint8_t key = (uint8_t)msg->arg[0];
+        uint32_t pressed = msg->arg[1];
+        uint32_t mask = msg->arg[2];
+        uint32_t irq_hits = msg->arg[3];
+        klog_info("[KPD] %s %s (mask=%x irq=%u)\n",
+                  (pressed != 0U) ? "DOWN" : "UP",
+                  kpd_key_name(key),
+                  (unsigned)mask,
+                  (unsigned)irq_hits);
+    }
+}
+
+static void on_usb_event(const struct ipc_msg *msg, void *ctx) {
+    struct usb_svc_state *st = (struct usb_svc_state *)ctx;
+    if (msg == NULL || st == NULL) {
+        return;
+    }
+    if (msg->type == IPC_MSG_TIMER_ALARM && !st->ready) {
+        if (usb_log_init() == 0) {
+            st->ready = 1;
+            if (st->retry_timer_id != 0U) {
+                (void)ipc_timer_cancel(st->retry_timer_id);
+                st->retry_timer_id = 0U;
+            }
+            struct ipc_msg ready_msg = {
+                .type = IPC_MSG_USB_READY,
+                .src = IPC_PORT_USB,
+                .dst = IPC_PORT_KERNEL
+            };
+            (void)ipc_send(IPC_PORT_KERNEL, &ready_msg);
+        }
+    }
+}
+
+static void on_kernel_event(const struct ipc_msg *msg, void *ctx) {
+    (void)ctx;
+    if (msg == NULL) {
+        return;
+    }
+    if (msg->type == IPC_MSG_TIMER_ALARM &&
+        msg->arg[1] == KERNEL_TIMER_COOKIE_HEARTBEAT) {
+        struct ipc_stats st;
+        ipc_get_stats(&st);
+        klog_dbg("[HB] up=%ums ticks=%u irq_hits=%u ep0_to=%u ep0_ovr=%u ipc=%u/%u wfi=%u heap=%uB\n",
+                 (unsigned)uptime_ms(),
+                 (unsigned)time_ticks(),
+                 (unsigned)icu_dbg_hits[ICU_SRC_CAPCOM_CC0],
+                 (unsigned)dwc2_ep0_timeouts(),
+                 (unsigned)dwc2_ep0_overruns(),
+                 (unsigned)st.sent,
+                 (unsigned)st.dispatched,
+                 (unsigned)st.wfi_sleeps,
+                 (unsigned)mm_used_bytes());
+    }
+}
 
 void kmain(void) {
     uint32_t cpsr_entry;
@@ -32,18 +105,29 @@ void kmain(void) {
 
     mm_init();
     log_init();
+    ipc_init();
+    ipc_set_idle_hook(log_ipc_idle_step, NULL);
 
     /* usb_log_init() hard-fails on an unexpected GSNPSID or a GRSTCTL
-     * timeout.  Back off between retries: a hot `while (init() != 0) {}`
-     * hammers the DWC2/PHY/PMU blocks at full CPU speed with no time for
-     * the core to settle, and floods the bus the host is resetting. */
-    while (usb_log_init() != 0) {
-        for (volatile uint32_t i = 0U; i < 2000000U; i++) {
+     * timeout.  Give a bounded window for host re-enumeration when tethered,
+     * but never wedge boot if no USB host is attached (standalone/battery
+     * boot must still bring up ICU, timer, LCD console and keypad). */
+    static struct usb_svc_state usb_state;
+    usb_state.ready = 0;
+    usb_state.retry_timer_id = 0U;
+    for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
+        if (usb_log_init() == 0) {
+            usb_state.ready = 1;
+            break;
+        }
+        for (volatile uint32_t i = 0U; i < 200000U; i++) {
         }
     }
-    while (!usb_is_configured()) {
-        usb_poll_ep0();
-        log_flush_poll();
+    if (usb_state.ready) {
+        for (uint32_t wait = 0U; wait < 1500000U && !usb_is_configured(); wait++) {
+            usb_poll_ep0();
+            log_flush_poll();
+        }
     }
 
     if (icu_init() != 0) {
@@ -54,7 +138,7 @@ void kmain(void) {
     }
     irq_enable();
 
-    klog_info("[BOOT] CatFishOS ready (vbar=%x, %uHz tick, heap=%u MiB)\n",
+    klog_info("[BOOT] CatFishOS ready (vbar=%x, %uHz tick, ipc=on, heap=%u MiB)\n",
               (unsigned)cp15_read_vbar(),
               (unsigned)TIME_HZ,
               (unsigned)(mm_free_bytes() / (1024U * 1024U)));
@@ -88,22 +172,28 @@ void kmain(void) {
     }
     log_flush_sync(200000U);
 
-    uint32_t last_hb_tick = 0U;
-    for (;;) {
-        log_service_or_wfi();
+    (void)ipc_port_bind(IPC_PORT_INPUT, on_input_event, NULL);
+    (void)ipc_port_bind(IPC_PORT_USB, on_usb_event, &usb_state);
+    (void)ipc_port_bind(IPC_PORT_KERNEL, on_kernel_event, NULL);
 
-        if (CATFISHOS_DEBUG) {
-            uint32_t now = time_ticks();
-            if ((uint32_t)(now - last_hb_tick) >= (TIME_HZ * 5U)) {
-                last_hb_tick = now;
-                klog_dbg("[HB] up=%ums ticks=%u irq_hits=%u ep0_to=%u ep0_ovr=%u heap=%uB\n",
-                         (unsigned)uptime_ms(),
-                         (unsigned)now,
-                         (unsigned)icu_dbg_hits[ICU_SRC_CAPCOM_CC0],
-                         (unsigned)dwc2_ep0_timeouts(),
-                         (unsigned)dwc2_ep0_overruns(),
-                         (unsigned)mm_used_bytes());
-            }
+    if (kpd_init() == KPD_OK) {
+        if (icu_register(ICU_SRC_KPD, kpd_irq_handler, 6U) == 0) {
+            kpd_irq_enable(1);
+        } else {
+            klog_err("[KPD] icu_register failed (IPC timer fallback)\n");
         }
+    } else {
+        klog_err("[KPD] init failed\n");
     }
+    log_flush_sync(200000U);
+
+    if (!usb_state.ready) {
+        (void)ipc_timer_add(IPC_PORT_USB, 5000U, 1, 0U, &usb_state.retry_timer_id);
+    }
+    if (CATFISHOS_DEBUG) {
+        (void)ipc_timer_add(IPC_PORT_KERNEL, 5000U, 1,
+                            KERNEL_TIMER_COOKIE_HEARTBEAT, NULL);
+    }
+
+    ipc_run();
 }

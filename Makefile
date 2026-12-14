@@ -19,7 +19,7 @@ ARCH_FLAGS := -mcpu=arm1176jzf-s -marm -march=armv6zk
 CPUFLAGS  := $(ARCH_FLAGS) -mfloat-abi=soft
 INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel \
              -Isrc/drivers/usb -Isrc/drivers/icu -Isrc/drivers/timer \
-             -Isrc/drivers/lcd
+             -Isrc/drivers/lcd -Isrc/drivers/kpd
 # Verbose debug logs & bring-up diagnostics (0=clean kernel logs, 1=verbose)
 DEBUG ?= 0
 # LCD bring-up staging: 0=probe only, 1=+CGU/DBI_CLC, 2=+DBI device_init,
@@ -39,37 +39,50 @@ ASFLAGS   := $(CPUFLAGS) $(INCDIRS) -MMD -MP
 LDFLAGS   := -T linker.ld -nostdlib --gc-sections --no-warn-rwx-segments
 
 BUILD_DIR := build
+BUILD_CFG := DEBUG=$(DEBUG) LCD_BRINGUP_STEP=$(LCD_BRINGUP_STEP) \
+             LCD_PANEL_BOE=$(LCD_PANEL_BOE) LCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT)
+CFG_STAMP := $(BUILD_DIR)/config.stamp
+_CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
+    if [ ! -f $(CFG_STAMP) ] || [ "$$(cat $(CFG_STAMP))" != "$(BUILD_CFG)" ]; then \
+        printf '%s\n' "$(BUILD_CFG)" > $(CFG_STAMP); \
+    fi)
 
 # Layered sources (docs/ARCHITECTURE.md): arch -> platform -> drivers -> kernel.
 # Flat objects in build/ (basenames unique across layers); VPATH finds sources.
 VPATH := src/arch/arm1176 src/kernel src/drivers/usb src/drivers/icu \
-         src/drivers/timer src/drivers/lcd
+         src/drivers/timer src/drivers/lcd src/drivers/kpd
 SRCS_S := src/arch/arm1176/start.S \
           src/arch/arm1176/aeabi_div.S \
           src/arch/arm1176/exc_handlers.S \
           src/drivers/icu/icu_dispatch.S
-SRCS_C := src/kernel/main.c src/kernel/log.c \
+SRCS_C := src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
           src/kernel/time.c src/kernel/mm.c src/kernel/panic.c \
           src/drivers/usb/dwc2.c \
           src/drivers/icu/icu.c \
           src/drivers/timer/timer.c \
           src/drivers/lcd/lcd.c \
-          src/drivers/lcd/fbcon.c
+          src/drivers/lcd/fbcon.c \
+          src/drivers/kpd/kpd.c
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
-        $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/time.o \
+        $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/time.o \
         $(BUILD_DIR)/mm.o $(BUILD_DIR)/panic.o \
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
-        $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o
+        $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o \
+        $(BUILD_DIR)/kpd.o
 
 all: $(BUILD_DIR)/CatFishOS.bin
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
+$(CFG_STAMP):
+	@mkdir -p $(BUILD_DIR)
+	@printf '%s\n' "$(BUILD_CFG)" > $@
+
 $(BUILD_DIR)/%.o: %.S | $(BUILD_DIR)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: %.c $(CFG_STAMP) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/CatFishOS.elf: $(OBJS) linker.ld

@@ -7,19 +7,19 @@
 #include <stdint.h>
 
 static inline uint32_t irq_save(void) {
-    uint32_t cpsr;
-    /* Write the mask through the output operand itself: a hard-coded
-     * scratch register here (was r12) can collide with the operand GCC
-     * picks for %0, and listing a live output in the clobber list is
-     * undefined.  "=&r" also keeps the pre-mask CPSR for irq_restore. */
+    uint32_t orig;
+    uint32_t masked;
+    /* Save the original CPSR in `orig` and write the IRQ-masked copy in
+     * `masked`: modifying a single register would return I=1 and let
+     * irq_restore() permanently disable all interrupts. */
     __asm__ volatile (
         "mrs %0, CPSR\n\t"
-        "orr %0, %0, #0x80\n\t"
-        "msr CPSR_c, %0\n\t"
-        : "=&r" (cpsr)
+        "orr %1, %0, #0x80\n\t"
+        "msr CPSR_c, %1\n\t"
+        : "=&r" (orig), "=&r" (masked)
         :
         : "memory");
-    return cpsr;
+    return orig;
 }
 
 static inline void irq_restore(uint32_t cpsr) {

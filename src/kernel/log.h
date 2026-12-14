@@ -36,6 +36,10 @@ void log_flush_sync(uint32_t max_polls);
  * when the log ring is empty.  Caller must ensure CPU IRQs are unmasked. */
 void log_service_or_wfi(void);
 
+/* IPC idle hook for ipc_run() (returns non-zero while log/USB DMA still has
+ * work to drain; 0 when WFI-safe). */
+int log_ipc_idle_step(void *ctx);
+
 /* Log bytes dropped because the ring was full or USB endpoint wedged. */
 uint32_t log_dropped_lines(void);
 

@@ -4,6 +4,7 @@
 
 #include "time.h"
 #include "icu.h"
+#include "ipc.h"
 #include "irq.h"
 #include "log.h"
 #include "timer.h"
@@ -18,6 +19,7 @@ static void on_system_tick(uint32_t src) {
     (void)src;
     s_ticks++;
     capcom_channel7_service(TIME_CAPCOM_DELTA);
+    ipc_on_tick_from_isr(s_ticks);
 }
 
 int time_init(void) {
@@ -94,6 +96,10 @@ void msleep(uint32_t ms) {
     uint32_t wait_ticks = (ms + TIME_TICK_MS - 1U) / TIME_TICK_MS;
     uint32_t start = s_ticks;
     while ((uint32_t)(s_ticks - start) < wait_ticks) {
-        log_service_or_wfi();
+        if (ipc_is_initialized()) {
+            ipc_step_or_wfi();
+        } else {
+            log_service_or_wfi();
+        }
     }
 }

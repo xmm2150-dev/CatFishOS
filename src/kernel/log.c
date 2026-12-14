@@ -203,7 +203,8 @@ static void log_drain_fbcon(void) {
 
 int log_has_pending(void) {
     uint32_t flags = irq_save();
-    int pending = (s_dma_busy || s_head != s_tail ||
+    int pending = (s_dma_busy ||
+                   (usb_is_configured() && s_head != s_tail) ||
                    (fbcon_is_ready() && s_head != s_fb_tail)) ? 1 : 0;
     irq_restore(flags);
     return pending;
@@ -223,6 +224,13 @@ void log_service_or_wfi(void) {
         usb_poll_ep0();
         cpu_wfi();
     }
+}
+
+int log_ipc_idle_step(void *ctx) {
+    (void)ctx;
+    log_flush_poll();
+    usb_poll_ep0();
+    return log_has_pending();
 }
 
 void log_flush_poll(void) {

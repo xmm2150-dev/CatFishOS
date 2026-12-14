@@ -219,8 +219,13 @@ void fbcon_putc(char c) {
     }
     if (c == '\t') {
         uint16_t next = (uint16_t)((s_col + 4U) & ~3U);
+        if (next > FBCON_COLS) {
+            fbcon_newline();
+            return;
+        }
         while (s_col < next) {
-            fbcon_putc(' ');
+            fbcon_draw_glyph(s_col, s_row, (uint8_t)' ');
+            s_col++;
         }
         return;
     }

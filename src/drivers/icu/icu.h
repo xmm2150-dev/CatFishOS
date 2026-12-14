@@ -14,6 +14,8 @@
 #define ICU_SRC_CAPCOM_TIMER0 49U
 /* CAPCOM0 channels 0..7 ("cc00lisr".."cc07lisr", CODE 0x60076294 + sub_40133CC0). */
 #define ICU_SRC_CAPCOM_CC0    51U
+/* Keypad controller ("KEY_int_lowisr" in CODE sub_4008F3C8 / docs/KEYPAD.md). */
+#define ICU_SRC_KPD           71U
 /* AHB write error ("AHB write error lisr" in CODE sub_4007DDB4). */
 #define ICU_SRC_AHB_ERROR     103U
 

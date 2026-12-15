@@ -26,6 +26,9 @@
 #define DWC2_DCFG           (DWC2_BASE + 0x800U)
 #define DWC2_DCTL           (DWC2_BASE + 0x804U)
 #define DWC2_DSTS           (DWC2_BASE + 0x808U)
+#define DWC2_DIEPMSK        (DWC2_BASE + 0x810U)
+#define DWC2_DOEPMSK        (DWC2_BASE + 0x814U)
+#define DWC2_DAINT          (DWC2_BASE + 0x818U)
 #define DWC2_DAINTMSK       (DWC2_BASE + 0x81CU)
 
 #define DWC2_DIEPCTL(n)     (DWC2_BASE + 0x900U + (uint32_t)(n) * 0x20U)
@@ -38,6 +41,7 @@
 #define DWC2_DOEPTSIZ(n)    (DWC2_BASE + 0xB10U + (uint32_t)(n) * 0x20U)
 #define DWC2_DOEPDMA(n)     (DWC2_BASE + 0xB14U + (uint32_t)(n) * 0x20U)
 
+#define GAHBCFG_GLBLINTR    (1U << 0)
 #define GAHBCFG_DMAEN       (1U << 5)
 #define GRSTCTL_CSFTRST     (1U << 0)
 #define GRSTCTL_RXFFLSH     (1U << 4)
@@ -45,6 +49,8 @@
 #define GRSTCTL_AHBIDLE     (1U << 31)
 #define GINTSTS_USBRST      (1U << 12)
 #define GINTSTS_ENUMDONE    (1U << 13)
+#define GINTSTS_IEPINT      (1U << 18)
+#define GINTSTS_OEPINT      (1U << 19)
 #define DCTL_SFTDISCON      (1U << 1)
 #define DCFG_DEVADDR_MASK   (0x7FU << 4)
 #define DEPCTL_USBAEP       (1U << 15)
@@ -67,7 +73,7 @@
 #define EP0_MPS             64U
 #define EP0_POLL_TIMEOUT    5000000U
 #define EP_DISABLE_TIMEOUT  10000U
-#define SHELL_RX_RING_BYTES 256U
+#define SHELL_RX_RING_BYTES 512U
 
 static uint8_t ep0_setup_buf[32] __attribute__((aligned(32)));
 static uint8_t ep0_data_buf[256] __attribute__((aligned(32)));
@@ -80,10 +86,13 @@ static uint32_t s_rx_dropped;
 static uint32_t s_rx_packets;
 static int s_rx_armed;
 static ipc_port_t s_rx_port = IPC_PORT_NONE;
+static ipc_port_t s_evt_port = IPC_PORT_USB;
 
 static uint32_t g_bulk_mps = 64U;
 static uint32_t g_bulk_mps_shift = 6U;
 static volatile uint32_t g_configured = 0U;
+static volatile uint8_t s_irq_enabled = 0U;
+static volatile uint32_t s_irq_hits = 0U;
 
 /* EP0 health counters (see dwc2.h); the first timeout is also logged,
  * so a broken control transfer is visible even with DEBUG=0. */
@@ -367,6 +376,17 @@ static void ep0_handle_setup(void) {
     ep0_arm_setup();
 }
 
+static void dwc2_program_irq_masks(void) {
+    wr32(DWC2_DIEPMSK, DIEPINT_XFERCOMPL);
+    wr32(DWC2_DOEPMSK, DOEPINT_XFERCOMPL | DOEPINT_SETUP);
+    wr32(DWC2_DAINTMSK,
+         (1U << 0) | (1U << LOG_IN_EP) |
+         (1U << 16) | (1U << (16U + SHELL_OUT_EP)));
+    wr32(DWC2_GINTMSK,
+         GINTSTS_USBRST | GINTSTS_ENUMDONE | GINTSTS_IEPINT | GINTSTS_OEPINT);
+    mmio_barrier();
+}
+
 void usb_poll_ep0(void) {
     uint32_t gint = rd32(DWC2_GINTSTS);
 
@@ -375,15 +395,23 @@ void usb_poll_ep0(void) {
         wr32(DWC2_DCFG, rd32(DWC2_DCFG) & ~DCFG_DEVADDR_MASK);
         wr32(DWC2_DIEPCTL(0U), rd32(DWC2_DIEPCTL(0U)) & ~(DEPCTL_STALL | 0x3U));
         wr32(DWC2_DOEPCTL(0U), rd32(DWC2_DOEPCTL(0U)) & ~(DEPCTL_STALL | 0x3U));
+        dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP));
+        dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP));
         g_configured = 0U;
         s_rx_armed = 0;
         s_rx_head = 0U;
         s_rx_tail = 0U;
+        if (s_irq_enabled != 0U) {
+            dwc2_program_irq_masks();
+        }
         ep0_arm_setup();
     }
     if (gint & GINTSTS_ENUMDONE) {
         wr32(DWC2_GINTSTS, GINTSTS_ENUMDONE);
         dwc2_configure_fifos();
+        if (s_irq_enabled != 0U) {
+            dwc2_program_irq_masks();
+        }
         ep0_arm_setup();
     }
     uint32_t doep0 = rd32(DWC2_DOEPINT(0U));
@@ -392,6 +420,10 @@ void usb_poll_ep0(void) {
         ep0_handle_setup();
     } else if (doep0 != 0U) {
         wr32(DWC2_DOEPINT(0U), doep0);
+    }
+    uint32_t diep0 = rd32(DWC2_DIEPINT(0U));
+    if (diep0 != 0U) {
+        wr32(DWC2_DIEPINT(0U), diep0);
     }
 }
 
@@ -563,7 +595,9 @@ int dwc2_bulk_in_done(void) {
         wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
         return 1;
     }
-    usb_poll_ep0();
+    if (s_irq_enabled == 0U) {
+        usb_poll_ep0();
+    }
     return 0;
 }
 
@@ -640,4 +674,68 @@ uint32_t dwc2_rx_dropped(void) {
 
 uint32_t dwc2_rx_packets(void) {
     return s_rx_packets;
+}
+
+void dwc2_set_event_port(ipc_port_t dst) {
+    s_evt_port = dst;
+}
+
+void dwc2_irq_enable(int on) {
+    if (on != 0) {
+        wr32(DWC2_GINTSTS, GINTSTS_USBRST | GINTSTS_ENUMDONE);
+        dwc2_program_irq_masks();
+        s_irq_enabled = 1U;
+        wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) | GAHBCFG_GLBLINTR);
+        mmio_barrier();
+    } else {
+        s_irq_enabled = 0U;
+        wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) & ~GAHBCFG_GLBLINTR);
+        wr32(DWC2_GINTMSK, 0U);
+        wr32(DWC2_DAINTMSK, 0U);
+        mmio_barrier();
+    }
+}
+
+void usb_irq_handler(uint32_t src) {
+    s_irq_hits++;
+
+    uint32_t gint = rd32(DWC2_GINTSTS) & rd32(DWC2_GINTMSK);
+    /* IEPINT/OEPINT are level-triggered until the endpoint interrupt bits are
+     * cleared by the service thread: mask GLBLINTR here and re-enable it in
+     * dwc2_irq_service_complete() after draining EP0/EP1/EP2. */
+    wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) & ~GAHBCFG_GLBLINTR);
+    mmio_barrier();
+
+    if (s_evt_port != IPC_PORT_NONE) {
+        struct ipc_msg ev = {
+            .type = IPC_MSG_IRQ_EVENT,
+            .src = IPC_PORT_NONE,
+            .dst = s_evt_port,
+            .arg = { src, gint, 0U, 0U }
+        };
+        (void)ipc_send_from_isr(s_evt_port, &ev);
+    }
+}
+
+void dwc2_irq_service_complete(void) {
+    uint32_t diep0 = rd32(DWC2_DIEPINT(0U));
+    if (diep0 != 0U) {
+        wr32(DWC2_DIEPINT(0U), diep0);
+    }
+    uint32_t doep0 = rd32(DWC2_DOEPINT(0U));
+    if ((doep0 & ~DOEPINT_SETUP) != 0U) {
+        wr32(DWC2_DOEPINT(0U), doep0 & ~DOEPINT_SETUP);
+    }
+    if (s_irq_enabled != 0U) {
+        wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) | GAHBCFG_GLBLINTR);
+        mmio_barrier();
+    }
+}
+
+int dwc2_irq_is_enabled(void) {
+    return (s_irq_enabled != 0U) ? 1 : 0;
+}
+
+uint32_t dwc2_irq_count(void) {
+    return s_irq_hits;
 }

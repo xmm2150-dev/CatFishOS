@@ -40,6 +40,7 @@
 
 struct usb_svc_state {
     int      ready;
+    int      irq_registered;
     uint32_t retry_timer_id;
 };
 
@@ -105,9 +106,17 @@ static void on_usb_event(const struct ipc_msg *msg, void *ctx) {
     if (msg == NULL || st == NULL) {
         return;
     }
-    if (msg->type == IPC_MSG_TIMER_ALARM && !st->ready) {
+    if (msg->type == IPC_MSG_IRQ_EVENT) {
+        usb_poll_ep0();
+        (void)dwc2_poll_rx();
+        log_flush_poll();
+        dwc2_irq_service_complete();
+    } else if (msg->type == IPC_MSG_TIMER_ALARM && !st->ready) {
         if (usb_log_init() == 0) {
             st->ready = 1;
+            if (st->irq_registered) {
+                dwc2_irq_enable(1);
+            }
             if (st->retry_timer_id != 0U) {
                 (void)ipc_timer_cancel(st->retry_timer_id);
                 st->retry_timer_id = 0U;
@@ -161,6 +170,7 @@ void kmain(void) {
      * boot must still bring up ICU, timer, LCD console and keypad). */
     static struct usb_svc_state usb_state;
     usb_state.ready = 0;
+    usb_state.irq_registered = 0;
     usb_state.retry_timer_id = 0U;
     for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
         if (usb_log_init() == 0) {
@@ -189,12 +199,24 @@ void kmain(void) {
     irq_enable();
     sched_start();
 
+    (void)ipc_port_bind(IPC_PORT_USB, on_usb_event, &usb_state);
+    dwc2_set_event_port(IPC_PORT_USB);
+    if (icu_register(ICU_SRC_USB, usb_irq_handler, 6U) == 0) {
+        usb_state.irq_registered = 1;
+        if (usb_state.ready) {
+            dwc2_irq_enable(1);
+        }
+    } else {
+        klog_err("[USB] icu9 register failed (polled fallback)\n");
+    }
+
     uint32_t vec_base = ((cp15_read_c1() & (1U << 13)) != 0U) ? ITCM_VECTOR_BASE : 0U;
-    klog_info("[BOOT] CatFishOS ready (vec=%x, mmu=%u, dc=%u, %uHz tick, ipc=on, sched=on, heap=%u MiB)\n",
+    klog_info("[BOOT] CatFishOS ready (vec=%x, mmu=%u, dc=%u, %uHz tick, ipc=on, sched=on, usb_irq=%u, heap=%u MiB)\n",
               (unsigned)vec_base,
               (unsigned)mmu_is_enabled(),
               (unsigned)mmu_dcache_enabled(),
               (unsigned)TIME_HZ,
+              (unsigned)dwc2_irq_is_enabled(),
               (unsigned)(mm_free_bytes() / (1024U * 1024U)));
     klog_dbg("[BOOT] entry cpsr=%x sctlr=%x cur_sctlr=%x heap=%uB\n",
              (unsigned)cpsr_entry, (unsigned)sctlr_entry,
@@ -228,12 +250,12 @@ void kmain(void) {
     log_flush_sync(200000U);
 
     (void)ipc_port_bind(IPC_PORT_INPUT, on_input_event, NULL);
-    (void)ipc_port_bind(IPC_PORT_USB, on_usb_event, &usb_state);
     (void)ipc_port_bind(IPC_PORT_KERNEL, on_kernel_event, NULL);
     shell_init();
     klog_info("[SHELL] ipc port %u ready (type 'help' via usb -i)\n",
               (unsigned)IPC_PORT_SHELL);
 
+    rtc_set_delay_hook(msleep);
     (void)rtc_init();
     if (kpd_init() == KPD_OK) {
         if (icu_register(ICU_SRC_KPD, kpd_irq_handler, 6U) == 0) {

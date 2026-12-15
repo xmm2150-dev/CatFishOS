@@ -218,6 +218,11 @@ int log_has_pending(void) {
 void log_flush_sync(uint32_t max_polls) {
     for (uint32_t i = 0U; i < max_polls && log_has_pending(); i++) {
         log_flush_poll();
+        if (dwc2_irq_is_enabled()) {
+            usb_poll_ep0();
+            (void)dwc2_poll_rx();
+            dwc2_irq_service_complete();
+        }
     }
 }
 
@@ -231,21 +236,21 @@ void log_service_or_wfi(void) {
     }
 }
 
-int log_ipc_idle_step(void *ctx) {
-    (void)ctx;
-    sched_preempt_disable();
-    log_flush_poll();
-    usb_poll_ep0();
-    (void)dwc2_poll_rx();
-    int more = log_has_pending() || (dwc2_rx_available() > 0U);
-    sched_preempt_enable();
-    return more;
-}
-
 static void log_flush_poll_locked(void) {
     log_drain_fbcon();
 
     if (s_dma_busy) {
+        if (!usb_is_configured()) {
+            /* USB reset / cable detach mid-transfer: abort DMA cleanly and keep
+             * unsent ring bytes queued until host re-enumerates. */
+            dwc2_bulk_in_abort();
+            uint32_t flags = irq_save();
+            s_dma_len = 0U;
+            s_dma_busy = 0;
+            s_busy_polls = 0U;
+            irq_restore(flags);
+            return;
+        }
         if (dwc2_bulk_in_done()) {
             uint32_t flags = irq_save();
             s_tail += s_dma_len;
@@ -308,4 +313,28 @@ void log_flush_poll(void) {
     sched_preempt_disable();
     log_flush_poll_locked();
     sched_preempt_enable();
+}
+
+int log_ipc_idle_step(void *ctx) {
+    (void)ctx;
+    sched_preempt_disable();
+    log_flush_poll_locked();
+    int more;
+    if (dwc2_irq_is_enabled()) {
+        /* EP0, EP2 OUT, and EP1 IN completion are driven by ICU_SRC_USB (9);
+         * return 0 while DMA is in flight so idle/ipc_run sleeps in WFI. */
+        uint32_t flags = irq_save();
+        more = ((fbcon_is_ready() && s_head != s_fb_tail) ||
+                (!s_dma_busy && usb_is_configured() && s_head != s_tail)) ? 1 : 0;
+        irq_restore(flags);
+        if (dwc2_rx_available() > 0U) {
+            more = 1;
+        }
+    } else {
+        usb_poll_ep0();
+        (void)dwc2_poll_rx();
+        more = log_has_pending() || (dwc2_rx_available() > 0U);
+    }
+    sched_preempt_enable();
+    return more;
 }

@@ -58,4 +58,16 @@ uint32_t dwc2_rx_available(void);
 uint32_t dwc2_rx_dropped(void);
 uint32_t dwc2_rx_packets(void);
 
+/* Event-driven DWC2 IRQ support (ICU_SRC_USB = 9):
+ *   - dwc2_set_event_port(): target IPC port receiving IPC_MSG_IRQ_EVENT.
+ *   - dwc2_irq_enable(): program GINTMSK/DAINTMSK/DIEPMSK/DOEPMSK + GLBLINTR.
+ *   - usb_irq_handler(): thin ISR (masks GLBLINTR, notifies event port).
+ *   - dwc2_irq_service_complete(): clears residual EP0 flags and unmasks GLBLINTR. */
+void dwc2_set_event_port(ipc_port_t dst);
+void dwc2_irq_enable(int on);
+void usb_irq_handler(uint32_t src);
+void dwc2_irq_service_complete(void);
+int dwc2_irq_is_enabled(void);
+uint32_t dwc2_irq_count(void);
+
 #endif /* CATFISHOS_DWC2_H */

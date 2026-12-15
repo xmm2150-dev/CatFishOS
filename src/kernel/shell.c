@@ -337,17 +337,20 @@ static int cmd_info(void) {
           (unsigned)mm_total_bytes(),
           (unsigned)mm_alloc_count(),
           (unsigned)mm_dma_free_bytes());
-    klogf("[SHELL] usb_rx pkts=%u drop=%u ep0_to=%u ep0_ovr=%u log_drop=%u\n",
+    klogf("[SHELL] usb_rx pkts=%u drop=%u ep0_to=%u ep0_ovr=%u log_drop=%u irq=%u(%u)\n",
           (unsigned)dwc2_rx_packets(),
           (unsigned)dwc2_rx_dropped(),
           (unsigned)dwc2_ep0_timeouts(),
           (unsigned)dwc2_ep0_overruns(),
-          (unsigned)log_dropped_lines());
-    klogf("[SHELL] ipc sent=%u isr=%u disp=%u drop=%u\n",
+          (unsigned)log_dropped_lines(),
+          (unsigned)dwc2_irq_count(),
+          (unsigned)dwc2_irq_is_enabled());
+    klogf("[SHELL] ipc sent=%u isr=%u disp=%u drop=%u wfi=%u\n",
           (unsigned)st.sent,
           (unsigned)st.isr_sent,
           (unsigned)st.dispatched,
-          (unsigned)st.dropped);
+          (unsigned)st.dropped,
+          (unsigned)st.wfi_sleeps);
     return 0;
 }
 

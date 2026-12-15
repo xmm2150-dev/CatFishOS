@@ -50,6 +50,20 @@
 #define RTC_SYNC_WAIT_ITERS 20000U
 #define RTC_DEFAULT_SEC     964U
 
+static void (*s_delay_ms)(uint32_t ms);
+
+void rtc_set_delay_hook(void (*delay_ms_fn)(uint32_t ms)) {
+    s_delay_ms = delay_ms_fn;
+}
+
+static void rtc_wait_ms(uint32_t ms) {
+    if (s_delay_ms != NULL) {
+        s_delay_ms(ms);
+        return;
+    }
+    udelay(ms * 1000U);
+}
+
 static int rtc_wait_sync_clear(void) {
     for (uint32_t i = 0U; i < RTC_SYNC_WAIT_ITERS; i++) {
         if ((rd32(RTC_STAT) & RTC_STAT_BUSY) == 0U) {
@@ -106,7 +120,7 @@ int rtc_init(void) {
     wr32(RTC_CTRL, ctrl);
     mmio_barrier();
 
-    udelay(1000000U);
+    rtc_wait_ms(1000U);
 
     ctrl |= RTC_CTRL_OSC_B13;
     wr32(RTC_CTRL, ctrl);
@@ -114,7 +128,7 @@ int rtc_init(void) {
     ctrl |= RTC_CTRL_OSC_B15;
     wr32(RTC_CTRL, ctrl);
     mmio_barrier();
-    udelay(15000U);
+    rtc_wait_ms(15U);
 
     /* Configure subsecond reload & start counting (CODE sub_401FC000). */
     wr32(RTC_SYNC_TRIG, 1U);

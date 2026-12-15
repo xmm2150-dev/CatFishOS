@@ -17,6 +17,10 @@
  * Fast-paths when OSC32K is already running (warm reboot with battery). */
 int rtc_init(void);
 
+/* Register an IPC-yielding ms delay hook (e.g. msleep) before rtc_init() so
+ * the 1 s cold crystal startup delay keeps IPC/USB/IRQs serviced. */
+void rtc_set_delay_hook(void (*delay_ms_fn)(uint32_t ms));
+
 /* Read current RTC registers (subsecond 32768 Hz counter and second counter). */
 void rtc_read_counters(uint32_t *subsec, uint32_t *sec);
 

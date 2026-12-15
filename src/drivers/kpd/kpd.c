@@ -13,12 +13,13 @@
  */
 
 #include "kpd.h"
+#include "icu.h"
 #include "log.h"
 #include "mmio.h"
+#include "time.h"
 
 #include <stddef.h>
 
-#define KPD_CLC             (KPD_BASE + 0x00U)
 #define KPD_ID              (KPD_BASE + 0x08U)
 #define KPD_CTRL            (KPD_BASE + 0x10U)
 #define KPD_SCAN_LO         (KPD_BASE + 0x18U)
@@ -34,12 +35,18 @@
  *   0 -> 13 MHz, 2 -> 32768 Hz, 1 -> off. */
 #define KPD_SCU_CLK_REG     (SCU_BASE + 0x10C0U)
 #define KPD_SCU_CLK_MASK    (3U << 13)
-#define KPD_SCU_10B8_REG    (SCU_BASE + 0x10B8U)
+#define KPD_SCU_10B0_REG    (SCU_BASE + 0x10B0U)
 #define KPD_SCU_10B4_REG    (SCU_BASE + 0x10B4U)
+#define KPD_SCU_10B8_REG    (SCU_BASE + 0x10B8U)
+#define KPD_SCU_10C4_REG    (SCU_BASE + 0x10C4U)
 #define KPD_SCU_10A0_REG    (SCU_BASE + 0x10A0U)
 
 /* PCL pinmux slots (0xE4800020 + 4*idx, CODE sub_4008F3C8 + 0x6348C564). */
 #define KPD_PCL_ARRAY       (USB_PHY_BASE + 0x20U)
+/* Manual GPIO modes on PCL (pmb8876-gpio.h): PS=bit8, DATA=bit9, DIR=bit10, PDPU=13..14. */
+#define KPD_PCL_GPIO_IN_PU  0x2100U
+#define KPD_PCL_GPIO_OUT_LO 0x0500U
+#define KPD_PCL_DATA_BIT    (1U << 9)
 
 struct kpd_pcl_pin {
     uint8_t  reg;
@@ -142,10 +149,15 @@ static void kpd_clocks_on(void)
     v = rd32(KPD_SCU_10A0_REG);
     wr32(KPD_SCU_10A0_REG, v | (1U << 3) | (1U << 11));
     mmio_barrier();
-    /* NOTE: a module-CLC write to KPD+0x00 (RMC=1/DISR=0, LCD/CAPCOM
-     * pattern) was tested on hardware 2026-12-14 and the scan stayed
-     * dead, so those writes were removed. KPD+0x00 is treated as an
-     * unimplemented offset (no stock callsite); see docs/KEYPAD.md. */
+
+    /* Boot CGU init bits from CODE sub_40132FDC missing at ram-boot reset
+     * (scan_000): SCU+0x10B0 &= ~bit19, SCU+0x10C4 |= bit5 | bit17 | bit24. */
+    v = rd32(KPD_SCU_10B0_REG);
+    wr32(KPD_SCU_10B0_REG, v & ~(1U << 19));
+    mmio_barrier();
+    v = rd32(KPD_SCU_10C4_REG);
+    wr32(KPD_SCU_10C4_REG, v | (1U << 5) | (1U << 17) | (1U << 24));
+    mmio_barrier();
 }
 
 void kpd_read_raw(uint32_t *lo, uint32_t *hi) {
@@ -155,6 +167,65 @@ void kpd_read_raw(uint32_t *lo, uint32_t *hi) {
     if (hi != NULL) {
         *hi = rd32(KPD_SCAN_HI);
     }
+}
+
+uint32_t kpd_diag_gpio_scan(void) {
+    uint32_t pre[4], post[4];
+    for (uint32_t i = 0U; i < 4U; i++) {
+        pre[i] = rd32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[i].idx);
+    }
+
+    wr32(KPD_IMSC, 0U);
+    mmio_barrier();
+
+    /* Columns (idx 0, 1): manual GPIO input with internal pull-up. */
+    wr32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[0].idx, KPD_PCL_GPIO_IN_PU);
+    wr32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[1].idx, KPD_PCL_GPIO_IN_PU);
+
+    /* Row 0 (idx 7 = 0x48) LOW, Row 5 (idx 6 = 0x4C) Hi-Z input pull-up. */
+    wr32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[2].idx, KPD_PCL_GPIO_IN_PU);
+    wr32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[3].idx, KPD_PCL_GPIO_OUT_LO);
+    mmio_barrier();
+    udelay(100U);
+    uint32_t r0_c0 = rd32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[0].idx);
+    uint32_t r0_c1 = rd32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[1].idx);
+
+    /* Row 5 (idx 6 = 0x4C) LOW, Row 0 (idx 7 = 0x48) Hi-Z input pull-up. */
+    wr32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[3].idx, KPD_PCL_GPIO_IN_PU);
+    wr32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[2].idx, KPD_PCL_GPIO_OUT_LO);
+    mmio_barrier();
+    udelay(100U);
+    uint32_t r5_c0 = rd32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[0].idx);
+    uint32_t r5_c1 = rd32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[1].idx);
+
+    for (uint32_t i = 0U; i < 4U; i++) {
+        wr32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[i].idx,
+             (uint32_t)s_kpd_pins[i].mode0);
+    }
+    mmio_barrier();
+    udelay(50U);
+    for (uint32_t i = 0U; i < 4U; i++) {
+        post[i] = rd32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[i].idx);
+    }
+    wr32(KPD_ICR, KPD_IRQ_ALL);
+    mmio_barrier();
+    if (s_irq_enabled != 0U) {
+        wr32(KPD_IMSC, KPD_IRQ_ALL);
+        mmio_barrier();
+    }
+
+    uint32_t mask = 0U;
+    if ((r0_c0 & KPD_PCL_DATA_BIT) == 0U) { mask |= KPD_MASK_HOME; }
+    if ((r0_c1 & KPD_PCL_DATA_BIT) == 0U) { mask |= KPD_MASK_POWER; }
+    if ((r5_c0 & KPD_PCL_DATA_BIT) == 0U) { mask |= KPD_MASK_VOL_UP; }
+    if ((r5_c1 & KPD_PCL_DATA_BIT) == 0U) { mask |= KPD_MASK_VOL_DN; }
+
+    klog_info("[KPD] gpio pre=%x,%x,%x,%x r0=%x,%x r5=%x,%x post=%x,%x,%x,%x\n",
+              (unsigned)pre[0], (unsigned)pre[1], (unsigned)pre[2], (unsigned)pre[3],
+              (unsigned)r0_c0, (unsigned)r0_c1,
+              (unsigned)r5_c0, (unsigned)r5_c1,
+              (unsigned)post[0], (unsigned)post[1], (unsigned)post[2], (unsigned)post[3]);
+    return mask;
 }
 
 uint32_t kpd_pressed_mask(void) {
@@ -173,6 +244,17 @@ uint32_t kpd_pressed_mask(void) {
     return mask;
 }
 
+static uint32_t kpd_read_sync(uint32_t addr, uint32_t stage) {
+    cp15_drain_write_buffer();
+    exc_set_stage(stage);
+    uint32_t v = rd32(addr);
+    if (v == 0xDEADCAFEU) {
+        mmio_barrier();
+    }
+    cp15_drain_write_buffer();
+    return v;
+}
+
 int kpd_init(void) {
     s_dropped = 0U;
     s_irq_hits = 0U;
@@ -185,38 +267,48 @@ int kpd_init(void) {
     }
 
     klog_info("[KPD] probe: begin\n");
+    exc_set_stage(0x4B500001U);
     log_flush_sync(200000U);
+    cp15_drain_write_buffer();
 
-    /* E0 (read-only): KPD+0x00/+0x04 and SCU CGU status words. A real
-     * CLC at +0x00 would read a defined reset value; 0xFFFFFFFF means
-     * the offset is unimplemented. No writes to KPD+0x00 here. */
-    uint32_t kpd00 = rd32(KPD_CLC);
-    uint32_t kpd04 = rd32(KPD_BASE + 0x04U);
-    uint32_t scu10a0 = rd32(SCU_BASE + 0x10A0U);
-    uint32_t scu10c8 = rd32(SCU_BASE + 0x10C8U);
-    uint32_t scu10b4_before = rd32(KPD_SCU_10B4_REG);
-    uint32_t scu10b8_before = rd32(KPD_SCU_10B8_REG);
-    uint32_t scu10c0_before = rd32(KPD_SCU_CLK_REG);
+    /* Capture SCU CGU state, then enable KPD clocks before touching any
+     * KPD register (docs/KEYPAD.md §1,§5: +0x00/+0x04/+0x80 are unimplemented
+     * in hardware/CODE and +0x00 triggered AXI SLVERR dfsr=0x1406). */
+    uint32_t scu10a0 = kpd_read_sync(SCU_BASE + 0x10A0U, 0x4B500002U);
+    uint32_t scu10c8 = kpd_read_sync(SCU_BASE + 0x10C8U, 0x4B500003U);
+    uint32_t scu10b0_before = kpd_read_sync(KPD_SCU_10B0_REG, 0x4B500004U);
+    uint32_t scu10b4_before = kpd_read_sync(KPD_SCU_10B4_REG, 0x4B500005U);
+    uint32_t scu10b8_before = kpd_read_sync(KPD_SCU_10B8_REG, 0x4B500006U);
+    uint32_t scu10c0_before = kpd_read_sync(KPD_SCU_CLK_REG, 0x4B500007U);
+    uint32_t scu10c4_before = kpd_read_sync(KPD_SCU_10C4_REG, 0x4B500008U);
+    exc_set_stage(0x4B500009U);
     kpd_clocks_on();
-    uint32_t scu10b4_after = rd32(KPD_SCU_10B4_REG);
-    uint32_t scu10b8_after = rd32(KPD_SCU_10B8_REG);
-    uint32_t scu10c0_after = rd32(KPD_SCU_CLK_REG);
+    cp15_drain_write_buffer();
+    uint32_t scu10b0_after = kpd_read_sync(KPD_SCU_10B0_REG, 0x4B50000AU);
+    uint32_t scu10b4_after = kpd_read_sync(KPD_SCU_10B4_REG, 0x4B50000BU);
+    uint32_t scu10b8_after = kpd_read_sync(KPD_SCU_10B8_REG, 0x4B50000CU);
+    uint32_t scu10c0_after = kpd_read_sync(KPD_SCU_CLK_REG, 0x4B50000DU);
+    uint32_t scu10c4_after = kpd_read_sync(KPD_SCU_10C4_REG, 0x4B50000EU);
 
-    uint32_t id = rd32(KPD_ID);
+    uint32_t id = kpd_read_sync(KPD_ID, 0x4B50000FU);
     uint32_t raw_lo = 0U;
     uint32_t raw_hi = 0U;
+    exc_set_stage(0x4B500010U);
     kpd_read_raw(&raw_lo, &raw_hi);
 
-    klog_info("[KPD] probe id=%x kpd00=%x kpd04=%x scu10a0=%x scu10c8=%x scu10b4=%x->%x scu10b8=%x->%x scu10c0=%x->%x scan=%x,%x\n",
-              (unsigned)id, (unsigned)kpd00, (unsigned)kpd04,
+    klog_info("[KPD] probe id=%x scu10a0=%x scu10c8=%x scu10b0=%x->%x scu10b4=%x->%x scu10b8=%x->%x scu10c0=%x->%x scu10c4=%x->%x scan=%x,%x\n",
+              (unsigned)id,
               (unsigned)scu10a0, (unsigned)scu10c8,
+              (unsigned)scu10b0_before, (unsigned)scu10b0_after,
               (unsigned)scu10b4_before, (unsigned)scu10b4_after,
               (unsigned)scu10b8_before, (unsigned)scu10b8_after,
               (unsigned)scu10c0_before, (unsigned)scu10c0_after,
+              (unsigned)scu10c4_before, (unsigned)scu10c4_after,
               (unsigned)raw_lo, (unsigned)raw_hi);
     log_flush_sync(200000U);
 
     if (id != KPD_ID_EXPECTED) {
+        exc_set_stage(0U);
         klog_err("[KPD] bad module id=%x (want %x)\n",
                  (unsigned)id, (unsigned)KPD_ID_EXPECTED);
         return KPD_ERR_BAD_ID;
@@ -235,31 +327,24 @@ int kpd_init(void) {
 
     uint32_t ctrl_after = rd32(KPD_CTRL);
 
-    /* Configure the 4 keypad matrix PCL pins. E2: mode2 (0x4100)
-     * first-touch phase before mode0, as proven for DBI pins in the
-     * LCD driver (vendor order mode2 -> mode0). Bit9 readback after
-     * each phase is logged; KB: stock key init writes mode0 only in
-     * the traced path, so this phase is a hardware discriminator. */
+    /* Configure the 4 keypad matrix PCL pins with stock mode0 directly
+     * (CODE sub_4008F3C8). Avoid mode2 pull-down (0x4100) pre-touch, which
+     * discharged pulled-up column lines (PCL[0/1]) right before readback. */
     uint32_t pcl_before[4];
-    uint32_t pcl_mode2[4];
     uint32_t pcl_after[4];
     for (uint32_t i = 0U; i < 4U; i++) {
         uint32_t addr = KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[i].idx;
         pcl_before[i] = rd32(addr);
-        wr32(addr, 0x4100U);
-        mmio_barrier();
-        pcl_mode2[i] = rd32(addr);
+        wr32(addr, (uint32_t)s_kpd_pins[i].mode0);
     }
-    log_flush_sync(200000U);
+    mmio_barrier();
+    udelay(50U);
     for (uint32_t i = 0U; i < 4U; i++) {
         uint32_t addr = KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[i].idx;
-        wr32(addr, (uint32_t)s_kpd_pins[i].mode0);
-        mmio_barrier();
         pcl_after[i] = rd32(addr);
-        klog_dbg("[KPD] pcl 0x%x (idx %u): %x->%x->%x\n",
+        klog_dbg("[KPD] pcl 0x%x (idx %u): %x->%x\n",
                  (unsigned)s_kpd_pins[i].reg, (unsigned)s_kpd_pins[i].idx,
-                 (unsigned)pcl_before[i], (unsigned)pcl_mode2[i],
-                 (unsigned)pcl_after[i]);
+                 (unsigned)pcl_before[i], (unsigned)pcl_after[i]);
     }
     kpd_read_raw(&raw_lo, &raw_hi);
     s_last_raw_lo = raw_lo;
@@ -294,6 +379,7 @@ int kpd_init(void) {
         klog_info("[KPD] swtrig mis=%x->%x\n", (unsigned)mis_before,
                   (unsigned)mis_after);
     }
+    exc_set_stage(0U);
     log_flush_sync(200000U);
 
     if (ipc_is_initialized()) {

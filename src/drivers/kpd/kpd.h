@@ -49,6 +49,11 @@ void kpd_irq_handler(uint32_t src);
 /* Read raw active-LOW matrix scan registers (+0x18 lo, +0x1C hi). */
 void kpd_read_raw(uint32_t *lo, uint32_t *hi);
 
+/* Snapshot KPD PCL pinmux and run a transient manual-GPIO 2x2 matrix scan on
+ * PCL[0/1/6/7] (driving one row LOW at a time, reading pulled-up columns), then
+ * restore hardware KPD ALT mode0. Diagnostic helper for shell `kpd gpio`. */
+uint32_t kpd_diag_gpio_scan(void);
+
 /* Return live bitmask of currently pressed keys (KPD_MASK_*). */
 uint32_t kpd_pressed_mask(void);
 

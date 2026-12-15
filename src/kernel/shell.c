@@ -161,7 +161,7 @@ static int cmd_help(void) {
     klogf("  wr <hex_addr> <hex_val> - write one aligned 32-bit word\n");
     klogf("  lcd bl <0..100>         - set LCD backlight percentage\n");
     klogf("  lcd fill <rgb565_hex>   - fill LCD with 16-bit RGB565 color\n");
-    klogf("  lcd dma [0|1|swap0|swap1|test] - control/benchmark GRA DMA blit\n");
+    klogf("  lcd dma [test]          - GRA DMA status or full-frame benchmark\n");
     klogf("  i2c <tsp|pmu>           - bus line state (SCL/SDA PCL regs)\n");
     klogf("  i2c scan <tsp|pmu>      - probe 7-bit addresses 0x08..0x77\n");
     klogf("  i2c rd <bus> <a> <r> <n>- read 1..16 bytes from 7-bit addr/reg\n");
@@ -517,27 +517,14 @@ static int cmd_wr(int argc, char *argv[]) {
 
 static int cmd_lcd(int argc, char *argv[]) {
     if (argc < 2 || argc > 3) {
-        klogf("[SHELL] err: usage: lcd bl <0..100> | lcd fill <hex> | lcd dma [0|1|swap0|swap1|test]\n");
+        klogf("[SHELL] err: usage: lcd bl <0..100> | lcd fill <hex> | lcd dma [test]\n");
         return -1;
     }
     if (str_eq(argv[1], "dma")) {
         if (argc == 3) {
-            if (str_eq(argv[2], "0")) {
-                lcd_dma_set_enabled(0);
-            } else if (str_eq(argv[2], "1")) {
-                lcd_dma_set_enabled(1);
-            } else if (str_eq(argv[2], "swap0")) {
-                lcd_dma_set_swap(0);
-            } else if (str_eq(argv[2], "swap1")) {
-                lcd_dma_set_swap(1);
-            } else if (str_eq(argv[2], "test")) {
-                uint16_t *fb = lcd_framebuffer();
-                if (fb == NULL) {
-                    klogf("[SHELL] err: no framebuffer\n");
-                    return -1;
-                }
+            if (str_eq(argv[2], "test")) {
                 uint32_t t0 = timer_poll_read_full();
-                int rc = lcd_dma_blit_rgb565(0U, 0U, LCD_WIDTH, LCD_HEIGHT, fb);
+                int rc = lcd_present();
                 uint32_t dt_us = (timer_poll_read_full() - t0) / 26U;
                 klogf("[SHELL] lcd dma test: rc=%d dt=%uus stat=%x c0=%x b4=%x\n",
                       rc, (unsigned)dt_us,
@@ -545,13 +532,11 @@ static int cmd_lcd(int argc, char *argv[]) {
                       (unsigned)shell_mmio_rd32(0xE10000C0U),
                       (unsigned)shell_mmio_rd32(0xE10000B4U));
                 return (rc == LCD_OK) ? 0 : -1;
-            } else {
-                klogf("[SHELL] err: unknown lcd dma arg\n");
-                return -1;
             }
+            klogf("[SHELL] err: unknown lcd dma arg\n");
+            return -1;
         }
-        klogf("[SHELL] lcd dma=%d swap=%d stat=%x c0=%x b4=%x\n",
-              lcd_dma_is_enabled(), lcd_dma_get_swap(),
+        klogf("[SHELL] lcd dma=on stat=%x c0=%x b4=%x\n",
               (unsigned)shell_mmio_rd32(0xE1000038U),
               (unsigned)shell_mmio_rd32(0xE10000C0U),
               (unsigned)shell_mmio_rd32(0xE10000B4U));

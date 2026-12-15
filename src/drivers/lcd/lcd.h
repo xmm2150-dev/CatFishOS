@@ -1,7 +1,7 @@
 /*
  * lcd.h - LCD panel (MIPI DBI 8-bit -> ILI9341, 240x320 RGB565) driver.
  *
- * Implements the full MIPI DBI bring-up and PIO graphics path derived from
+ * Implements the full MIPI DBI bring-up and GRA hardware DMA graphics path derived from
  * vendor CODE (docs/LCD.md + IDA/binary verification):
  *   - DBI block base = 0xE1000000:
  *       +0x00 CLC (module clock control; reset=0x00000003, enable=0x100 via
@@ -143,7 +143,8 @@ int lcd_read_reg(uint8_t reg, uint16_t *out);
 int lcd_read_reg_seq(uint8_t reg, uint16_t *out, uint8_t count);
 uint16_t lcd_read_id(void);    /* read panel reg 0x09 (§5.4); expect 0x84 post-init */
 
-/* Low-level DBI PIO command / parameter / pixel operations. */
+/* DBI control/register commands and GRA/DCC hardware DMA framebuffer blits
+ * (`0xE1000000` CMD 0x14/0x17/0x13, D-cache cleaned; no PIO pixel fallback). */
 int lcd_write_cmd(uint8_t cmd);
 int lcd_write_data8(uint8_t val);
 int lcd_write_reg(uint8_t reg, const uint8_t *params, uint16_t len);
@@ -152,13 +153,6 @@ int lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t rgb56
 int lcd_fill(uint16_t rgb565);
 int lcd_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                     const uint16_t *pixels);
-/* Hardware GRA/DCC DMA framebuffer blit (0xE1000000 CMD 0x17, D-cache cleaned). */
-int lcd_dma_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
-                        const uint16_t *pixels);
-void lcd_dma_set_enabled(int on);
-int lcd_dma_is_enabled(void);
-void lcd_dma_set_swap(int swap_bytes);
-int lcd_dma_get_swap(void);
 int lcd_draw_test_pattern(void);
 int lcd_display_on(int on);
 int lcd_sleep(int sleep);
@@ -172,8 +166,8 @@ int lcd_battery_present(void);
 int lcd_set_backlight(uint8_t percent);
 
 /* Optional SDRAM framebuffer wired by kernel/main.c (kmalloc_aligned).
- * Direct draw calls (lcd_fill_rect / lcd_fill) stream via PIO even without a
- * framebuffer, and mirror into the framebuffer when attached. */
+ * Direct draw calls (lcd_fill_rect / lcd_fill) use line-buffered GRA DMA if
+ * no framebuffer is attached, and mirror into the framebuffer when attached. */
 void lcd_attach_framebuffer(uint16_t *fb);
 uint16_t *lcd_framebuffer(void);
 int lcd_present(void);

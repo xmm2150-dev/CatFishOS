@@ -46,7 +46,7 @@ CatFishOS/
             icu_dispatch.S    # IRQ dispatcher in .itcm.irq (VMA 0xFFFF0040+, EOI +0x480=1)
       timer/ timer.{c,h}      # polling counter 0xE4500000 + CAPCOM0 T0/ch7
       lcd/  lcd.{c,h}         # LCD ILI9341 (MIPI DBI 0xE1000000): probe + DBI_CLC +
-                              # seq A (SMD/BOE) + seq F + RGB565 PIO/FB driver
+                              # seq A (SMD/BOE) + seq F + RGB565 GRA DMA/FB driver
             fbcon.{c,h}       # 8x8 ASCII console (30x40) over the LCD framebuffer
       kpd/  kpd.{c,h}         # keypad matrix 0xE4200000 (HOME/POWER/VOL_UP/VOL_DN, ICU 71)
       i2c/  i2c.{c,h}         # GPIO bit-bang I2C master (TSP PCL 4/5, PMU PCL 8/44)

@@ -213,7 +213,7 @@ void kmain(void) {
         klog_dbg("[LCD] fb attached @%x (%uB)\n",
                  (unsigned)(uintptr_t)lcd_fb, (unsigned)LCD_FRAMEBUFFER_BYTES);
     } else {
-        klog_err("[LCD] fb alloc failed, continuing with direct PIO\n");
+        klog_err("[LCD] fb alloc failed, continuing with line-buffered DMA\n");
     }
     if (lcd_init() == LCD_OK) {
 #if LCD_BRINGUP_STEP >= 5 && LCD_BRINGUP_STEP != 9

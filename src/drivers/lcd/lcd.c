@@ -509,9 +509,12 @@ static const uint32_t s_b828_default[6] = {
     0x000003FEU,
 };
 
-/* Crossbar table from CODE sub_4017C05C(56, 32, a3) byte-swapped variant. */
-static const uint32_t s_b828_gra_rgb565_swap[6] = {
-    1452490189U, 413404918U, 1175203143U, 1591038578U, 2006674232U, 1022U
+/* Vendor 56->32 B828 crossbar from CODE sub_4017C05C(56, 32, a3) with
+ * a3[1] == 1: GRA expands SDRAM RGB565 (bpp=2) to internal 24-bit RGB888
+ * (fmt 56, 1 pixel/word) and B828 packs 24->16 RGB565 into [15:0] with
+ * [7:0] shifted out first on the 8-bit DBI bus (CTRL2[6:4] = 3, 2B/word). */
+static const uint32_t s_b828_gra_56_32[6] = {
+    0x56933DCDU, 0x18A40EF6U, 0x460C2D47U, 0x5ED55272U, 0x779B6B38U, 0x000003FEU
 };
 
 /* CTRL2 phase bit (bit0): 1 = CMD phase, 0 = DATA phase (docs/LCD.md
@@ -1117,25 +1120,7 @@ int lcd_write_data8(uint8_t val) {
 /* ---- Windowing, pixel streaming and framebuffer -------------------- */
 
 static uint16_t *s_framebuffer;
-static uint16_t  s_line_buf[LCD_WIDTH];
-static int       s_dma_enabled = 0;
-static int       s_dma_swap = 0;
-
-void lcd_dma_set_enabled(int on) {
-    s_dma_enabled = (on != 0) ? 1 : 0;
-}
-
-int lcd_dma_is_enabled(void) {
-    return s_dma_enabled;
-}
-
-void lcd_dma_set_swap(int swap_bytes) {
-    s_dma_swap = (swap_bytes != 0) ? 1 : 0;
-}
-
-int lcd_dma_get_swap(void) {
-    return s_dma_swap;
-}
+static uint16_t  s_line_buf[LCD_WIDTH] __attribute__((aligned(32)));
 
 void lcd_attach_framebuffer(uint16_t *fb) {
     s_framebuffer = fb;
@@ -1169,22 +1154,9 @@ int lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
     return lcd_write_cmd(0x2CU);
 }
 
-static int lcd_stream_begin_data(void) {
-    lcd_set_preload_write();
-    int rc = lcd_tx_begin();
-    if (rc != LCD_OK) {
-        return rc;
-    }
-    lcd_ctrl2_phase(0U);
-    return LCD_OK;
-}
-
-static int lcd_stream_pixel(uint16_t rgb565) {
-    if (lcd_push((uint32_t)(rgb565 >> 8)) != LCD_OK) {
-        return LCD_ERR_TIMEOUT;
-    }
-    return lcd_push((uint32_t)(rgb565 & 0xFFU));
-}
+static int lcd_dma_blit_impl(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                             const uint16_t *src_base, uint16_t stride_px,
+                             uint16_t src_x0, uint16_t src_y0);
 
 int lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t rgb565) {
     if (w == 0U || h == 0U ||
@@ -1199,22 +1171,18 @@ int lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t rgb56
                 dst[col] = rgb565;
             }
         }
+        return lcd_dma_blit_impl(x, y, w, h, s_framebuffer, LCD_WIDTH, x, y);
     }
-    int rc = lcd_set_window(x, y, (uint16_t)(x + w - 1U), (uint16_t)(y + h - 1U));
-    if (rc != LCD_OK) {
-        return rc;
+    for (uint16_t col = 0U; col < w; col++) {
+        s_line_buf[col] = rgb565;
     }
-    if (lcd_stream_begin_data() != LCD_OK) {
-        return LCD_ERR_TIMEOUT;
-    }
-    uint32_t count = (uint32_t)w * (uint32_t)h;
-    for (uint32_t i = 0U; i < count; i++) {
-        if (lcd_stream_pixel(rgb565) != LCD_OK) {
-            (void)lcd_xfer_end();
-            return LCD_ERR_TIMEOUT;
+    for (uint16_t row = 0U; row < h; row++) {
+        int rc = lcd_dma_blit_impl(x, (uint16_t)(y + row), w, 1U, s_line_buf, w, 0U, 0U);
+        if (rc != LCD_OK) {
+            return rc;
         }
     }
-    return lcd_xfer_end();
+    return LCD_OK;
 }
 
 int lcd_fill(uint16_t rgb565) {
@@ -1280,14 +1248,15 @@ static int lcd_dma_blit_impl(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
         return LCD_ERR_TIMEOUT;
     }
 
-    /* Reconfigure DBI + GRA bridge (CODE sub_40089EC0 case 8 + sub_4017C488(..., 7)). */
+    /* Reconfigure DBI + GRA bridge (CODE sub_40089EC0 case 8 -> sub_4017C05C(56, 32, a3[1]=1)):
+     * vendor panel tables (0x600A6D7C / 0x600A6CFC +0x34/+0x35) pass src=56 (XRGB8888,
+     * 1 pixel/word from GRA), dst=32 (16-bit RGB565 on 8-bit DBI), which sets
+     * CTRL2[6:4] = 3 (2 bytes/word) and programs B828 to pack 24->16 into [15:0]. */
     wr32(LCD_DBI_TIMING, ((rd32(LCD_DBI_TIMING) >> 1) << 1) | 1U);
     lcd_set_preload_write();
     wr32(LCD_DBI_FLAGS, 0U);
-    lcd_ctrl2_phase(0U);
-    /* CODE sub_4017BCFC(32, 32) keeps s_b828_default for RGB565->RGB565
-     * (sub_4017C05C(56, 32) is 32-bit->16-bit, which squashes RGB565 2:1). */
-    lcd_program_b828(s_dma_swap ? s_b828_gra_rgb565_swap : s_b828_default);
+    wr32(LCD_DBI_CTRL2, (rd32(LCD_DBI_CTRL2) & ~0x71U) | (3U << 4));
+    lcd_program_b828(s_b828_gra_56_32);
 
     rc = lcd_tx_begin();
     if (rc != LCD_OK) {
@@ -1322,21 +1291,13 @@ static int lcd_dma_blit_impl(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
     }
 
 restore_out:
-    wr32(LCD_DBI_CTRL2, rd32(LCD_DBI_CTRL2) & ~(1U << 7));
+    wr32(LCD_DBI_CTRL2, rd32(LCD_DBI_CTRL2) & ~((1U << 7) | (7U << 4)));
     wr32(LCD_DBI_GRA_CTRL, rd32(LCD_DBI_GRA_CTRL) & ~((1U << 9) | (1U << 10)));
     (void)lcd_xfer_end();
     lcd_program_b828(s_b828_default);
     wr32(LCD_DBI_IRQ_STATUS2, rd32(LCD_DBI_IRQ_STATUS));
     mmio_barrier();
     return rc;
-}
-
-int lcd_dma_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
-                        const uint16_t *pixels) {
-    if (pixels == s_framebuffer && s_framebuffer != NULL) {
-        return lcd_dma_blit_impl(x, y, w, h, s_framebuffer, LCD_WIDTH, x, y);
-    }
-    return lcd_dma_blit_impl(x, y, w, h, pixels, w, 0U, 0U);
 }
 
 int lcd_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
@@ -1346,44 +1307,32 @@ int lcd_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
         (uint32_t)y + (uint32_t)h > LCD_HEIGHT) {
         return LCD_ERR_ARG;
     }
-    if (s_framebuffer != NULL && pixels != s_framebuffer) {
-        for (uint16_t row = 0U; row < h; row++) {
-            uint16_t *dst = s_framebuffer + ((uint32_t)(y + row) * LCD_WIDTH) + x;
-            const uint16_t *src = pixels + ((uint32_t)row * w);
-            for (uint16_t col = 0U; col < w; col++) {
-                dst[col] = src[col];
+    if (s_framebuffer != NULL) {
+        if (pixels != s_framebuffer) {
+            for (uint16_t row = 0U; row < h; row++) {
+                uint16_t *dst = s_framebuffer + ((uint32_t)(y + row) * LCD_WIDTH) + x;
+                const uint16_t *src = pixels + ((uint32_t)row * w);
+                for (uint16_t col = 0U; col < w; col++) {
+                    dst[col] = src[col];
+                }
             }
         }
+        return lcd_dma_blit_impl(x, y, w, h, s_framebuffer, LCD_WIDTH, x, y);
     }
-    if (s_dma_enabled && ((uint32_t)w * (uint32_t)h) >= 240U &&
-        (((uintptr_t)pixels & 3U) == 0U || s_framebuffer != NULL)) {
-        const uint16_t *dma_src = (s_framebuffer != NULL) ? s_framebuffer : pixels;
-        int dma_rc = lcd_dma_blit_rgb565(x, y, w, h, dma_src);
-        if (dma_rc == LCD_OK) {
-            return LCD_OK;
+    if (((uintptr_t)pixels & 3U) == 0U) {
+        return lcd_dma_blit_impl(x, y, w, h, pixels, w, 0U, 0U);
+    }
+    for (uint16_t row = 0U; row < h; row++) {
+        const uint16_t *src = pixels + ((uint32_t)row * w);
+        for (uint16_t col = 0U; col < w; col++) {
+            s_line_buf[col] = src[col];
         }
-        s_dma_enabled = 0;
-        klog_err("[LCD] dma fallback to PIO (rc=%d stat=%x c0=%x irq=%x)\n",
-                 dma_rc,
-                 (unsigned)rd32(LCD_DBI_STATUS),
-                 (unsigned)rd32(LCD_DBI_GRA_STAT),
-                 (unsigned)rd32(LCD_DBI_IRQ_STATUS));
-    }
-    int rc = lcd_set_window(x, y, (uint16_t)(x + w - 1U), (uint16_t)(y + h - 1U));
-    if (rc != LCD_OK) {
-        return rc;
-    }
-    if (lcd_stream_begin_data() != LCD_OK) {
-        return LCD_ERR_TIMEOUT;
-    }
-    uint32_t count = (uint32_t)w * (uint32_t)h;
-    for (uint32_t i = 0U; i < count; i++) {
-        if (lcd_stream_pixel(pixels[i]) != LCD_OK) {
-            (void)lcd_xfer_end();
-            return LCD_ERR_TIMEOUT;
+        int rc = lcd_dma_blit_impl(x, (uint16_t)(y + row), w, 1U, s_line_buf, w, 0U, 0U);
+        if (rc != LCD_OK) {
+            return rc;
         }
     }
-    return lcd_xfer_end();
+    return LCD_OK;
 }
 
 int lcd_present(void) {

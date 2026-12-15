@@ -33,24 +33,35 @@ extern const uint32_t __itcm_load_start__[];
 extern const uint32_t __itcm_start__[];
 extern const uint32_t __itcm_end__[];
 
-/* Diagnostic exception capture (exc_handlers.S): kind/SPSR/LR/DFAR
+/* Diagnostic exception capture (exc_handlers.S): kind/SPSR/LR/FAR/DFSR/IFSR
  * of the most recent Undefined/PrefetchAbort/DataAbort/SWI/FIQ. */
-volatile uint32_t exc_info[4];
+volatile uint32_t exc_info[6];
 static volatile uint32_t exc_seen;
+static volatile uint32_t exc_stage;
+
+void exc_set_stage(uint32_t stage) {
+    exc_stage = stage;
+    mmio_barrier();
+}
 
 void exc_report(uint32_t kind, uint32_t spsr, uint32_t lr, uint32_t far) {
     if (exc_seen != 0U) {
         for (;;) {}
     }
     exc_seen = 1U;
+    uint32_t dfsr = cp15_read_dfsr();
+    uint32_t ifsr = cp15_read_ifsr();
     exc_info[0] = kind;
     exc_info[1] = spsr;
     exc_info[2] = lr;
     exc_info[3] = far;
+    exc_info[4] = dfsr;
+    exc_info[5] = ifsr;
     /* Best effort: ring/log state may itself be the fault site;
      * the exc_seen guard above prevents recursive reporting. */
-    klogf("[EXC] kind=%u lr=%x spsr=%x far=%x\n", (unsigned)kind,
-          (unsigned)lr, (unsigned)spsr, (unsigned)far);
+    klogf("[EXC] kind=%u lr=%x spsr=%x far=%x dfsr=%x ifsr=%x stage=%x\n",
+          (unsigned)kind, (unsigned)lr, (unsigned)spsr, (unsigned)far,
+          (unsigned)dfsr, (unsigned)ifsr, (unsigned)exc_stage);
     log_flush_sync(200000U);
     for (;;) {}
 }

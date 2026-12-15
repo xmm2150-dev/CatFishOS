@@ -22,6 +22,10 @@
 #define ICU_SRC_CAPCOM_CC0    51U
 /* Keypad controller ("KEY_int_lowisr" in CODE sub_4008F3C8 / docs/KEYPAD.md). */
 #define ICU_SRC_KPD           71U
+/* DCC/GRA display controller ("DCCERRLR"=93, "DCCCMDLR"=98, "DCCCFRMI"=99 in CODE). */
+#define ICU_SRC_DCC_ERR       93U
+#define ICU_SRC_DCC_CMD       98U
+#define ICU_SRC_DCC_FRM       99U
 /* AHB write error ("AHB write error lisr" in CODE sub_4007DDB4). */
 #define ICU_SRC_AHB_ERROR     103U
 
@@ -87,5 +91,8 @@ uint32_t icu_active_source(void);
 /* Raw +0x484 word (unmasked) for bring-up snapshots: the masked
  * low byte alone hid the encoding when src read as 31 pre-unmask. */
 uint32_t icu_read_active_source_raw(void);
+
+/* Diagnostic stage breadcrumb printed by exc_report() on fault. */
+void exc_set_stage(uint32_t stage);
 
 #endif /* CATFISHOS_ICU_H */

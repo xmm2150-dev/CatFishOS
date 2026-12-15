@@ -53,6 +53,7 @@ SECTIONS
         KEEP(*(.text.uptime_*))
         KEEP(*(.text.lcd_*))
         KEEP(*(.text.fbcon_*))
+        KEEP(*(.text.rtc_*))
         KEEP(*(.text.kpd_*))
         KEEP(*(.text.i2c_*))
         KEEP(*(.text.tsp_*))

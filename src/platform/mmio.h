@@ -28,6 +28,7 @@
                                      * (vendor sub_4017C5C8) */
 #define KPD_BASE        0xE4200000U /* Keypad matrix controller; docs/KEYPAD.md
                                      * (vendor key.c 0x4008F128, ID +0x08=0x4600) */
+#define RTC_BASE        0xE4300000U /* Real-Time Clock & OSC32K ctrl (CODE sub_401FC38C/FC000) */
 
 static inline uint32_t rd32(uint32_t addr) {
     return *(volatile uint32_t *)(uintptr_t)addr;

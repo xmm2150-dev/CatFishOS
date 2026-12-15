@@ -19,7 +19,7 @@ ARCH_FLAGS := -mcpu=arm1176jzf-s -marm -march=armv6zk
 CPUFLAGS  := $(ARCH_FLAGS) -mfloat-abi=soft
 INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel \
              -Isrc/drivers/usb -Isrc/drivers/icu -Isrc/drivers/timer \
-             -Isrc/drivers/lcd -Isrc/drivers/kpd \
+             -Isrc/drivers/lcd -Isrc/drivers/rtc -Isrc/drivers/kpd \
              -Isrc/drivers/i2c -Isrc/drivers/tsp
 # Verbose debug logs & bring-up diagnostics (0=clean kernel logs, 1=verbose)
 DEBUG ?= 0
@@ -51,7 +51,7 @@ _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
 # Layered sources (docs/ARCHITECTURE.md): arch -> platform -> drivers -> kernel.
 # Flat objects in build/ (basenames unique across layers); VPATH finds sources.
 VPATH := src/arch/arm1176 src/kernel src/drivers/usb src/drivers/icu \
-         src/drivers/timer src/drivers/lcd src/drivers/kpd \
+         src/drivers/timer src/drivers/lcd src/drivers/rtc src/drivers/kpd \
          src/drivers/i2c src/drivers/tsp
 SRCS_S := src/arch/arm1176/start.S \
           src/arch/arm1176/ctx_switch.S \
@@ -66,6 +66,7 @@ SRCS_C := src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
           src/drivers/timer/timer.c \
           src/drivers/lcd/lcd.c \
           src/drivers/lcd/fbcon.c \
+          src/drivers/rtc/rtc.c \
           src/drivers/kpd/kpd.c \
           src/drivers/i2c/i2c.c \
           src/drivers/tsp/tsp.c
@@ -74,7 +75,7 @@ OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o 
         $(BUILD_DIR)/mm.o $(BUILD_DIR)/mmu.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/shell.o \
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
         $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o \
-        $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o
+        $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o
 
 all: $(BUILD_DIR)/CatFishOS.bin
 

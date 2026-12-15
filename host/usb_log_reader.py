@@ -78,7 +78,7 @@ def is_catfish_log_device(dev) -> bool:
             prod = usb.util.get_string(dev, dev.iProduct)
             if prod and "LOG" not in prod:
                 return False
-        except usb.core.USBError:
+        except (usb.core.USBError, ValueError):
             pass  # endpoint layout already distinguishes CatFishOS from open_psi
     return True
 

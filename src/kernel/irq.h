@@ -6,6 +6,13 @@
 
 #include <stdint.h>
 
+#ifdef CATFISHOS_HOST_TEST
+static inline uint32_t irq_save(void) { return 0U; }
+static inline void irq_restore(uint32_t cpsr) { (void)cpsr; }
+static inline void irq_disable(void) {}
+static inline void irq_enable(void) {}
+static inline int irq_enabled(void) { return 1; }
+#else
 static inline uint32_t irq_save(void) {
     uint32_t orig;
     uint32_t masked;
@@ -50,5 +57,6 @@ static inline int irq_enabled(void) {
     __asm__ volatile ("mrs %0, CPSR" : "=r" (cpsr));
     return (cpsr & 0x80U) == 0U;
 }
+#endif
 
 #endif /* CATFISHOS_IRQ_H */

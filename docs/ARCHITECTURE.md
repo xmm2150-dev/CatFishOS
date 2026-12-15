@@ -48,10 +48,12 @@ CatFishOS/
                               # seq A (SMD/BOE) + seq F + RGB565 PIO/FB driver
             fbcon.{c,h}       # 8x8 ASCII console (30x40) over the LCD framebuffer
       kpd/  kpd.{c,h}         # keypad matrix 0xE4200000 (HOME/POWER/VOL_UP/VOL_DN, ICU 71)
+      i2c/  i2c.{c,h}         # GPIO bit-bang I2C master (TSP PCL 4/5, PMU PCL 8/44)
+      tsp/  tsp.{c,h}         # capacitive touch (0x20), PMU VTOUCH_2.9V (0x25), EINT9 (ICU 35)
     kernel/
       main.c          # kmain: kernel/driver init, IPC wiring, starts ipc_run()
       ipc.{c,h}       # IPC bus: ports, 32-byte msg, RPC ipc_call/reply, timers, ipc_run()
-      shell.{c,h}     # interactive shell over IPC_PORT_SHELL (help/info/ipc/icu/kpd/rd/wr/lcd/fb)
+      shell.{c,h}     # interactive shell over IPC_PORT_SHELL (help/info/ipc/icu/kpd/i2c/tsp/rd/wr/lcd/fb)
       log.{c,h}       # ring log + klog_{err,info,dbg} levels + USB/fbcon idle hook
       time.{c,h}      # 100 Hz system tick (+ IPC tick hook), uptime_ms, msleep, udelay
       mm.{c,h}        # physical allocator in SDRAM (0x60100000..0x63E00000)

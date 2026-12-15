@@ -56,6 +56,9 @@ enum ipc_msg_type {
     IPC_MSG_KEY_UP      = 5,  /* arg[0]=key, arg[1]=0, arg[2]=mask, arg[3]=irq_hits */
     IPC_MSG_REPLY       = 6,  /* reply payload for IPC_FLAG_EXPECT_REPLY */
     IPC_MSG_USB_RX      = 7,  /* arg[0]=buffered_bytes on USB Bulk-OUT */
+    IPC_MSG_TOUCH_DOWN  = 8,  /* arg[0]=x, arg[1]=y, arg[2]=status, arg[3]=irq */
+    IPC_MSG_TOUCH_MOVE  = 9,  /* arg[0]=x, arg[1]=y, arg[2]=status, arg[3]=irq */
+    IPC_MSG_TOUCH_UP    = 10, /* arg[0]=x, arg[1]=y, arg[2]=status, arg[3]=irq */
     IPC_MSG_USER_BASE   = 0x100U
 };
 

@@ -12,6 +12,10 @@
 
 /* USB DWC2 OTG core ("USB_LISR" in CODE datapump.c:349 / "USB_HAL_ISR" in PSI). */
 #define ICU_SRC_USB           9U
+/* EINT id 9 external interrupt (TSP_INT in CODE 0x63492578[0x15]='m' ->
+ * sub_40207290('m')=9 -> sub_40206F6C(9) matches 0x6006B7A0: bit 5, shift 10,
+ * icu 30; array index [9] at 0x6006B7E0 is unrelated id=20 / icu=35). */
+#define ICU_SRC_EINT9         30U
 /* CAPCOM timer0 overflow ("c0t0lisr" in CODE capcom_timer.c). */
 #define ICU_SRC_CAPCOM_TIMER0 49U
 /* CAPCOM0 channels 0..7 ("cc00lisr".."cc07lisr", CODE 0x60076294 + sub_40133CC0). */

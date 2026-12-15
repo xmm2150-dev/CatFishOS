@@ -9,6 +9,7 @@
 
 #include "dwc2.h"
 #include "fbcon.h"
+#include "i2c.h"
 #include "icu.h"
 #include "ipc.h"
 #include "kpd.h"
@@ -17,11 +18,12 @@
 #include "mm.h"
 #include "mmio.h"
 #include "time.h"
+#include "tsp.h"
 
 #include <stdint.h>
 
 #define SHELL_LINE_MAX    128U
-#define SHELL_MAX_TOKENS  4U
+#define SHELL_MAX_TOKENS  8U
 #define SHELL_RD_MAX      32U
 
 static char   s_line_buf[SHELL_LINE_MAX];
@@ -154,8 +156,156 @@ static int cmd_help(void) {
     klogf("  wr <hex_addr> <hex_val> - write one aligned 32-bit word\n");
     klogf("  lcd bl <0..100>         - set LCD backlight percentage\n");
     klogf("  lcd fill <rgb565_hex>   - fill LCD with 16-bit RGB565 color\n");
+    klogf("  i2c <tsp|pmu>           - bus line state (SCL/SDA PCL regs)\n");
+    klogf("  i2c scan <tsp|pmu>      - probe 7-bit addresses 0x08..0x77\n");
+    klogf("  i2c rd <bus> <a> <r> <n>- read 1..16 bytes from 7-bit addr/reg\n");
+    klogf("  i2c wr <bus> <a> <b0> [b1] - write 1 or 2 bytes to 7-bit addr\n");
+    klogf("  tsp [pwr <0|1>|read]    - TSP status, VTOUCH control, or 10B read\n");
     klogf("  fb clear | <text>       - clear or append line to fbcon\n");
     return 0;
+}
+
+static int parse_i2c_bus(const char *name, enum i2c_bus *out) {
+    if (str_eq(name, "tsp")) {
+        *out = I2C_BUS_TSP;
+        return 0;
+    }
+    if (str_eq(name, "pmu")) {
+        *out = I2C_BUS_PMU;
+        return 0;
+    }
+    return -1;
+}
+
+static int cmd_i2c(int argc, char *argv[]) {
+    if (argc < 2) {
+        klogf("[SHELL] err: usage: i2c <tsp|pmu> | i2c scan <bus> | i2c rd/wr ...\n");
+        return -1;
+    }
+    enum i2c_bus bus = I2C_BUS_TSP;
+    if (argc == 2) {
+        if (parse_i2c_bus(argv[1], &bus) != 0) {
+            klogf("[SHELL] err: bus must be tsp or pmu\n");
+            return -1;
+        }
+        uint32_t scl = 0U, sda = 0U;
+        (void)i2c_line_state(bus, &scl, &sda);
+        klogf("[SHELL] i2c %s scl=%x sda=%x\n", argv[1], (unsigned)scl, (unsigned)sda);
+        return 0;
+    }
+    if (str_eq(argv[1], "scan") && argc == 3) {
+        if (parse_i2c_bus(argv[2], &bus) != 0) {
+            klogf("[SHELL] err: bus must be tsp or pmu\n");
+            return -1;
+        }
+        int init_rc = i2c_init(bus);
+        uint32_t hits = 0U;
+        klogf("[SHELL] i2c scan %s (init=%d):", argv[2], init_rc);
+        for (uint32_t a = 0x08U; a <= 0x77U; a++) {
+            if (i2c_probe(bus, (uint8_t)a) == I2C_OK) {
+                klogf(" %x", (unsigned)a);
+                hits++;
+            }
+        }
+        if (hits == 0U) {
+            klogf(" (none)");
+        }
+        klogf("\n");
+        return 0;
+    }
+    if (str_eq(argv[1], "rd") && argc == 6) {
+        if (parse_i2c_bus(argv[2], &bus) != 0) {
+            klogf("[SHELL] err: bus must be tsp or pmu\n");
+            return -1;
+        }
+        uint32_t addr = 0U, reg = 0U, len = 0U;
+        if (parse_u32_hex(argv[3], &addr) != 0 || addr > 0x7FU ||
+            parse_u32_hex(argv[4], &reg) != 0 || reg > 0xFFU ||
+            parse_u32_dec(argv[5], &len) != 0 || len == 0U || len > 16U) {
+            klogf("[SHELL] err: usage: i2c rd <tsp|pmu> <addr7_hex> <reg_hex> <1..16>\n");
+            return -1;
+        }
+        uint8_t tx = (uint8_t)reg;
+        uint8_t rx[16];
+        int rc = i2c_write_read(bus, (uint8_t)addr, &tx, 1U, rx, len);
+        if (rc != I2C_OK) {
+            klogf("[SHELL] i2c rd err=%d\n", rc);
+            return -1;
+        }
+        klogf("[SHELL] i2c rd %x[%x]:", (unsigned)addr, (unsigned)reg);
+        for (uint32_t i = 0U; i < len; i++) {
+            klogf(" %x", (unsigned)rx[i]);
+        }
+        klogf("\n");
+        return 0;
+    }
+    if (str_eq(argv[1], "wr") && (argc == 5 || argc == 6)) {
+        if (parse_i2c_bus(argv[2], &bus) != 0) {
+            klogf("[SHELL] err: bus must be tsp or pmu\n");
+            return -1;
+        }
+        uint32_t addr = 0U, b0 = 0U, b1 = 0U;
+        if (parse_u32_hex(argv[3], &addr) != 0 || addr > 0x7FU ||
+            parse_u32_hex(argv[4], &b0) != 0 || b0 > 0xFFU ||
+            (argc == 6 && (parse_u32_hex(argv[5], &b1) != 0 || b1 > 0xFFU))) {
+            klogf("[SHELL] err: usage: i2c wr <tsp|pmu> <addr7_hex> <b0_hex> [b1_hex]\n");
+            return -1;
+        }
+        uint8_t buf[2] = { (uint8_t)b0, (uint8_t)b1 };
+        uint32_t n = (argc == 6) ? 2U : 1U;
+        int rc = i2c_write(bus, (uint8_t)addr, buf, n);
+        klogf("[SHELL] i2c wr %x rc=%d\n", (unsigned)addr, rc);
+        return (rc == I2C_OK) ? 0 : -1;
+    }
+    klogf("[SHELL] err: unknown i2c subcommand\n");
+    return -1;
+}
+
+static int cmd_tsp(int argc, char *argv[]) {
+    if (argc == 1) {
+        struct tsp_state st;
+        tsp_get_state(&st);
+        klogf("[SHELL] tsp present=%u pwr=%u fw=%x pressed=%u xy=(%u,%u) st=%x irq=%u smp=%u err=%u\n",
+              (unsigned)st.present, (unsigned)st.powered, (unsigned)st.fw_ver,
+              (unsigned)st.pressed, (unsigned)st.x, (unsigned)st.y,
+              (unsigned)st.last_status, (unsigned)st.irq_hits,
+              (unsigned)st.samples, (unsigned)st.i2c_errors);
+        klogf("[SHELL] tsp int_pcl=%x eint_msk=%x eint_st=%x scu3c=%x scu500=%x icu30=%u\n",
+              (unsigned)shell_mmio_rd32(0xE4800048U),
+              (unsigned)shell_mmio_rd32(0xE4902100U),
+              (unsigned)shell_mmio_rd32(0xE4902104U),
+              (unsigned)shell_mmio_rd32(0xE490003CU),
+              (unsigned)shell_mmio_rd32(0xE4900500U),
+              (unsigned)icu_dbg_hits[ICU_SRC_EINT9]);
+        return 0;
+    }
+    if (argc == 3 && str_eq(argv[1], "pwr")) {
+        uint32_t on = 0U;
+        if (parse_u32_dec(argv[2], &on) != 0 || on > 1U) {
+            klogf("[SHELL] err: usage: tsp pwr <0|1>\n");
+            return -1;
+        }
+        int rc = tsp_power((int)on);
+        int pr = on ? i2c_probe(I2C_BUS_TSP, (uint8_t)TSP_I2C_ADDR7) : 0;
+        klogf("[SHELL] tsp pwr=%u rc=%d probe20=%d\n", (unsigned)on, rc, pr);
+        return (rc == TSP_OK) ? 0 : -1;
+    }
+    if (argc == 2 && str_eq(argv[1], "read")) {
+        uint8_t raw[10];
+        int rc = tsp_sample_once(raw);
+        if (rc != TSP_OK) {
+            klogf("[SHELL] tsp read err=%d\n", rc);
+            return -1;
+        }
+        klogf("[SHELL] tsp raw:");
+        for (uint32_t i = 0U; i < 10U; i++) {
+            klogf(" %x", (unsigned)raw[i]);
+        }
+        klogf("\n");
+        return 0;
+    }
+    klogf("[SHELL] err: usage: tsp [pwr <0|1> | read]\n");
+    return -1;
 }
 
 static int cmd_info(void) {
@@ -450,6 +600,12 @@ int shell_exec_line(const char *line) {
     }
     if (str_eq(argv[0], "lcd")) {
         return cmd_lcd(argc, argv);
+    }
+    if (str_eq(argv[0], "i2c")) {
+        return cmd_i2c(argc, argv);
+    }
+    if (str_eq(argv[0], "tsp")) {
+        return cmd_tsp(argc, argv);
     }
 
     klogf("[SHELL] unknown command '%s' (try 'help')\n", argv[0]);

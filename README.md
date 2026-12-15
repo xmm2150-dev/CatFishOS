@@ -48,6 +48,8 @@ src/drivers/lcd/    lcd.{c,h} — LCD ILI9341 (MIPI DBI 0xE1000000, backlight PC
                                 battery guard PCL 0x90), default LCD_BRINGUP_STEP=6
                     fbcon.{c,h} — 8x8 ASCII console (30x40) over the framebuffer
 src/drivers/kpd/    kpd.{c,h} — keypad 0xE4200000 (2x2 matrix, ICU 71 -> IPC_PORT_INPUT)
+src/drivers/i2c/    i2c.{c,h} — GPIO bit-bang I2C master (TSP PCL 4/5, PMU PCL 8/44)
+src/drivers/tsp/    tsp.{c,h} — touchscreen (I2C 0x20, PMU VTOUCH_2.9V 0x25, EINT9/ICU 35 -> IPC_PORT_INPUT)
 src/kernel/         main.c, ipc.{c,h}, shell.{c,h}, log.{c,h}, time.{c,h}, mm.{c,h}, irq.h, panic.{c,h}
 host/               usb_log_reader.py — host log reader (EP 0x81) and shell client (-i, EP 0x02)
 ```

@@ -16,6 +16,7 @@
 
 #include "dwc2.h"
 #include "fbcon.h"
+#include "i2c.h"
 #include "icu.h"
 #include "ipc.h"
 #include "irq.h"
@@ -27,6 +28,7 @@
 #include "panic.h"
 #include "shell.h"
 #include "time.h"
+#include "tsp.h"
 
 #include <stddef.h>
 
@@ -52,8 +54,47 @@ static void on_input_event(const struct ipc_msg *msg, void *ctx) {
                   kpd_key_name(key),
                   (unsigned)mask,
                   (unsigned)irq_hits);
+    } else if (msg->type == IPC_MSG_TOUCH_DOWN || msg->type == IPC_MSG_TOUCH_UP) {
+        const char *ev = (msg->type == IPC_MSG_TOUCH_DOWN) ? "DOWN" : "UP";
+        klog_info("[TSP] %s x=%u y=%u st=%x irq=%u\n",
+                  ev, (unsigned)msg->arg[0], (unsigned)msg->arg[1],
+                  (unsigned)msg->arg[2], (unsigned)msg->arg[3]);
+    } else if (msg->type == IPC_MSG_TOUCH_MOVE) {
+        klog_dbg("[TSP] MOVE x=%u y=%u st=%x irq=%u\n",
+                 (unsigned)msg->arg[0], (unsigned)msg->arg[1],
+                 (unsigned)msg->arg[2], (unsigned)msg->arg[3]);
     }
 }
+
+static int tsp_bus_init(void) {
+    return i2c_init(I2C_BUS_TSP);
+}
+static int tsp_bus_probe(uint8_t addr7) {
+    return i2c_probe(I2C_BUS_TSP, addr7);
+}
+static int tsp_bus_write(uint8_t addr7, const uint8_t *buf, uint32_t len) {
+    return i2c_write(I2C_BUS_TSP, addr7, buf, len);
+}
+static int tsp_bus_read(uint8_t addr7, uint8_t *buf, uint32_t len) {
+    return i2c_read(I2C_BUS_TSP, addr7, buf, len);
+}
+static int pmu_bus_write(uint8_t addr7, const uint8_t *buf, uint32_t len) {
+    return i2c_write(I2C_BUS_PMU, addr7, buf, len);
+}
+static int pmu_bus_write_read(uint8_t addr7, const uint8_t *tx, uint32_t tx_len,
+                              uint8_t *rx, uint32_t rx_len) {
+    return i2c_write_read(I2C_BUS_PMU, addr7, tx, tx_len, rx, rx_len);
+}
+
+static const struct tsp_ops s_tsp_ops = {
+    .tsp_bus_init   = tsp_bus_init,
+    .tsp_probe      = tsp_bus_probe,
+    .tsp_write      = tsp_bus_write,
+    .tsp_read       = tsp_bus_read,
+    .pmu_write      = pmu_bus_write,
+    .pmu_write_read = pmu_bus_write_read,
+    .delay_ms       = msleep
+};
 
 static void on_usb_event(const struct ipc_msg *msg, void *ctx) {
     struct usb_svc_state *st = (struct usb_svc_state *)ctx;
@@ -192,6 +233,18 @@ void kmain(void) {
         }
     } else {
         klog_err("[KPD] init failed\n");
+    }
+
+    i2c_set_delay_hook(udelay);
+    (void)i2c_init(I2C_BUS_TSP);
+    (void)i2c_init(I2C_BUS_PMU);
+    tsp_set_ops(&s_tsp_ops);
+    if (tsp_init() == TSP_OK) {
+        if (icu_register(ICU_SRC_EINT9, tsp_irq_handler, 6U) == 0) {
+            tsp_irq_enable(1);
+        } else {
+            klog_err("[TSP] icu30 register failed\n");
+        }
     }
     log_flush_sync(200000U);
 

@@ -67,6 +67,8 @@ exc_dabort:
     mrc     p15, 0, r3, c6, c0, 0
     mov     r0, #3
     b       exc_report
+
+    .section .text.exc, "ax"
     .align 3
 exc_swi:
     /* kind=4; LR_svc = instruction after SWI */

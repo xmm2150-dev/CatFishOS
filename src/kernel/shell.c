@@ -18,6 +18,7 @@
 #include "mm.h"
 #include "mmio.h"
 #include "mmu.h"
+#include "rtc.h"
 #include "thread.h"
 #include "time.h"
 #include "timer.h"
@@ -156,7 +157,8 @@ static int cmd_help(void) {
     klogf("  ipc                     - IPC dispatcher counters\n");
     klogf("  ps [test]               - list threads or run live preempt/IPC/kfree test\n");
     klogf("  icu [src]               - ICU global state or source 1..127 details\n");
-    klogf("  kpd [gpio]              - KPD matrix/SCU snapshot or transient GPIO probe\n");
+    klogf("  rtc                     - RTC / OSC32K clock and counters snapshot\n");
+    klogf("  kpd                     - KPD matrix, IRQ, and PCL/SCU snapshot\n");
     klogf("  rd <hex_addr> [count]   - read 1..32 aligned 32-bit words\n");
     klogf("  wr <hex_addr> <hex_val> - write one aligned 32-bit word\n");
     klogf("  lcd bl <0..100>         - set LCD backlight percentage\n");
@@ -414,14 +416,26 @@ static int cmd_icu(int argc, char *argv[]) {
     return 0;
 }
 
-static int cmd_kpd(int argc, char *argv[]) {
-    if (argc == 2 && str_eq(argv[1], "gpio")) {
-        uint32_t gmask = kpd_diag_gpio_scan();
-        klogf("[SHELL] kpd gpio mask=%x\n", (unsigned)gmask);
-        return 0;
-    }
+static int cmd_rtc(int argc, char *argv[]) {
+    (void)argv;
     if (argc != 1) {
-        klogf("[SHELL] err: usage: kpd [gpio]\n");
+        klogf("[SHELL] err: usage: rtc\n");
+        return -1;
+    }
+    uint32_t sub = 0U, sec = 0U;
+    rtc_read_counters(&sub, &sec);
+    klogf("[SHELL] rtc clc=%x ctrl=%x stat=%x sub=%x sec=%u\n",
+          (unsigned)shell_mmio_rd32(RTC_BASE + 0x00U),
+          (unsigned)shell_mmio_rd32(RTC_BASE + 0x10U),
+          (unsigned)shell_mmio_rd32(RTC_BASE + 0x14U),
+          (unsigned)sub, (unsigned)sec);
+    return 0;
+}
+
+static int cmd_kpd(int argc, char *argv[]) {
+    (void)argv;
+    if (argc != 1) {
+        klogf("[SHELL] err: usage: kpd\n");
         return -1;
     }
     uint32_t lo = 0U, hi = 0U;
@@ -722,6 +736,9 @@ int shell_exec_line(const char *line) {
     }
     if (str_eq(argv[0], "icu")) {
         return cmd_icu(argc, argv);
+    }
+    if (str_eq(argv[0], "rtc")) {
+        return cmd_rtc(argc, argv);
     }
     if (str_eq(argv[0], "kpd")) {
         return cmd_kpd(argc, argv);

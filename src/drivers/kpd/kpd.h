@@ -1,15 +1,13 @@
 /*
  * kpd.h - Keypad matrix driver (0xE4200000, ICU src 71) for GT-S5222.
  *
- * All register offsets, clock bits (SCU+0x10C0[14:13]), PCL pinmux slots
- * (0xE4800020/24/38/3C), and the 2x2 physical matrix map come from stock
- * CODE module key.c (0x4008F128..0x400901A4) and docs/KEYPAD.md.
+ * Event-driven over ICU source 71 + IPC service port (requires OSC32K / 32.768 kHz
+ * active via rtc_init() before kpd_init()).
  */
 #ifndef CATFISHOS_KPD_H
 #define CATFISHOS_KPD_H
 
 #include "ipc.h"
-
 #include <stdint.h>
 
 #define KPD_OK          0
@@ -31,28 +29,20 @@ enum kpd_key {
 #define KPD_MASK_VOL_UP (1U << KPD_KEY_VOL_UP)
 #define KPD_MASK_VOL_DN (1U << KPD_KEY_VOL_DN)
 
-/* Configure clocks/pinmux/debounce, clear pending IRQs (IMSC stays 0 until
- * kpd_irq_enable(1)), allocate the IPC service port, and sample initial state. */
+/* Initialize KPD clocks, CTRL timings, PCL pinmux, and IPC service port. */
 int kpd_init(void);
 
-/* Override the destination IPC port receiving IPC_MSG_KEY_DOWN / UP
- * (defaults to IPC_PORT_INPUT). */
+/* Override destination port for IPC_MSG_KEY_DOWN/UP (defaults to IPC_PORT_INPUT). */
 void kpd_set_target_port(ipc_port_t dst);
 
-/* Enable or disable all 4 keypad controller IRQ lines (+0x84 IMSC). */
+/* Enable or disable hardware KPD interrupts in KPD_IMSC. */
 void kpd_irq_enable(int on);
 
-/* ICU source 71 handler (register via icu_register(ICU_SRC_KPD, ...)).
- * Minimal ISR: acks KPD_ICR and posts IPC_MSG_IRQ_EVENT via ipc_send_from_isr. */
+/* ICU source 71 handler (register via icu_register(ICU_SRC_KPD, ...)). */
 void kpd_irq_handler(uint32_t src);
 
-/* Read raw active-LOW matrix scan registers (+0x18 lo, +0x1C hi). */
+/* Read raw active-LOW 64-bit scan state (0xE4200018 / 0xE420001C). */
 void kpd_read_raw(uint32_t *lo, uint32_t *hi);
-
-/* Snapshot KPD PCL pinmux and run a transient manual-GPIO 2x2 matrix scan on
- * PCL[0/1/6/7] (driving one row LOW at a time, reading pulled-up columns), then
- * restore hardware KPD ALT mode0. Diagnostic helper for shell `kpd gpio`. */
-uint32_t kpd_diag_gpio_scan(void);
 
 /* Return live bitmask of currently pressed keys (KPD_MASK_*). */
 uint32_t kpd_pressed_mask(void);

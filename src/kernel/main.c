@@ -28,6 +28,7 @@
 #include "mmio.h"
 #include "mmu.h"
 #include "panic.h"
+#include "rtc.h"
 #include "shell.h"
 #include "thread.h"
 #include "time.h"
@@ -233,14 +234,12 @@ void kmain(void) {
     klog_info("[SHELL] ipc port %u ready (type 'help' via usb -i)\n",
               (unsigned)IPC_PORT_SHELL);
 
+    (void)rtc_init();
     if (kpd_init() == KPD_OK) {
         if (icu_register(ICU_SRC_KPD, kpd_irq_handler, 6U) == 0) {
-            klog_info("[KPD] icu71 prio=%x maskword=%x\n",
-                      (unsigned)icu_read_priority(ICU_SRC_KPD),
-                      (unsigned)icu_read_mask_word(ICU_SRC_KPD));
             kpd_irq_enable(1);
         } else {
-            klog_err("[KPD] icu_register failed (IPC timer fallback)\n");
+            klog_err("[KPD] icu71 register failed\n");
         }
     } else {
         klog_err("[KPD] init failed\n");

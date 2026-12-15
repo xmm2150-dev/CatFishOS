@@ -5,20 +5,16 @@ Build and run rules are in `../README.md`; the hardware and diagnostics log
 is `BRINGUP.md` in this directory. Repository-wide hardware constraints are
 in root `AGENTS.md` (sections 1 and 7 apply here without exceptions).
 
-**Cross-checked: 2026-12-14.** Status: the kernel/driver scaffold works, the
-`kmain` loop has moved from polling to the **event-driven IPC model
-(`src/kernel/ipc.{c,h}`, `ipc_run()`)**, and exception vectors moved to
-**ITCM `0xFFFF0000` (`SCTLR.V=1`)** as in stock firmware — both changes were
-**hardware-verified on 2026-12-14** (`ram-boot`).
-ITCM vectors `0xFFFF0000` (`SCTLR.V=1`) + `icu_dispatcher` in `.itcm`, ICU,
-CAPCOM timer0 (`~100 Hz` / `10 ms` tick calibrated in `timer.h`), the IPC
-kernel (`ipc=on`, `msleep` via `ipc_step_or_wfi()`), LCD DBI TX + backlight
-`PCL 0x84` + battery guard `PCL 0x90` + `fbcon` are verified on hardware —
-see `BRINGUP.md`, `../README.md`, and root `docs/IPC.md`. The `kpd` driver
-initializes on hardware (`id=4600`, `ctrl=64a0->2a1`,
-`pcl=2201,2201,10,1010`), but key presses do not arrive yet (diagnosis
-deferred). The CAPCOM period in absolute timer ticks is confirmed
-(`CAPCOM_TICK_DELTA = 4063`); the divider source is marked `TODO` in `timer.c`.
+**Cross-checked: 2026-12-15.** Status: the kernel/driver scaffold works, the
+`kmain` loop uses the **event-driven IPC model (`src/kernel/ipc.{c,h}`,
+`ipc_run()`)**, exception vectors and `icu_dispatcher` run from **ITCM
+`0xFFFF0000` (`SCTLR.V=1`)**, MMU + WB D-Cache + preemptive threads + `kfree`/DMA
+pool are active (`mmu=1, dc=1, sched=on`), and all brought-up peripherals are
+**hardware-verified on GT-S5222 (`ram-boot`)**: CAPCOM 100 Hz tick, USB log +
+interactive shell, GRA RGB565 LCD DMA + `fbcon`, `RTC` / `OSC32K` (`32.768 kHz`),
+pure-IRQ 4-key `KPD` (`ICU 71`), and pure-IRQ `TSP` (`ICU 30`). The CAPCOM
+period in absolute timer ticks is confirmed (`CAPCOM_TICK_DELTA = 4063`); the
+divider source is marked `TODO` in `timer.c`.
 
 ## Tree and layers
 
@@ -48,6 +44,7 @@ CatFishOS/
       lcd/  lcd.{c,h}         # LCD ILI9341 (MIPI DBI 0xE1000000): probe + DBI_CLC +
                               # seq A (SMD/BOE) + seq F + RGB565 GRA DMA/FB driver
             fbcon.{c,h}       # 8x8 ASCII console (30x40) over the LCD framebuffer
+      rtc/  rtc.{c,h}         # RTC 0xE4300000 & OSC32K (32.768 kHz crystal startup, shared with KPD)
       kpd/  kpd.{c,h}         # keypad matrix 0xE4200000 (HOME/POWER/VOL_UP/VOL_DN, ICU 71)
       i2c/  i2c.{c,h}         # GPIO bit-bang I2C master (TSP PCL 4/5, PMU PCL 8/44)
       tsp/  tsp.{c,h}         # capacitive touch (0x20), PMU VTOUCH_2.9V (0x25), EINT id=9 (ICU 30)
@@ -55,7 +52,7 @@ CatFishOS/
       main.c          # kmain: kernel/driver init, IPC wiring, sched_start(), ipc_run()
       ipc.{c,h}       # IPC bus: ports, 32-byte msg, RPC, soft timers, worker blocking
       thread.{c,h}    # preemptive priority round-robin threads & 100Hz/IPC wakeup
-      shell.{c,h}     # interactive shell over IPC_PORT_SHELL (help/info/ps/mmu/ipc/icu/kpd/i2c/tsp/rd/wr/lcd/fb)
+      shell.{c,h}     # interactive shell over IPC_PORT_SHELL (help/info/ps/mmu/ipc/icu/rtc/kpd/i2c/tsp/rd/wr/lcd/fb)
       log.{c,h}       # ring log + klog_{err,info,dbg} levels + USB/fbcon idle hook
       time.{c,h}      # 100 Hz system tick (+ IPC tick hook), uptime_ms, msleep, udelay
       mm.{c,h}        # coalescing kfree allocator (61 MiB cached heap + 1 MiB uncached DMA pool)

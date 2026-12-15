@@ -47,9 +47,10 @@ src/drivers/timer/  timer.{c,h} — polling counter 0xE4500000, CAPCOM0 T0/ch7
 src/drivers/lcd/    lcd.{c,h} — LCD ILI9341 (MIPI DBI 0xE1000000, backlight PCL 0x84,
                                 battery guard PCL 0x90), default LCD_BRINGUP_STEP=6
                     fbcon.{c,h} — 8x8 ASCII console (30x40) over the framebuffer
-src/drivers/kpd/    kpd.{c,h} — keypad 0xE4200000 (2x2 matrix, ICU 71 -> IPC_PORT_INPUT)
+src/drivers/rtc/    rtc.{c,h} — RTC 0xE4300000 & 32.768 kHz OSC32K bring-up
+src/drivers/kpd/    kpd.{c,h} — keypad 0xE4200000 (2x2 matrix, pure ICU 71 -> IPC_PORT_INPUT)
 src/drivers/i2c/    i2c.{c,h} — GPIO bit-bang I2C master (TSP PCL 4/5, PMU PCL 8/44)
-src/drivers/tsp/    tsp.{c,h} — touchscreen (I2C 0x20, PMU VTOUCH_2.9V 0x25, EINT9/ICU 35 -> IPC_PORT_INPUT)
+src/drivers/tsp/    tsp.{c,h} — touchscreen (I2C 0x20, PMU VTOUCH_2.9V 0x25, EINT9/ICU 30 -> IPC_PORT_INPUT)
 src/kernel/         main.c, ipc.{c,h}, shell.{c,h}, log.{c,h}, time.{c,h}, mm.{c,h}, irq.h, panic.{c,h}
 host/               usb_log_reader.py — host log reader (EP 0x81) and shell client (-i, EP 0x02)
 ```
@@ -81,9 +82,12 @@ drivers do not depend on each other, interaction goes through
   battery sensor `PCL 0x90` (without a battery the backlight is blocked),
   and the `fbcon` console (30x40) work on hardware; DBI RX
   (`reg04/D3/09`) still reads zeros.
-- **Keypad `kpd` (`0xE4200000`, 2026-12-13):** the driver and ICU `71` are
-  built and connected, but the 2026-12-13 hardware run still shows no key
-  presses in the logs (diagnosis deferred). Details are in `docs/BRINGUP.md`.
+- **RTC (`0xE4300000`) & Keypad `kpd` (`0xE4200000`, 2026-12-15):**
+  `rtc_init()` brings up `OSC32K` (`32.768 kHz`, `CODE` `sub_401FC38C(1)` +
+  `sub_401FC000`) with a warm fast-path; once `32.768 kHz` ticks, `kpd` scans
+  the 2x2 matrix in hardware (`0xE4200018/1C`) and delivers 1:1 `ICU 71` IRQs
+  for all 4 buttons (`POWER`, `VOL_UP`, `VOL_DN`, `HOME`) without polling.
+  Details in root `docs/RTC.md`, `docs/KEYPAD.md`, and `docs/BRINGUP.md`.
 
 ## Code rules (brief)
 

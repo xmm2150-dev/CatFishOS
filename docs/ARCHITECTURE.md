@@ -35,6 +35,7 @@ CatFishOS/
   src/
     arch/arm1176/
       start.S         # entry point: mode stacks, BSS, jump to kmain
+      ctx_switch.S    # SVC32 context switch (64B frame shared with .Licu_preempt)
       exc_handlers.S  # 64-byte ITCM template (.vectors) and Und/SWI/PAbt/DAbt/FIQ handlers
       aeabi_div.S     # RTABI division __aeabi_uidivmod/__aeabi_uidiv/__aeabi_umod
     platform/
@@ -49,15 +50,17 @@ CatFishOS/
             fbcon.{c,h}       # 8x8 ASCII console (30x40) over the LCD framebuffer
       kpd/  kpd.{c,h}         # keypad matrix 0xE4200000 (HOME/POWER/VOL_UP/VOL_DN, ICU 71)
       i2c/  i2c.{c,h}         # GPIO bit-bang I2C master (TSP PCL 4/5, PMU PCL 8/44)
-      tsp/  tsp.{c,h}         # capacitive touch (0x20), PMU VTOUCH_2.9V (0x25), EINT9 (ICU 35)
+      tsp/  tsp.{c,h}         # capacitive touch (0x20), PMU VTOUCH_2.9V (0x25), EINT id=9 (ICU 30)
     kernel/
-      main.c          # kmain: kernel/driver init, IPC wiring, starts ipc_run()
-      ipc.{c,h}       # IPC bus: ports, 32-byte msg, RPC ipc_call/reply, timers, ipc_run()
-      shell.{c,h}     # interactive shell over IPC_PORT_SHELL (help/info/ipc/icu/kpd/i2c/tsp/rd/wr/lcd/fb)
+      main.c          # kmain: kernel/driver init, IPC wiring, sched_start(), ipc_run()
+      ipc.{c,h}       # IPC bus: ports, 32-byte msg, RPC, soft timers, worker blocking
+      thread.{c,h}    # preemptive priority round-robin threads & 100Hz/IPC wakeup
+      shell.{c,h}     # interactive shell over IPC_PORT_SHELL (help/info/ps/mmu/ipc/icu/kpd/i2c/tsp/rd/wr/lcd/fb)
       log.{c,h}       # ring log + klog_{err,info,dbg} levels + USB/fbcon idle hook
       time.{c,h}      # 100 Hz system tick (+ IPC tick hook), uptime_ms, msleep, udelay
-      mm.{c,h}        # physical allocator in SDRAM (0x60100000..0x63E00000)
-      irq.h           # critical sections CPSR.I (irq_save/irq_restore)
+      mm.{c,h}        # coalescing kfree allocator (61 MiB cached heap + 1 MiB uncached DMA pool)
+      mmu.{c,h}       # ARMv5 1:1 L1/L2 MMU + D-Cache + BP setup (0x63E00000 DMA aperture)
+      irq.h           # critical sections CPSR.I (irq_save/irq_restore; CATFISHOS_HOST_TEST stubs)
       panic.{c,h}     # panic() + KASSERT(): USB dump and CPU halt
 ```
 
@@ -77,8 +80,9 @@ CatFishOS/
 
 | Region | Owner | Allowed use |
 |---|---|---|
-| SDRAM `0x60000000–0x6007FFFF` | CatFishOS (image + stacks <=512 KiB) | code, `.vectors` template, data, stacks |
-| SDRAM `0x60100000–0x63E00000` | CatFishOS (`kernel/mm`, 61 MiB) | `kmalloc_aligned` (framebuffers, DMA buffers; D-cache off) |
+| SDRAM `0x60000000–0x6007FFFF` | CatFishOS (image + stacks <=512 KiB, cached WB `0xC1E`) | code, `.vectors` template, data, `.bss` (incl. 16 KiB L1 table), stacks |
+| SDRAM `0x60100000–0x63DFFFFF` | CatFishOS (`kernel/mm`, 61 MiB, cached WB `0xC1E`) | `kmalloc_aligned` (framebuffers, buffers; DMA uses `dcache_*_range`) |
+| SDRAM `0x63E00000–0x63EFFFFF` | CatFishOS (`MMU_DMA_UNCACHED_BASE`, 1 MiB, uncached `0xC12`) | dedicated uncached DMA aperture |
 | SYSRAM `0x00080000–0x000BFFFF` | open_psi agent | **do not write** (agent code/stacks/buffers) |
 | ITCM `0xFFFF0000` | CatFishOS (`SCTLR.V=1`, `.itcm` <=4 KiB) | `icu_install_vector()` copies from `__itcm_load_start__` to `0xFFFF0000`: 64 B `vector_table` + `icu_dispatcher` + `.itcm.text*` |
 | SDRAM staging `0x63F00000` | agent (OFLS batch buffers) | do not use |

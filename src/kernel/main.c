@@ -9,9 +9,10 @@
  *   1. mm_init() + log_init() + ipc_init()
  *   2. USB DWC2 cold-init & bounded wait for host enumeration (log sink)
  *   3. icu_init() (ITCM 0xFFFF0000 high vectors + ICU global enable)
- *   4. time_init() (CAPCOM ch7 @ 100 Hz on ICU src 51 + 26 MHz poll timer)
- *   5. irq_enable()
- *   6. Driver init & IPC port bindings -> ipc_run() event-driven dispatcher
+ *   4. mmu_init() (1:1 ARMv5 L1/L2 page tables + D-Cache + branch prediction)
+ *   5. time_init() (CAPCOM ch7 @ 100 Hz on ICU src 51 + 26 MHz poll timer)
+ *   6. irq_enable()
+ *   7. Driver init & IPC port bindings -> ipc_run() event-driven dispatcher
  */
 
 #include "dwc2.h"
@@ -25,8 +26,10 @@
 #include "log.h"
 #include "mm.h"
 #include "mmio.h"
+#include "mmu.h"
 #include "panic.h"
 #include "shell.h"
+#include "thread.h"
 #include "time.h"
 #include "tsp.h"
 
@@ -148,6 +151,7 @@ void kmain(void) {
     mm_init();
     log_init();
     ipc_init();
+    sched_init();
     ipc_set_idle_hook(log_ipc_idle_step, NULL);
 
     /* usb_log_init() hard-fails on an unexpected GSNPSID or a GRSTCTL
@@ -175,19 +179,26 @@ void kmain(void) {
     if (icu_init() != 0) {
         panic("icu_init failed\n");
     }
+    if (mmu_init() != 0) {
+        panic("mmu_init failed\n");
+    }
     if (time_init() != 0) {
         panic("time_init failed\n");
     }
     irq_enable();
+    sched_start();
 
     uint32_t vec_base = ((cp15_read_c1() & (1U << 13)) != 0U) ? ITCM_VECTOR_BASE : 0U;
-    klog_info("[BOOT] CatFishOS ready (vec=%x, %uHz tick, ipc=on, heap=%u MiB)\n",
+    klog_info("[BOOT] CatFishOS ready (vec=%x, mmu=%u, dc=%u, %uHz tick, ipc=on, sched=on, heap=%u MiB)\n",
               (unsigned)vec_base,
+              (unsigned)mmu_is_enabled(),
+              (unsigned)mmu_dcache_enabled(),
               (unsigned)TIME_HZ,
               (unsigned)(mm_free_bytes() / (1024U * 1024U)));
     klog_dbg("[BOOT] entry cpsr=%x sctlr=%x cur_sctlr=%x heap=%uB\n",
              (unsigned)cpsr_entry, (unsigned)sctlr_entry,
              (unsigned)cp15_read_c1(), (unsigned)mm_total_bytes());
+    log_flush_sync(2000000U);
 
     /* LCD panel bring-up.  Stage 1 is a read-only probe (own log stage
      * markers, no MMIO writes).  Then wire kernel delay + SDRAM framebuffer

@@ -17,7 +17,10 @@
 #include "log.h"
 #include "mm.h"
 #include "mmio.h"
+#include "mmu.h"
+#include "thread.h"
 #include "time.h"
+#include "timer.h"
 #include "tsp.h"
 
 #include <stdint.h>
@@ -148,14 +151,17 @@ static int parse_u32_dec(const char *s, uint32_t *out) {
 static int cmd_help(void) {
     klogf("[SHELL] commands:\n");
     klogf("  help                    - list commands\n");
-    klogf("  info                    - system summary (tick, cpu, heap, usb)\n");
+    klogf("  info                    - system summary (tick, cpu, mmu, heap, usb)\n");
+    klogf("  mmu                     - MMU/D-Cache state, TTBR0, CTR, key L1 entries\n");
     klogf("  ipc                     - IPC dispatcher counters\n");
+    klogf("  ps [test]               - list threads or run live preempt/IPC/kfree test\n");
     klogf("  icu [src]               - ICU global state or source 1..127 details\n");
-    klogf("  kpd                     - KPD matrix, IRQ, and SCU clock snapshot\n");
+    klogf("  kpd [gpio]              - KPD matrix/SCU snapshot or transient GPIO probe\n");
     klogf("  rd <hex_addr> [count]   - read 1..32 aligned 32-bit words\n");
     klogf("  wr <hex_addr> <hex_val> - write one aligned 32-bit word\n");
     klogf("  lcd bl <0..100>         - set LCD backlight percentage\n");
     klogf("  lcd fill <rgb565_hex>   - fill LCD with 16-bit RGB565 color\n");
+    klogf("  lcd dma [0|1|swap0|swap1|test] - control/benchmark GRA DMA blit\n");
     klogf("  i2c <tsp|pmu>           - bus line state (SCL/SDA PCL regs)\n");
     klogf("  i2c scan <tsp|pmu>      - probe 7-bit addresses 0x08..0x77\n");
     klogf("  i2c rd <bus> <a> <r> <n>- read 1..16 bytes from 7-bit addr/reg\n");
@@ -315,16 +321,20 @@ static int cmd_info(void) {
     uint32_t cpsr = shell_read_cpsr();
     uint32_t vec = ((sctlr & (1U << 13)) != 0U) ? ITCM_VECTOR_BASE : 0U;
 
-    klogf("[SHELL] up=%ums ticks=%u vec=%x sctlr=%x cpsr=%x\n",
+    klogf("[SHELL] up=%ums ticks=%u vec=%x mmu=%u dc=%u sctlr=%x cpsr=%x\n",
           (unsigned)uptime_ms(),
           (unsigned)time_ticks(),
           (unsigned)vec,
+          (unsigned)mmu_is_enabled(),
+          (unsigned)mmu_dcache_enabled(),
           (unsigned)sctlr,
           (unsigned)cpsr);
-    klogf("[SHELL] heap used=%uB free=%uB total=%uB\n",
+    klogf("[SHELL] heap used=%uB free=%uB total=%uB allocs=%u dma_free=%uB\n",
           (unsigned)mm_used_bytes(),
           (unsigned)mm_free_bytes(),
-          (unsigned)mm_total_bytes());
+          (unsigned)mm_total_bytes(),
+          (unsigned)mm_alloc_count(),
+          (unsigned)mm_dma_free_bytes());
     klogf("[SHELL] usb_rx pkts=%u drop=%u ep0_to=%u ep0_ovr=%u log_drop=%u\n",
           (unsigned)dwc2_rx_packets(),
           (unsigned)dwc2_rx_dropped(),
@@ -336,6 +346,26 @@ static int cmd_info(void) {
           (unsigned)st.isr_sent,
           (unsigned)st.dispatched,
           (unsigned)st.dropped);
+    return 0;
+}
+
+static int cmd_mmu(void) {
+    uint32_t sctlr = shell_read_sctlr();
+    klogf("[SHELL] mmu=%u dc=%u bp=%u ic=%u sctlr=%x ttbr0=%x ctr=%x\n",
+          (unsigned)((sctlr & 1U) != 0U),
+          (unsigned)((sctlr & (1U << 2)) != 0U),
+          (unsigned)((sctlr & (1U << 11)) != 0U),
+          (unsigned)((sctlr & (1U << 12)) != 0U),
+          (unsigned)sctlr,
+          (unsigned)mmu_ttbr0(),
+          (unsigned)mmu_ctr());
+    klogf("[SHELL] l1 0=%x sysram=%x sdram=%x dma=%x mmio=%x itcm=%x\n",
+          (unsigned)mmu_l1_entry(0x00000000U),
+          (unsigned)mmu_l1_entry(0x00080000U),
+          (unsigned)mmu_l1_entry(0x60000000U),
+          (unsigned)mmu_l1_entry(MMU_DMA_UNCACHED_BASE),
+          (unsigned)mmu_l1_entry(0xE0000000U),
+          (unsigned)mmu_l1_entry(ITCM_VECTOR_BASE));
     return 0;
 }
 
@@ -384,7 +414,16 @@ static int cmd_icu(int argc, char *argv[]) {
     return 0;
 }
 
-static int cmd_kpd(void) {
+static int cmd_kpd(int argc, char *argv[]) {
+    if (argc == 2 && str_eq(argv[1], "gpio")) {
+        uint32_t gmask = kpd_diag_gpio_scan();
+        klogf("[SHELL] kpd gpio mask=%x\n", (unsigned)gmask);
+        return 0;
+    }
+    if (argc != 1) {
+        klogf("[SHELL] err: usage: kpd [gpio]\n");
+        return -1;
+    }
     uint32_t lo = 0U, hi = 0U;
     kpd_read_raw(&lo, &hi);
     klogf("[SHELL] kpd id=%x ctrl=%x mis=%x imsc=%x scan=%x,%x mask=%x irq=%u drop=%u\n",
@@ -397,11 +436,17 @@ static int cmd_kpd(void) {
           (unsigned)kpd_pressed_mask(),
           (unsigned)kpd_irq_count(),
           (unsigned)kpd_dropped_events());
-    klogf("[SHELL] kpd scu 10a0=%x 10b4=%x 10b8=%x 10c0=%x\n",
+    klogf("[SHELL] kpd pcl=%x,%x,%x,%x scu 10a0=%x 10b0=%x 10b4=%x 10b8=%x 10c0=%x 10c4=%x\n",
+          (unsigned)shell_mmio_rd32(USB_PHY_BASE + 0x20U + 0U * 4U),
+          (unsigned)shell_mmio_rd32(USB_PHY_BASE + 0x20U + 1U * 4U),
+          (unsigned)shell_mmio_rd32(USB_PHY_BASE + 0x20U + 6U * 4U),
+          (unsigned)shell_mmio_rd32(USB_PHY_BASE + 0x20U + 7U * 4U),
           (unsigned)shell_mmio_rd32(SCU_BASE + 0x10A0U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U),
           (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B4U),
           (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B8U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C0U));
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C0U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C4U));
     return 0;
 }
 
@@ -471,8 +516,49 @@ static int cmd_wr(int argc, char *argv[]) {
 }
 
 static int cmd_lcd(int argc, char *argv[]) {
+    if (argc < 2 || argc > 3) {
+        klogf("[SHELL] err: usage: lcd bl <0..100> | lcd fill <hex> | lcd dma [0|1|swap0|swap1|test]\n");
+        return -1;
+    }
+    if (str_eq(argv[1], "dma")) {
+        if (argc == 3) {
+            if (str_eq(argv[2], "0")) {
+                lcd_dma_set_enabled(0);
+            } else if (str_eq(argv[2], "1")) {
+                lcd_dma_set_enabled(1);
+            } else if (str_eq(argv[2], "swap0")) {
+                lcd_dma_set_swap(0);
+            } else if (str_eq(argv[2], "swap1")) {
+                lcd_dma_set_swap(1);
+            } else if (str_eq(argv[2], "test")) {
+                uint16_t *fb = lcd_framebuffer();
+                if (fb == NULL) {
+                    klogf("[SHELL] err: no framebuffer\n");
+                    return -1;
+                }
+                uint32_t t0 = timer_poll_read_full();
+                int rc = lcd_dma_blit_rgb565(0U, 0U, LCD_WIDTH, LCD_HEIGHT, fb);
+                uint32_t dt_us = (timer_poll_read_full() - t0) / 26U;
+                klogf("[SHELL] lcd dma test: rc=%d dt=%uus stat=%x c0=%x b4=%x\n",
+                      rc, (unsigned)dt_us,
+                      (unsigned)shell_mmio_rd32(0xE1000038U),
+                      (unsigned)shell_mmio_rd32(0xE10000C0U),
+                      (unsigned)shell_mmio_rd32(0xE10000B4U));
+                return (rc == LCD_OK) ? 0 : -1;
+            } else {
+                klogf("[SHELL] err: unknown lcd dma arg\n");
+                return -1;
+            }
+        }
+        klogf("[SHELL] lcd dma=%d swap=%d stat=%x c0=%x b4=%x\n",
+              lcd_dma_is_enabled(), lcd_dma_get_swap(),
+              (unsigned)shell_mmio_rd32(0xE1000038U),
+              (unsigned)shell_mmio_rd32(0xE10000C0U),
+              (unsigned)shell_mmio_rd32(0xE10000B4U));
+        return 0;
+    }
     if (argc != 3) {
-        klogf("[SHELL] err: usage: lcd bl <0..100> | lcd fill <rgb565_hex>\n");
+        klogf("[SHELL] err: usage: lcd bl <0..100> | lcd fill <rgb565_hex> | lcd dma ...\n");
         return -1;
     }
     if (str_eq(argv[1], "bl")) {
@@ -525,6 +611,66 @@ static int cmd_fb(const char *arg_tail) {
     fbcon_flush();
     return 0;
 }
+
+static void ps_test_worker(void *arg) {
+    ipc_port_t port = (ipc_port_t)(uintptr_t)arg;
+    struct ipc_msg msg;
+    int rc = ipc_recv(port, &msg, 500U);
+    thread_sleep_ms(30U);
+    thread_exit((rc == IPC_OK && msg.arg[0] == 0xCAFEBABEU) ? 42 : -1);
+}
+
+static int cmd_ps(int argc, char *argv[]) {
+    if (argc == 2 && str_eq(argv[1], "test")) {
+        ipc_port_t port = IPC_PORT_NONE;
+        if (ipc_port_alloc("pstest", &port) != IPC_OK) {
+            klogf("[SHELL] ps test: ipc_port_alloc failed\n");
+            return -1;
+        }
+        uint32_t allocs_before = mm_alloc_count();
+        thread_id_t tid = THREAD_INVALID_ID;
+        if (thread_create("ps_wkr", ps_test_worker, (void *)(uintptr_t)port,
+                          THREAD_PRIO_HIGH, 2048U, &tid) != 0) {
+            (void)ipc_port_free(port);
+            klogf("[SHELL] ps test: thread_create failed\n");
+            return -1;
+        }
+        struct ipc_msg ping = {0};
+        ping.type = IPC_MSG_USER_BASE;
+        ping.arg[0] = 0xCAFEBABEU;
+        int send_rc = ipc_send(port, &ping);
+        int32_t exit_code = 0;
+        int join_rc = thread_join(tid, &exit_code, 1000U);
+        (void)ipc_port_free(port);
+        uint32_t allocs_after = mm_alloc_count();
+        klogf("[SHELL] ps test: send=%d join=%d code=%d allocs=%u->%u\n",
+              send_rc, join_rc, (int)exit_code,
+              (unsigned)allocs_before, (unsigned)allocs_after);
+        return (send_rc == IPC_OK && join_rc == 0 && exit_code == 42 &&
+                allocs_before == allocs_after) ? 0 : -1;
+    }
+    if (argc != 1) {
+        klogf("[SHELL] err: usage: ps [test]\n");
+        return -1;
+    }
+
+    struct thread_info list[THREAD_MAX];
+    uint32_t n = thread_list(list, THREAD_MAX);
+    klogf("[SHELL] threads (%u active, sched=%d cur=%u):\n",
+          (unsigned)n, sched_is_running(), (unsigned)thread_current_id());
+    for (uint32_t i = 0U; i < n; i++) {
+        klogf("  tid=%u prio=%u state=%s sw=%u stk=%u name=%s\n",
+              (unsigned)list[i].id,
+              (unsigned)list[i].prio,
+              thread_state_name(list[i].state),
+              (unsigned)list[i].switches,
+              (unsigned)list[i].stack_size,
+              list[i].name);
+    }
+    return 0;
+}
+
+static int cmd_tsp(int argc, char *argv[]);
 
 int shell_exec_line(const char *line) {
     if (line == NULL) {
@@ -583,6 +729,9 @@ int shell_exec_line(const char *line) {
     if (str_eq(argv[0], "info")) {
         return (argc == 1) ? cmd_info() : (klogf("[SHELL] err: usage: info\n"), -1);
     }
+    if (str_eq(argv[0], "mmu")) {
+        return (argc == 1) ? cmd_mmu() : (klogf("[SHELL] err: usage: mmu\n"), -1);
+    }
     if (str_eq(argv[0], "ipc")) {
         return (argc == 1) ? cmd_ipc() : (klogf("[SHELL] err: usage: ipc\n"), -1);
     }
@@ -590,7 +739,7 @@ int shell_exec_line(const char *line) {
         return cmd_icu(argc, argv);
     }
     if (str_eq(argv[0], "kpd")) {
-        return (argc == 1) ? cmd_kpd() : (klogf("[SHELL] err: usage: kpd\n"), -1);
+        return cmd_kpd(argc, argv);
     }
     if (str_eq(argv[0], "rd")) {
         return cmd_rd(argc, argv);
@@ -606,6 +755,9 @@ int shell_exec_line(const char *line) {
     }
     if (str_eq(argv[0], "tsp")) {
         return cmd_tsp(argc, argv);
+    }
+    if (str_eq(argv[0], "ps")) {
+        return cmd_ps(argc, argv);
     }
 
     klogf("[SHELL] unknown command '%s' (try 'help')\n", argv[0]);

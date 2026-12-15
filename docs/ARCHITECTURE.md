@@ -37,7 +37,7 @@ CatFishOS/
     platform/
       mmio.h          # rd32/wr32/rd16/wr16/rd8/wr8, cpu_wfi, CP15 helpers, SoC bases
     drivers/
-      usb/  dwc2.{c,h}        # DWC2 device: PHY/core init, EP0, EP1 bulk-IN (log), EP2 bulk-OUT (shell RX)
+      usb/  dwc2.{c,h}        # DWC2 device: PHY/core init, EP0, EP1 bulk-IN (log), EP2 bulk-OUT (shell RX), ICU 9 IRQ
       icu/  icu.{c,h}         # ICU: ITCM 0xFFFF0000, table, registration, enable/global
             icu_dispatch.S    # IRQ dispatcher in .itcm.irq (VMA 0xFFFF0040+, EOI +0x480=1)
       timer/ timer.{c,h}      # polling counter 0xE4500000 + CAPCOM0 T0/ch7

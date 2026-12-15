@@ -1,134 +1,137 @@
-# CatFishOS — архитектура
+# CatFishOS — architecture
 
-Карта проекта для продолжения разработки без чтения всех исходников.
-Правила запуска и сборки — `../README.md`, журнал железа и диагностики —
-`BRINGUP.md` в этом каталоге. Аппаратные ограничения всего репозитория —
-`AGENTS.md` корня (разделы 1, 7 обязательны здесь без исключений).
+Project map for continuing development without reading every source file.
+Build and run rules are in `../README.md`; the hardware and diagnostics log
+is `BRINGUP.md` in this directory. Repository-wide hardware constraints are
+in root `AGENTS.md` (sections 1 and 7 apply here without exceptions).
 
-**Дата сверки: 2026-12-14.** Статус: каркас ядра/драйверов рабочий, цикл `kmain`
-переведён с poll-цикла на **событийную модель IPC (`src/kernel/ipc.{c,h}`, `ipc_run()`)**,
-а векторы исключений переведены на **ITCM `0xFFFF0000` (`SCTLR.V=1`)** как в стоке —
-оба изменения **подтверждены на железе 2026-12-14** (`ram-boot`).
-На железе подтверждены ITCM-векторы `0xFFFF0000` (`SCTLR.V=1`) + `icu_dispatcher` в `.itcm`, ICU, CAPCOM
-timer0 (`~100 Гц` / `10 мс` тик откалиброван в `timer.h`), ядро на IPC (`ipc=on`,
-`msleep` через `ipc_step_or_wfi()`), LCD DBI TX + подсветка `PCL 0x84` + защита
-батареи `PCL 0x90` + `fbcon` — см. `BRINGUP.md`, `../README.md` и корневой
-`docs/IPC.md`. Драйвер `kpd` инициализируется на железе (`id=4600`,
-`ctrl=64a0->2a1`, `pcl=2201,2201,10,1010`), нажатия пока не приходят (разбор отложен).
-Период CAPCOM в абсолютных тиках таймера подтверждён (`CAPCOM_TICK_DELTA = 4063`),
-источник делителя помечен `TODO` в `timer.c`.
+**Cross-checked: 2026-12-14.** Status: the kernel/driver scaffold works, the
+`kmain` loop has moved from polling to the **event-driven IPC model
+(`src/kernel/ipc.{c,h}`, `ipc_run()`)**, and exception vectors moved to
+**ITCM `0xFFFF0000` (`SCTLR.V=1`)** as in stock firmware — both changes were
+**hardware-verified on 2026-12-14** (`ram-boot`).
+ITCM vectors `0xFFFF0000` (`SCTLR.V=1`) + `icu_dispatcher` in `.itcm`, ICU,
+CAPCOM timer0 (`~100 Hz` / `10 ms` tick calibrated in `timer.h`), the IPC
+kernel (`ipc=on`, `msleep` via `ipc_step_or_wfi()`), LCD DBI TX + backlight
+`PCL 0x84` + battery guard `PCL 0x90` + `fbcon` are verified on hardware —
+see `BRINGUP.md`, `../README.md`, and root `docs/IPC.md`. The `kpd` driver
+initializes on hardware (`id=4600`, `ctrl=64a0->2a1`,
+`pcl=2201,2201,10,1010`), but key presses do not arrive yet (diagnosis
+deferred). The CAPCOM period in absolute timer ticks is confirmed
+(`CAPCOM_TICK_DELTA = 4063`); the divider source is marked `TODO` in `timer.c`.
 
-## Дерево и слои
+## Tree and layers
 
 ```
 CatFishOS/
-  Makefile            # сборка + check (запрещённые инструкции)
-  linker.ld           # образ в SDRAM 0x60000000, стеки, бюджет 512 КиБ
-  README.md           # быстрый старт
+  Makefile            # build + check (forbidden instructions)
+  linker.ld           # SDRAM image at 0x60000000, stacks, 512 KiB budget
+  README.md           # quick start
   docs/
-    ARCHITECTURE.md   # этот файл: слои, карта файлов, как добавлять драйверы
-    BRINGUP.md        # журнал запуска: словарь лога, где висим, гипотезы
+    ARCHITECTURE.md   # this file: layers, file map, how to add drivers
+    BRINGUP.md        # run log: log glossary, current stop point, hypotheses
   host/
-    usb_log_reader.py # хост-ридер USB-лога (EP 0x81) и shell-клиент (-i, EP 0x02)
+    usb_log_reader.py # host USB log reader (EP 0x81) and shell client (-i, EP 0x02)
   src/
     arch/arm1176/
-      start.S         # точка входа: стеки мод, BSS, вызов kmain
-      exc_handlers.S  # 64-Б ITCM-шаблон (.vectors) и обработчики Und/SWI/PAbt/DAbt/FIQ
-      aeabi_div.S     # RTABI деление __aeabi_uidivmod/__aeabi_uidiv/__aeabi_umod
+      start.S         # entry point: mode stacks, BSS, jump to kmain
+      exc_handlers.S  # 64-byte ITCM template (.vectors) and Und/SWI/PAbt/DAbt/FIQ handlers
+      aeabi_div.S     # RTABI division __aeabi_uidivmod/__aeabi_uidiv/__aeabi_umod
     platform/
-      mmio.h          # rd32/wr32/rd16/wr16/rd8/wr8, cpu_wfi, CP15-хелперы, базы SoC
+      mmio.h          # rd32/wr32/rd16/wr16/rd8/wr8, cpu_wfi, CP15 helpers, SoC bases
     drivers/
-      usb/  dwc2.{c,h}        # DWC2 device: PHY/core init, EP0, EP1 bulk-IN (лог), EP2 bulk-OUT (shell RX)
-      icu/  icu.{c,h}         # ICU: ITCM 0xFFFF0000, таблица, регистрация, enable/global
-            icu_dispatch.S    # IRQ-диспетчер в .itcm.irq (VMA 0xFFFF0040+, EOI +0x480=1)
-      timer/ timer.{c,h}      # polling-счётчик 0xE4500000 + CAPCOM0 T0/ch7
+      usb/  dwc2.{c,h}        # DWC2 device: PHY/core init, EP0, EP1 bulk-IN (log), EP2 bulk-OUT (shell RX)
+      icu/  icu.{c,h}         # ICU: ITCM 0xFFFF0000, table, registration, enable/global
+            icu_dispatch.S    # IRQ dispatcher in .itcm.irq (VMA 0xFFFF0040+, EOI +0x480=1)
+      timer/ timer.{c,h}      # polling counter 0xE4500000 + CAPCOM0 T0/ch7
       lcd/  lcd.{c,h}         # LCD ILI9341 (MIPI DBI 0xE1000000): probe + DBI_CLC +
                               # seq A (SMD/BOE) + seq F + RGB565 PIO/FB driver
-            fbcon.{c,h}       # 8x8 ASCII консоль (30x40) поверх LCD фреймбуфера
-      kpd/  kpd.{c,h}         # матрица клавиатуры 0xE4200000 (HOME/POWER/VOL_UP/VOL_DN, ICU 71)
+            fbcon.{c,h}       # 8x8 ASCII console (30x40) over the LCD framebuffer
+      kpd/  kpd.{c,h}         # keypad matrix 0xE4200000 (HOME/POWER/VOL_UP/VOL_DN, ICU 71)
     kernel/
-      main.c          # kmain: инициализация ядра/драйверов, IPC wiring и запуск ipc_run()
-      ipc.{c,h}       # шина IPC: порты, 32-Б msg, RPC ipc_call/reply, таймеры, ipc_run()
-      shell.{c,h}     # интерактивная оболочка поверх IPC_PORT_SHELL (help/info/ipc/icu/kpd/rd/wr/lcd/fb)
-      log.{c,h}       # кольцевой лог + уровни klog_{err,info,dbg} + USB/fbcon idle hook
-      time.{c,h}      # 100 Гц системный тик (+ IPC tick hook), uptime_ms, msleep, udelay
-      mm.{c,h}        # физический аллокатор в SDRAM (0x60100000..0x63E00000)
-      irq.h           # критические секции CPSR.I (irq_save/irq_restore)
-      panic.{c,h}     # panic() + KASSERT(): дамп в USB и останов CPU
+      main.c          # kmain: kernel/driver init, IPC wiring, starts ipc_run()
+      ipc.{c,h}       # IPC bus: ports, 32-byte msg, RPC ipc_call/reply, timers, ipc_run()
+      shell.{c,h}     # interactive shell over IPC_PORT_SHELL (help/info/ipc/icu/kpd/rd/wr/lcd/fb)
+      log.{c,h}       # ring log + klog_{err,info,dbg} levels + USB/fbcon idle hook
+      time.{c,h}      # 100 Hz system tick (+ IPC tick hook), uptime_ms, msleep, udelay
+      mm.{c,h}        # physical allocator in SDRAM (0x60100000..0x63E00000)
+      irq.h           # critical sections CPSR.I (irq_save/irq_restore)
+      panic.{c,h}     # panic() + KASSERT(): USB dump and CPU halt
 ```
 
-**Направление зависимостей (только вниз):**
-`kernel → drivers → platform/arch`. Конкретно:
+**Dependency direction (downward only):**
+`kernel -> drivers -> platform/arch`. Specifically:
 
-- `arch/` ни от кого не зависит (только символы линкера, `kmain`, `exc_report`, `icu_dispatcher`);
-- `platform/` — только `<stdint.h>`, никаких драйверов;
-- драйверы (`drivers/*`) зависят от `platform/` и, для лога/событий, от
-  `kernel/log.h` и `kernel/ipc.h`; **драйверы не включают заголовки друг друга** —
-  связи между ними проводятся через IPC-порты (`IPC_PORT_*`) или `kernel/main.c`;
-- `kernel/` зависит от всех драйверов через их публичные `.h`;
-- `host/` — хост-код, в образ не входит.
+- `arch/` depends on nothing (only linker symbols, `kmain`, `exc_report`, `icu_dispatcher`);
+- `platform/` only includes `<stdint.h>`, no drivers;
+- drivers (`drivers/*`) depend on `platform/` and, for logging/events, on
+  `kernel/log.h` and `kernel/ipc.h`; **drivers do not include each other's
+  headers** — links between them go through IPC ports (`IPC_PORT_*`) or
+  `kernel/main.c`;
+- `kernel/` depends on all drivers through their public `.h` files;
+- `host/` is host code and is not part of the image.
 
-## Память и наследуемое состояние (вход через RAM_EXEC от open_psi)
+## Memory and inherited state (entry via RAM_EXEC from open_psi)
 
-| Область | Кто хозяин | Что можно |
+| Region | Owner | Allowed use |
 |---|---|---|
-| SDRAM `0x60000000–0x6007FFFF` | CatFishOS (образ + стеки ≤512 КиБ) | код, шаблон `.vectors`, данные, стеки |
-| SDRAM `0x60100000–0x63E00000` | CatFishOS (`kernel/mm`, 61 МиБ) | `kmalloc_aligned` (фреймбуферы, DMA-буферы; D-cache выкл.) |
-| SYSRAM `0x00080000–0x000BFFFF` | агент open_psi | **не писать** (код/стеки/буферы агента) |
-| ITCM `0xFFFF0000` | CatFishOS (`SCTLR.V=1`, `.itcm` `≤4 КиБ`) | `icu_install_vector()` копирует из `__itcm_load_start__` в `0xFFFF0000`: 64 Б `vector_table` + `icu_dispatcher` + `.itcm.text*` |
-| SDRAM staging `0x63F00000` | агент (батч-буферы OFLS) | не использовать |
-| `0x60070000` | агент (MIDR stash, protocol.txt) | не писать |
+| SDRAM `0x60000000–0x6007FFFF` | CatFishOS (image + stacks <=512 KiB) | code, `.vectors` template, data, stacks |
+| SDRAM `0x60100000–0x63E00000` | CatFishOS (`kernel/mm`, 61 MiB) | `kmalloc_aligned` (framebuffers, DMA buffers; D-cache off) |
+| SYSRAM `0x00080000–0x000BFFFF` | open_psi agent | **do not write** (agent code/stacks/buffers) |
+| ITCM `0xFFFF0000` | CatFishOS (`SCTLR.V=1`, `.itcm` <=4 KiB) | `icu_install_vector()` copies from `__itcm_load_start__` to `0xFFFF0000`: 64 B `vector_table` + `icu_dispatcher` + `.itcm.text*` |
+| SDRAM staging `0x63F00000` | agent (OFLS batch buffers) | do not use |
+| `0x60070000` | agent (MIDR stash, protocol.txt) | do not write |
 
-На входе в `_start` гарантировано агентом: SDRAM уже инициализирована,
-D-cache выключен, I-cache сброшен, write-buffer выдренен, USB
-soft-disconnected, CPU в SVC с замаскированными IRQ/FIQ, ITCM (`0xFFFF0000`)
-уже настроен и включён агентом (`board.c`, `SCTLR.V=1`) и содержит заглушки
-агента до вызова `icu_install_vector()`, которая копирует секцию `.itcm`
-(`vector_table` + `icu_dispatcher` + `.itcm.text*`, связанную на VMA
-`0xFFFF0000`) из SDRAM LMA в `0xFFFF0000` (сохраняя `SCTLR.V=1`, как в стоке,
-без записи неизученных битов `CP15 c9,c2,0`). Свой board-init (TCM/SDRAM)
-на этом пути **не нужен и не делается** — standalone boot это отдельная
-будущая веха (см. BRINGUP.md).
+On entry to `_start`, the agent guarantees: SDRAM is initialized, D-cache is
+off, I-cache is invalidated, the write buffer is drained, USB is
+soft-disconnected, the CPU is in SVC with IRQ/FIQ masked, and ITCM
+(`0xFFFF0000`) is already configured and enabled by the agent (`board.c`,
+`SCTLR.V=1`) and holds agent stubs until `icu_install_vector()`, which copies
+the `.itcm` section (`vector_table` + `icu_dispatcher` + `.itcm.text*`, linked
+at VMA `0xFFFF0000`) from SDRAM LMA to `0xFFFF0000` (preserving `SCTLR.V=1`,
+as in stock, without writing unstudied bits of `CP15 c9,c2,0`). Own board
+init (TCM/SDRAM) is **not needed and is not done** on this path — standalone
+boot is a separate future milestone (see BRINGUP.md).
 
-## Как добавить новый драйвер (чек-лист)
+## How to add a new driver (checklist)
 
-1. Создать `src/drivers/<имя>/` с `<имя>.{c,h}`; в заголовке файла:
-   что это, адреса регистров и откуда каждый факт (док/адрес кода вендора).
-2. Регистры — только через аксессоры `platform/mmio.h`; карта блока —
-   `struct` + `_Static_assert(sizeof/offset)` там, где раскладка значима.
-3. Публичный API минимальный (`<имя>_init()`, нужные операции); без
-   глобального состояния наружу, кроме задокументированного. События и
-   запросы передаются через `kernel/ipc.h` (`struct ipc_msg`), без собственных
-   дублирующих очередей событий.
-4. Подключить в `Makefile` (`SRCS_C`/`OBJS` + `VPATH` + `-I…`) и связать через
-   IPC в `kernel/main.c` (`ipc_port_bind()` / `ipc_port_alloc()`, ISR →
-   `ipc_send_from_isr()`, периодика → `ipc_timer_add()`), **без poll-вызовов
-   `<имя>_poll()` в `kmain`**.
-5. Добавить в этот файл строку в таблицу файлов, создать/обновить спеку
-   блока в корневом `docs/` (и записать её в корневой `docs/README.md`),
-   а в `BRINGUP.md` — факт/гипотезу, если драйвер трогает неисследованное
-   железо. Собрать: `make -C … clean all check`.
+1. Create `src/drivers/<name>/` with `<name>.{c,h}`; in the file header state
+   what it is, register addresses, and the source of each fact (doc/vendor
+   code address).
+2. Access registers only through `platform/mmio.h`; define the block map as
+   `struct` + `_Static_assert(sizeof/offset)` where layout matters.
+3. Keep the public API minimal (`<name>_init()`, required operations); expose
+   no global state except documented state. Events and requests go through
+   `kernel/ipc.h` (`struct ipc_msg`), without a separate event queue.
+4. Add it to `Makefile` (`SRCS_C`/`OBJS` + `VPATH` + `-I...`) and wire it via
+   IPC in `kernel/main.c` (`ipc_port_bind()` / `ipc_port_alloc()`, ISR ->
+   `ipc_send_from_isr()`, periodic work -> `ipc_timer_add()`), **without
+   `<name>_poll()` polling calls in `kmain`**.
+5. Add a row to the file table in this document, create/update the block spec
+   in root `docs/` (and register it in root `docs/README.md`), and record a
+   fact/hypothesis in `BRINGUP.md` if the driver touches unstudied hardware.
+   Build: `make -C ... clean all check`.
 
-## Правила кода и нулевого архитектурного долга
+## Code rules and zero architectural debt
 
-- **Только событийная модель на базе IPC (`kernel/ipc.{c,h}`), без poll-циклов в `kmain`:**
-  запрещено добавлять опросные циклы `<drv>_poll()` или ручные проверки `time_ticks()`
-  в `main.c`; периодические задачи делаются через `ipc_timer_add()`, драйверы и
-  сервисы обмениваются 32-байтными сообщениями `struct ipc_msg`, а при отсутствии
-  работы `ipc_run()` переводит CPU в `cpu_wfi()`;
-- строгий запрет на архитектурный долг: не оставлять заглушек «на потом»,
-  дублирования, мёртвого API или несогласованных комментариев; публичный
-  `.h` каждого драйвера закрепляется через `KEEP(*(.text.<имя>_*))` в `linker.ld`;
-- сопроводительный технический документ по каждому новому драйверу/подсистеме
-  обязательно ведётся в корневом `docs/` проекта (не только во вложенном репо);
-- флаги как у open_psi + `-Werror`; запрещённые ARMv6T2/ARMv7 инструкции
-  ловит `make check` (objdump по ELF);
-- без включения D-cache/MMU вслепую; перед DMA — drain write buffer
-  (`c7,c10,4`, DSB не существует на ARMv6KZ);
-- для буферов драйверов (фреймбуферы, DMA) — `kmalloc_aligned()` из
-  `kernel/mm` (`0x60100000..0x63E00000`, без освобождения);
-- ISR ничего не печатает и не аллоцирует: только счётчик/ack в железе;
-  вывод логов и тяжёлая работа — в thread context;
-- факт о железе = ссылка на адрес/доку в комменте; догадка = `/* HYPOTHESIS */`
-  или `TODO(имя)` в коде + строка в BRINGUP.md;
-- блоки OneNAND 978–1023 не трогать никогда; тест — только `ram-boot`, не flash.
+- **Use only the IPC event model (`kernel/ipc.{c,h}`), with no poll loops in `kmain`:**
+  do not add `<drv>_poll()` polling loops or manual `time_ticks()` checks in
+  `main.c`; periodic tasks use `ipc_timer_add()`, drivers and services
+  exchange 32-byte `struct ipc_msg` messages, and when there is no work
+  `ipc_run()` puts the CPU into `cpu_wfi()`;
+- strict ban on architectural debt: leave no "later" stubs, duplication, dead
+  API, or inconsistent comments; each driver's public `.h` is retained via
+  `KEEP(*(.text.<name>_*))` in `linker.ld`;
+- a companion technical document for every new driver/subsystem is mandatory
+  in the project root `docs/` (not only in the nested repo);
+- use open_psi flags plus `-Werror`; `make check` catches forbidden
+  ARMv6T2/ARMv7 instructions (objdump over the ELF);
+- do not enable D-cache/MMU blindly; drain the write buffer before DMA
+  (`c7,c10,4`, DSB does not exist on ARMv6KZ);
+- driver buffers (framebuffers, DMA) come from `kmalloc_aligned()` in
+  `kernel/mm` (`0x60100000..0x63E00000`, no free);
+- ISRs print and allocate nothing: only counter/ack in hardware; log output
+  and heavy work happen in thread context;
+- hardware fact = address/doc reference in a comment; guess =
+  `/* HYPOTHESIS */` or `TODO(name)` in code + a line in BRINGUP.md;
+- never touch OneNAND blocks 978-1023; test only via `ram-boot`, not flash.

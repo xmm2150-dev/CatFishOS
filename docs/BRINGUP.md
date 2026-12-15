@@ -1,743 +1,704 @@
-# CatFishOS (ранее open_os) — журнал запуска и диагностики
+# CatFishOS (formerly open_os) — bring-up and diagnostics log
 
-Что уже наблюдалось на железе, где система встаёт сейчас, и что при этом
-**не** доказано. Дополнять после каждого железного прогона: строка лога,
-дата, вывод. Гипотезы помечать явно — этот файл не должен врать.
+What has already been observed on hardware, where the system currently stops,
+and what is **not** proved. Append an entry after every hardware run: log
+line, date, conclusion. Mark hypotheses explicitly — this file must not lie.
 
-## Словарь лога (по префиксам, не дословно)
+## Log glossary (by prefix, not verbatim)
 
-> **Точные тексты строк задаются в коде** (`src/kernel/main.c`, драйверы) и
-> **меняются** при правках (CatFishOS активно переписывается). Поэтому словарь —
-> по префиксу/ключевому токену. В текущей сборке:
+> **Exact line text is defined in code** (`src/kernel/main.c`, drivers) and
+> **changes** when code is edited (CatFishOS is under active rewrite). The
+> glossary therefore uses prefixes/key tokens. In the current build:
 > `[BOOT] CatFishOS ready (vec=…, …Hz tick, ipc=on, heap=… MiB)`, `[BOOT] entry cpsr=…
-> sctlr=… …` (только `DEBUG=1`/`CATFISHOS_DEBUG`), `[HB] …` (`DEBUG=1`),
+> sctlr=… …` (only with `DEBUG=1`/`CATFISHOS_DEBUG`), `[HB] …` (`DEBUG=1`),
 > `[LOG] wedged chunk dropped …`, `[EXC] kind=… lr=… spsr=… far=…`,
-> `[PANIC] …`, `[USB] EP0 transfer timeout`. Строки `[VBAR]`/`[ICU]`/`[CAPCOM]`/
-> `[TICK]`/`[TIMER]` из журнала ниже — **диагностические сборки**, в текущем
-> `main.c` их нет; сверяйся с `src/`.
+> `[PANIC] …`, `[USB] EP0 transfer timeout`. Lines `[VBAR]`/`[ICU]`/`[CAPCOM]`/
+> `[TICK]`/`[TIMER]` below are from **diagnostic builds**; they are not in
+> the current `main.c`; check `src/`.
 
-| Строка (префикс/токен) | Что означает | Актуальность |
+| Line (prefix/token) | Meaning | Status |
 |---|---|---|
-| `[BOOT]` | `start.S` отработал (стеки/BSS), `kmain` запустилась; печатает базу векторов (`vec=ffff0000`)/частоту тика/кучу (и, в `DEBUG=1`, входные `CPSR/SCTLR`). `vbar=…` / `…kmain, log ring ready` — исторические тексты | текущая |
-| `[USB]` | `EP0 transfer timeout` — таймаут EP0 (диагностика); `dwc2 cold init done` / `host configured` — исторические стадии подъёма DWC2 и SET_CONFIGURATION | текущая (таймаут) / исторические |
-| `[VBAR]`, `[VBAR1]` | проба/установка `CP15 c12,c0,0`: `V=0 set`, `phase2 swi_hits=… restored sctlr=… vbar=…`; `[VBAR1]` — фазы `VBAR_PROBE=…` | диагностические |
-| `[TIMER]` | polling-таймер `0xE4500000` / sync; `poll sync skipped` — историческая строка (sync сознательно убран с ram-boot пути) | диагностические |
-| `[ICU]` | стадии bring-up: `status…`, `table registered`, `prio written`, `mask …`, `global …`, `ready rc=…`, `stage N`; `high-vector IRQ slot installed` — историческая (до VBAR) | диагностические |
-| `[CAPCOM]` / `[TICK]` | старт/настройка CAPCOM (`0xE4000000`) и приход IRQ источника 51 (`hits=…`, `sys=…`) | диагностические |
-| `[LOOP]` | главный цикл жив, EP0 поллится, heartbeat (`iter=… ticks=… cfg=1`) | историческая (заменена `[HB]`) |
-| `[HB]` | heartbeat главного цикла: uptime, тики, `irq_hits`, счётчики EP0, куча (`DEBUG=1`) | текущая |
-| `[LOG]` | watchdog логгера сбросил зависший bulk-IN чанк (`wedged chunk dropped …`) | текущая |
-| `[EXC]` / `[PANIC]` | наш обработчик исключения (`kind/lr/spsr/far`, спин) / паника `kmain` | текущая |
+| `[BOOT]` | `start.S` ran (stacks/BSS), `kmain` started; prints the vector base (`vec=ffff0000`)/tick rate/heap (and, with `DEBUG=1`, entry `CPSR/SCTLR`). `vbar=…` / `…kmain, log ring ready` are historical texts | current |
+| `[USB]` | `EP0 transfer timeout` — EP0 timeout (diagnostic); `dwc2 cold init done` / `host configured` — historical DWC2 bring-up and SET_CONFIGURATION stages | current (timeout) / historical |
+| `[VBAR]`, `[VBAR1]` | `CP15 c12,c0,0` probe/install: `V=0 set`, `phase2 swi_hits=… restored sctlr=… vbar=…`; `[VBAR1]` — phases of `VBAR_PROBE=…` | diagnostic |
+| `[TIMER]` | polling timer `0xE4500000` / sync; `poll sync skipped` is historical (sync was deliberately removed from the ram-boot path) | diagnostic |
+| `[ICU]` | bring-up stages: `status…`, `table registered`, `prio written`, `mask …`, `global …`, `ready rc=…`, `stage N`; `high-vector IRQ slot installed` is historical (pre-VBAR) | diagnostic |
+| `[CAPCOM]` / `[TICK]` | CAPCOM (`0xE4000000`) start/configure and IRQ source 51 arrival (`hits=…`, `sys=…`) | diagnostic |
+| `[LOOP]` | main loop alive, EP0 polled, heartbeat (`iter=… ticks=… cfg=1`) | historical (replaced by `[HB]`) |
+| `[HB]` | main-loop heartbeat: uptime, ticks, `irq_hits`, EP0 counters, heap (`DEBUG=1`) | current |
+| `[LOG]` | logger watchdog dropped a wedged bulk-IN chunk (`wedged chunk dropped …`) | current |
+| `[EXC]` / `[PANIC]` | our exception handler (`kind/lr/spsr/far`, spin) / `kmain` panic | current |
 
-**Исторические строки** (`…kmain, log ring ready`, `[TIMER] poll sync skipped`,
-`[ICU] high-vector IRQ slot installed`, `[ICU] registered src=49 prio=5`) относятся
-к сборкам до перехода на VBAR/CODE-диспетчер: семантика — в записях журнала ниже,
-в текущем коде их нет.
+**Historical lines** (`…kmain, log ring ready`, `[TIMER] poll sync skipped`,
+`[ICU] high-vector IRQ slot installed`, `[ICU] registered src=49 prio=5`)
+belong to builds before the VBAR/CODE-dispatcher switch: their meaning is in
+the log entries below; they are absent from current code.
 
-## Текущее состояние (сводка; железо, 2026-12-11)
+## Current state (summary; hardware, 2026-12-11)
 
-Актуальная сводка — в `../README.md`, раздел «Текущее состояние железа».
-Кратко: **VBAR (`CP15 c12,c0,0`) работает** в основном образе;
-**ICU (`0xE0000000`) очищен и доставляет реальные IRQ** (каналы CAPCOM0
-`0..7` = источник `51`, EOI `*0xE0000480 = 1`); **CAPCOM T0 откалиброван**
-(`T0M=0`, `T0I=7`, `CAPCOM_TICK_DELTA=4063` → `~100 Гц`). Ранние стопы на
-`[ICU] high-vector…`/регистрации ICU **закрыты**: это были баги нашего кода
-(VBAR-проба, `blx` не по тому регистру, `__aeabi_uidivmod`), а не железо.
+The current summary is in `../README.md`, section "Current hardware state".
+In brief: **VBAR (`CP15 c12,c0,0`) works** in the main image;
+**ICU (`0xE0000000`) is clean and delivers real IRQs** (CAPCOM0 channels
+`0..7` = source `51`, EOI `*0xE0000480 = 1`); **CAPCOM T0 is calibrated**
+(`T0M=0`, `T0I=7`, `CAPCOM_TICK_DELTA=4063` -> `~100 Hz`). Early stops at
+`[ICU] high-vector…`/ICU registration are **closed**: they were bugs in our
+code (VBAR probe, `blx` on the wrong register, `__aeabi_uidivmod`), not
+hardware.
 
-Ниже — **журнал прогонов в хронологическом порядке** (дополнять снизу).
-Ранние записи описывают уже закрытые блокеры и оставлены как история; строки
-лога в них могли измениться — сверяй с `src/` (см. «Словарь лога» выше).
+Below is the **run log in chronological order** (append at the bottom).
+Early entries describe already-closed blockers and remain as history; log
+lines in them may have changed — check `src/` (see "Log glossary" above).
 
-**На момент той записи** система стабильно доходила до строки
-`[ICU] high-vector IRQ slot installed` и не шла дальше. Следующий код после
-этой строки в `kmain` (та версия):
+**At the time of that entry** the system consistently reached the line
+`[ICU] high-vector IRQ slot installed` and did not proceed. The next code
+after that line in `kmain` (that version):
 
-1. `icu_register(49, handler, 5)` — запись в RAM-таблицу, затем
-   `wr32(0xE0000050 + 49*4, 5)` (регистр приоритетов ICU);
-2. `flush_lines()` — 200k поллингов EP0/flush (все циклы внутри ограничены).
+1. `icu_register(49, handler, 5)` — write to the RAM table, then
+   `wr32(0xE0000050 + 49*4, 5)` (ICU priority register);
+2. `flush_lines()` — 200k EP0/flush polls (all loops inside are bounded).
 
-Строка `registered` не появляется ⇒ зависание внутри шага 1 или его flush.
-Ранжированные гипотезы (ни одна не доказана):
+The `registered` line never appears => hang inside step 1 or its flush.
+Ranked hypotheses (none proved):
 
-- **H1 (главная): запись в регистр приоритетов ICU вешает шину/абортит**
-  в нашем контексте (после RAM_EXEC, D-cache off). Контекст пробника
-  (см. ниже) не даёт контрдоказательства: успешность таких записей
-  железом **не подтверждена**.
-- H2: зависание в `flush_lines()` после шага 1 (все циклы там ограничены
-  таймаутами, должно отваливаться само — маловероятно).
-- H3: коррупция таблицы `icu_table[49]` записью за границу (проверяется
-  чтением исходников: индекс 49 < 128, запись в пределах).
+- **H1 (main): a write to the ICU priority register hangs/aborts the bus**
+  in our context (after RAM_EXEC, D-cache off). The probe context (see below)
+  gives no counterevidence: hardware **has not confirmed** that such writes
+  succeed.
+- H2: hang inside `flush_lines()` after step 1 (all loops there are bounded
+  by timeouts and should bail out by themselves — unlikely).
+- H3: corruption of the `icu_table[49]` table by an out-of-bounds write
+  (checked in source: index 49 < 128, write is in bounds).
 
-**Обновление после диагностического прогона:** чтения ICU работают —
-`[ICU] status474=0 active=0` получено на железе, т.е. чтения `+0x474`/
-`+0x484` не висят. Стоп теперь между строкой статуса и `table-register`:
-запись приоритета в этом прогоне **не достигнута**, H1 не подтвердилась
-и не опровергнута. Главный подозреваемый сузился до USB-flush между
-этими строками: `flush_lines()` звал `usb_poll_ep0()` *перед*
-`log_flush_poll()`, а `open_psi/src/usb.c` документирует (проверено на
-железе) ровно этот анти-паттерн — poll EP0 первым может сорвать
-только что начавшийся bulk-трансфер обработкой ENUMDONE/USBRST
-(переконфигурация FIFO), «ломает payload'ы в несколько пакетов при
-живых коротких ответах». Фикс: порядок DIEPINT→EP0 (как в агенте) +
-watchdog в `log_flush_poll` (сброс зависшего трансфера через
-`dwc2_bulk_in_abort()`, чанк дропается, лог продолжается). Ждёт
-перепрогона на железе.
+**Update after the diagnostic run:** ICU reads work —
+`[ICU] status474=0 active=0` was obtained on hardware, i.e. reads of `+0x474`/
+`+0x484` do not hang. The stop is now between the status line and
+`table-register`: the priority write was **not reached** in this run, H1 is
+neither confirmed nor refuted. The main suspect narrowed to the USB flush
+between those lines: `flush_lines()` called `usb_poll_ep0()` *before*
+`log_flush_poll()`, and `open_psi/src/usb.c` documents (verified on hardware)
+exactly this anti-pattern — polling EP0 first can break a just-started bulk
+transfer via ENUMDONE/USBRST handling (FIFO reconfiguration), "corrupts
+multi-packet payloads with live short replies". Fix: DIEPINT->EP0 order (as
+in the agent) + watchdog in `log_flush_poll` (abort a wedged transfer through
+`dwc2_bulk_in_abort()`, drop the chunk, continue logging). Waiting for a
+hardware rerun.
 
-**Перепрогон с этим фиксом (2026-12-11):** поведение не изменилось —
-последняя строка та же (`status474=0 active=0`), ожидание >60 с.
-Watchdog на 5 млн поллингов за это время не сработал ⇒ либо каждый
-poll внутри блокируется надолго (EP0-обработчики с таймаутами по
-5 млн в `ep0_send_data`/`ep0_status_out`), либо CPU стоит на одной
-MMIO-операции. Следующая диагностика: watchdog 200k + строка
-`[LOG] wedged chunk dropped …`, CPSR/SCTLR на входе в BOOT-строке,
-ранний выход flush по пустому кольцу. Если после этого строки всё
-равно не идут — клин на одной MMIO-операции внутри flush (DWC2
-регистры), а не на таймаутах циклов.
+**Rerun with this fix (2026-12-11):** behaviour did not change — last line
+is the same (`status474=0 active=0`), wait >60 s. A 5M-poll watchdog did not
+fire in that time => either every poll inside blocks for a long time (EP0
+handlers with 5M timeouts in `ep0_send_data`/`ep0_status_out`), or the CPU is
+stuck on a single MMIO operation. Next diagnostics: 200k watchdog + line
+`[LOG] wedged chunk dropped …`, CPSR/SCTLR on the BOOT line, early flush exit
+on an empty ring. If lines still do not advance after that — the hang is on
+one MMIO operation inside flush (DWC2 registers), not on loop timeouts.
 
-Метод локализации (по одному MMIO-шагу между логами за прогон, следующий
-прогон — только после решения владельца): (а) регистрация без записи
-в железо (только RAM-таблица) → дойти до `registered`; (б) запись приоритета
-отдельным шагом с логом до/после; (в) далее mask/global/unmask по одному.
-MMIO-запись, вешающая шину, таймаутом с CPU не лечится — только изоляция
-пропуском шага на прогон.
+Localization method (one MMIO step between logs per run; the next run only
+after the owner decides): (a) registration without hardware write (RAM table
+only) -> reach `registered`; (b) priority write as a separate step with
+logs before/after; (c) then mask/global/unmask one at a time. An MMIO write
+that hangs the bus cannot be cured by a CPU timeout — only by omitting the
+step for one run.
 
-Реализовано диагностической сборкой (коммит после `c4f17a9` в репозитории
-open_os): чтение статуса → table-register → запись приоритета → маска →
-bounded wait статуса → global/unmask, лог+flush перед и после каждого
-MMIO-шага. Ожидаемые строки — по словарю выше (`status474=…`,
+Implemented in a diagnostic build (commit after `c4f17a9` in the open_os
+repository): status read -> table-register -> priority write -> mask ->
+bounded status wait -> global/unmask, log+flush before and after every MMIO
+step. Expected lines are in the glossary above (`status474=…`,
 `table registered`, `prio written`, `mask enabled`, `ready rc=…`).
-Прогон на железе за владельцем; результат дописать сюда после него.
+Hardware run is with the owner; append the result here afterwards.
 
-**Следующий прогон (диагностика 200k-watchdog):** тот же стоп после
-`status474=0 active=0`, >60 с ожидания, drop-строки watchdog'а не было.
+**Next run (200k-watchdog diagnostics):** the same stop after
+`status474=0 active=0`, >60 s wait, no watchdog drop line appeared.
 
-**Разбор dmesg хоста (2026-12-11):** в логе ядра чередуются два типа
-коннектов: агентские (`bcdDevice=0.00`, короткие, ~2,5 с — сессии
-open_psi при ram-boot) и наши (`bcdDevice=1.00`, `Product: XMM2150 LOG`).
-Успешные сессии ОС жили 79–1357 с. Последние три попытки дали только
-агентские коннекты — ОС после прыжка не доходит до connect
-(`lsusb` пуст). Подозрение: cold-init `usb_phy_init` в цикле повторов
-`while(usb_log_init()!=0)` — проверка PHY-бита делалась одной выборкой
-сразу после импульса, гонка с установлением PLL; в агентском контексте
-cold-path мог ни разу не гоняться по-настоящему (агент ходит warm'ом).
-Фикс: PHY-бит поллится ограниченно; основной путь — warm re-arm
-(ядро уже поднято ROM+агентом): маски IRQs, endpoint'ы в idle, flush
-FIFO, configure FIFOs, снять soft-disconnect, взвести EP0 — холодный
-init остался фолбэком. Ждёт перепрогона.
+**Host dmesg analysis (2026-12-11):** the kernel log alternates two connect
+types: agent (`bcdDevice=0.00`, short, ~2.5 s — `open_psi` sessions during
+ram-boot) and ours (`bcdDevice=1.00`, `Product: XMM2150 LOG`). Successful OS
+sessions lasted 79-1357 s. The last three attempts produced only agent
+connects — the OS after the jump never reaches connect (`lsusb` empty).
+Suspect: cold-init `usb_phy_init` in the retry loop
+`while(usb_log_init()!=0)` — the PHY bit was checked with a single sample
+right after the pulse, racing with PLL lock; in the agent context the
+cold path may never have run for real (the agent does warm init). Fix: PHY
+bit polled with a bound; main path is warm re-arm (the core is already
+brought up by ROM+agent): mask IRQs, endpoints idle, flush FIFO, configure
+FIFOs, drop soft-disconnect, arm EP0 — cold init remains a fallback. Waiting
+for rerun.
 
-**Разбор no-connect после `f40bdf2` (2026-12-11, железо):**
-исходный `usb_log_reader.py` во время ram-boot ловил агентское
-CDC-устройство (`058b:0041` общий для ROM/агента/ОС) и печатал
-EBUSY против `openifwd`/`cdc_acm` — транзиентная гонка ридера,
-не корневая причина: по `sudo dmesg` пять циклов подряд только
-агентские сессии `bcdDevice=0.00, Mfr=0, Product=0` (~2,5 c) и
-disconnect, connect'а ОС после RAM_EXEC нет вовсе. Попытка
-«cold первым + warm фолбэком + ограниченное ожидание
-SET_CONFIGURATION» connect'а тоже не дала (какой из трёх
-элементов ломал — не разделено). Решающий A/B на том же железе
-в тот же день: бинарь ровно первого коммита `c4f17a9` заработал
-штатно — `[BOOT] open_os kmain, log ring ready`,
-`[USB] dwc2 cold init done`, `[USB] host configured`,
-`[TIMER] poll sync skipped`, `[ICU] high-vector IRQ slot
-installed` (дальше — известное зависание на регистрации ICU).
-**Итоговая правка:** warm re-arm удалён полностью (вместе с
-`dwc2_ep_force_idle`), cold-init возвращён дословно как в
-`c4f17a9`, включая single-sample проверку PHY-бита и вечное
-ожидание SET_CONFIGURATION; ридер возвращён к оригиналу.
-Проверка по дереву: `git diff c4f17a9 -- src/drivers/usb/dwc2.c`
-теперь показывает только `dwc2_bulk_in_abort` из `20fc4cf`
-(восстановление bulk-IN после конфигурации). Ждёт перепрогона
-текущей сборки; ожидаемый стоп — прежний, на регистрации ICU.
+**Analysis of no-connect after `f40bdf2` (2026-12-11, hardware):**
+the original `usb_log_reader.py` during ram-boot caught the agent CDC device
+(`058b:0041` shared by ROM/agent/OS) and printed EBUSY against
+`openifwd`/`cdc_acm` — a transient reader race, not the root cause: `sudo
+dmesg` shows five consecutive cycles of only agent sessions
+`bcdDevice=0.00, Mfr=0, Product=0` (~2.5 s) and disconnect; there is no OS
+connect after RAM_EXEC at all. Trying "cold first + warm fallback + bounded
+SET_CONFIGURATION wait" also gave no connect (which of the three elements
+broke was not separated). Decisive A/B on the same hardware the same day:
+the binary of exactly the first commit `c4f17a9` worked normally —
+`[BOOT] open_os kmain, log ring ready`, `[USB] dwc2 cold init done`,
+`[USB] host configured`, `[TIMER] poll sync skipped`,
+`[ICU] high-vector IRQ slot installed` (then the known ICU-registration
+hang). **Final change:** warm re-arm removed completely (together with
+`dwc2_ep_force_idle`), cold-init restored verbatim as in `c4f17a9`,
+including the single-sample PHY bit check and the unbounded
+SET_CONFIGURATION wait; the reader reverted to the original. Tree check:
+`git diff c4f17a9 -- src/drivers/usb/dwc2.c` now shows only
+`dwc2_bulk_in_abort` from `20fc4cf` (bulk-IN recovery after configuration).
+Waiting for rerun of the current build; expected stop is the old one at ICU
+registration.
 
-**A/B вперемешку (2026-12-11, железо):** бинарь ровно `c4f17a9`
-коннектится повторно (3-й раз за день, `[BOOT]…log ring ready`),
-stage-1 сборка с дизассемблерно идентичным `usb_log_init`
-(190 инструкций, нормализация адресов) — нет (`lsusb` пуст сразу
-после ram-boot). Временной дрейф железа исключён чередованием.
-Оставшаяся переменная — тайминг единственной выборки PHY-бита
-после фиксированного delay-loop. Правка: поллинг бита
-`USB_PHY+0x144.0` до 1M чтений как единственное изменение
-cold-path против `c4f17a9` (warm не возвращён). Ждёт перепрогона
-stage-1+poll: если коннектится — гипотеза закрыта; если нет,
-следующий кандидат — сам delay-loop/раскладка вокруг sample.
+**Interleaved A/B (2026-12-11, hardware):** the exact `c4f17a9` binary
+connects again (3rd time that day, `[BOOT]…log ring ready`), while a stage-1
+build with disassembly-identical `usb_log_init` (190 instructions,
+address-normalized) does not (`lsusb` empty right after ram-boot). Hardware
+time drift is ruled out by interleaving. The remaining variable is the timing
+of the single PHY bit sample after a fixed delay loop. Change: poll
+`USB_PHY+0x144.0` up to 1M reads as the only cold-path change versus
+`c4f17a9` (warm not restored). Waiting for rerun of stage-1+poll: if it
+connects, the hypothesis is closed; if not, the next candidate is the
+delay loop/layout around the sample.
 
-**Экспертный разбор (2026-12-11):** поллинг до 1M чтений не помог
-⇒ дело не в моменте выборки. Две оставшиеся точки: (a) управление
-не доходит до `usb_log_init` (аборт/стек в пре-USB коде `kmain`),
-(b) `usb_phy_init` возвращает -1 по залипшему в 1 биту `+0x144` и
-cold-init выходит, не доходя до connect (pull-up не asserted
-никогда). Граница 6 KiB в `RAM_WRITE` агента не подтверждается
-(лимит 128 KiB, staging `0x63F00000`, CRC до копирования).
-Проверка (b) одной правкой: PHY-импульс best-effort, результат
-выборки connect не гейтит (в ram-boot контексте PHY уже поднят
-ROM+агентом). Если connect появится — (b) была причиной; если
-нет — следующий тест pullup-first минималка в начале `kmain`
-(только снять SftDiscon и спин), разделяющая (a) и поздние гейты
-cold (GRSTCTL waits).
-**Stage 5 (первая попытка):** `mask words at reset=0 0 0 0`
-(чужих armed источников нет), все readback'и как в stage 3,
-`ready rc=0`, `global readback=0` — и зависание ровно на
-CPU unmask (строка `global on…` не вышла). Стрелять мог
-только src49 (prio=5, маска стоит). Кандидаты: (i) active
-prio читается 0 → диспетчерская ветка prio==0 возвращает с
-I=0 в SPSR → level-источник стреляет снова бесконечно;
-(ii) обработчик абортится на CAPCOM-ack (`0xE400008C`).
-Анти-шторм в prio0-ветке не помог (тот же стоп) — причина
-была не (только) в шторме. Разбор настоящего CODE-диспетчера
-(part_3 VA `0x405BDC30`): prio берётся из RAM-таблицы (байт+5),
-HW `+0x488` не читается, threshold = prio без +1, EOI —
-`*0xE0000480 = 1` на выходе. PSI-диспетчер (`psi_ram.bin+0xE05C`)
-в нашем контексте (отдельные стеки по режимам в `start.S`)
-сломан на выходе: после `msr CPSR_c` в прерванный режим
-pop'ы entry-frame читаются не с того (не IRQ) стека. PSI/
-EBL-диспетчер при этом мёртв (global не ставится, доставка
-не упражняется), CODE-диспетчер устроен иначе (стаб +
-функция без mode-switch). **Переписали `icu_dispatch.S` по
-CODE-семантике:** prio из таблицы, src==0 spurious, prio==0 →
-маску снять, EOI `+0x480=1`, выход: pop saved CPSR (SVC-стек) →
-`msr CPSR_c,#0xD2` → pop entry-frame (IRQ-стек) → `ldm {pc}^`.
-Stage-5 с этим диспетчером (sha `4fe38c03…`) — следующий прогон;
-**Stage 7 (handler без ack, r5/r6 фикс):** тот же стоп —
-ack вторично исключён. Следующая изоляция: обработчик =
-только `ticks++`, снятие маски — диспетчером после вызова
-(stage<8); если висит — blx/push-pop механика, если живёт —
-`icu_disable` из IRQ-контекста.
-**Stage 6 (threshold-only) — работает**, но с артефактом
-`[TICK] hits=0` один раз: диспетчер писал r5/r6 до push'а
-вокруг обработчика (callee-saved регистры потока затирались).
-Исправлено перераспределением на r0–r4 (как в стоке);
-stage-7 с этим фиксом — следующий прогон.
-**Stage 7 (handler+ack+CAPCOM-старт, r5/r6 фикс):** тот же
-стоп после `global readback=0`. Перед unmask добавлен
-снапшот (src/actprio/thr/glob, таблица[49], регистры CAPCOM
-`+0x80/+0x84/+0x8C` — каждый с flush): если пропадёт строка
-CAPCOM — чтения CAPCOM абортят (блок не тактируется) ещё
-до любого IRQ; если снапшот полный — pending-состояние
-на момент unmask известно точно.
-**Снапшот stage-7 (2026-12-11):** `pre-unmask src=31 actprio=5
-thr=0 glob=0`, `table49 handler=600000d4 prio=5`, CAPCOM
-`80=0 84=0 8c=0` (чтения не висят). Уточнение по следующей
-сборке: `31` печатается в hex — это 49 decimal, т.е. pending
-именно CAPCOM-источник; `raw484=0` в статус-чтении до записи
-маски, `srcraw=31` уже в pre-global (после prio+mask) —
-pending latch был, маска его открыла. Stage 7 переопределён:
-вызов обработчика без ack и без старта CAPCOM; stage 8 =
-полная цепочка (ack + старт CAPCOM).
-если висит дальше — кандидат (ii) CAPCOM-ack в обработчике.
-**Stage 5 + CODE-диспетчер — результат:** тот же стоп после
-`global readback=0` (sha `4fe38c03…`). prio0-шторм не
-(единственная) причина. Следующая диагностика: обработчик
-без CAPCOM-ack при stage<6 (только счётчик + снятие маски).
-Если оживёт с `[TICK]` — абортил ack; если висит дальше —
-изолируем сам диспетчер (threshold/EOI/стек) минимальным
-вариантом: счётчик + корректный возврат без threshold/EOI.
-**Настоящий механизм стопа на unmask (найден при разборе
-следующего зависания):** `icu_cpu_irq_unmask` была leaf-
-функцией с возвратом `bx lr`. IRQ, принятый между
-`msr CPSR_c` (снятие бита I) и `bx lr`, возвращает с SPSR
-в `lr` — возврат уходил по значению CPSR как адресу.
-Фикс: возврат через стек (`stmfd {lr}` / `msr` /
-`ldmfd {pc}`) в `icu.c`; дизассемблер проверен. Вариант
-без CAPCOM-ack при этом остаётся в силе (stage<6).
-**Stage 5 + lr-фикс — тот же стоп.** Значит возврат через
-`lr` не был (единственной) причиной: стопается либо сам
-вход/выход диспетчера, либо threshold/EOI участок.
-Следующая диагностика — минимальный диспетчер при stage<6:
-счётчик `icu_dbg_hits[src]` (increments до любой работы),
-guard src>127, затем сразу mask-off + EOI + возврат;
-threshold и вызов обработчика только при stage>=6.
-Статус-строка расширена до 6 mask-слов (src128+ ещё не
-**Stage 5 минимальный — работает:** `global on…`, `[LOOP]`
-жив; mask-слова на сбросе все нули (6 слов). Entry/exit/EOI/
-mask-off доказаны; fault — в сегменте threshold/handler.
-Stage 6 = threshold без вызова обработчика; stage 7 =
-полная цепочка (handler+ack+CAPCOM-старт).
-читались). Бинарь stage-5 minimal: sha `69858b7e…`.
-**Stage 4 (новый, только global):** `ready rc=0`, `global
-readback=0`, далее `[LOOP]` heartbeat жив — запись global
-безвредна, readback=0 — семантика регистра (write-only strobe).
-Зависание комбинированной сборки локализовано на unmask/
-первом IRQ (stage 5). В статус-блок добавлено чтение всех
-mask-слов на сбросе — видно, какие источники оставили
-ROM/агент armed.
+**Expert analysis (2026-12-11):** polling up to 1M reads did not help => it is
+not the sample moment. Two remaining points: (a) control never reaches
+`usb_log_init` (abort/stack in pre-USB `kmain` code), (b) `usb_phy_init`
+returns -1 because bit `+0x144` sticks at 1 and cold-init exits before
+connect (pull-up is never asserted). The agent's 6 KiB `RAM_WRITE` boundary
+is not confirmed (limit 128 KiB, staging `0x63F00000`, CRC before copy).
+Check (b) with one change: PHY pulse best-effort, sample result does not gate
+connect (in ram-boot context PHY is already up via ROM+agent). If connect
+appears, (b) was the cause; if not, the next test is a pullup-first minimal
+image at the start of `kmain` (only clear SftDiscon and spin), separating
+(a) from late cold gates (GRSTCTL waits).
+**Stage 5 (first attempt):** `mask words at reset=0 0 0 0` (no foreign
+armed sources), all readbacks as in stage 3, `ready rc=0`,
+`global readback=0` — and hang exactly at CPU unmask (line `global on…` never
+appeared). Only src49 could fire (prio=5, mask set). Candidates: (i) active
+prio reads 0 -> dispatcher prio==0 branch returns with I=0 in SPSR -> level
+source fires infinitely; (ii) handler aborts on CAPCOM ack (`0xE400008C`).
+Anti-storm in the prio0 branch did not help (same stop) — the cause was not
+(only) the storm. Analysis of the real CODE dispatcher
+(part_3 VA `0x405BDC30`): prio comes from the RAM table (byte+5), HW `+0x488`
+is not read, threshold = prio without +1, EOI is `*0xE0000480 = 1` on exit.
+The PSI dispatcher (`psi_ram.bin+0xE05C`) in our context (per-mode stacks in
+`start.S`) is broken on exit: after `msr CPSR_c` back to the interrupted
+mode, entry-frame pops read from the wrong (not IRQ) stack. The PSI/EBL
+dispatcher is dead anyway (global is not set, delivery not exercised); the
+CODE dispatcher is structured differently (stub + function without
+mode-switch). **Rewrote `icu_dispatch.S` to CODE semantics:** prio from the
+table, src==0 spurious, prio==0 -> clear mask, EOI `+0x480=1`, exit: pop
+saved CPSR (SVC stack) -> `msr CPSR_c,#0xD2` -> pop entry-frame (IRQ stack) ->
+`ldm {pc}^`. Stage-5 with this dispatcher (sha `4fe38c03…`) is the next run;
+**Stage 7 (handler without ack, r5/r6 fix):** same stop — ack ruled out a
+second time. Next isolation: handler = only `ticks++`, mask cleared by the
+dispatcher after the call (stage<8); if it still hangs — blx/push-pop
+mechanics; if alive — `icu_disable` from IRQ context.
+**Stage 6 (threshold-only) — works**, but with a one-time artifact
+`[TICK] hits=0`: the dispatcher wrote r5/r6 before the push around the
+handler (callee-saved thread registers were clobbered). Fixed by remapping to
+r0-r4 (as in stock); stage-7 with this fix is the next run.
+**Stage 7 (handler+ack+CAPCOM start, r5/r6 fix):** same stop after
+`global readback=0`. Before unmask a snapshot was added
+(src/actprio/thr/glob, table[49], CAPCOM regs `+0x80/+0x84/+0x8C` — each
+with flush): if the CAPCOM line disappears, CAPCOM reads abort (block not
+clocked) before any IRQ; if the snapshot is complete, pending state at
+unmask is known exactly.
+**Stage-7 snapshot (2026-12-11):** `pre-unmask src=31 actprio=5 thr=0
+glob=0`, `table49 handler=600000d4 prio=5`, CAPCOM `80=0 84=0 8c=0` (reads
+do not hang). Clarification for the next build: `31` is printed in hex —
+it is 49 decimal, i.e. the pending source is CAPCOM; `raw484=0` in the status
+read before the mask write, `srcraw=31` already in pre-global (after
+prio+mask) — the pending latch existed, the mask opened it. Stage 7 redefined:
+handler call without ack and without CAPCOM start; stage 8 = full chain
+(ack + CAPCOM start).
+if it still hangs — candidate (ii) CAPCOM ack in the handler.
+**Stage 5 + CODE dispatcher — result:** same stop after `global readback=0`
+(sha `4fe38c03…`). The prio0 storm is not (the only) cause. Next diagnostic:
+handler without CAPCOM ack at stage<6 (counter + mask clear only). If it
+comes alive with `[TICK]` — ack was aborting; if it still hangs — isolate the
+dispatcher itself (threshold/EOI/stack) with a minimal version: counter +
+correct return without threshold/EOI.
+**Real mechanism of the unmask stop (found while analyzing the next hang):**
+`icu_cpu_irq_unmask` was a leaf function returning via `bx lr`. An IRQ taken
+between `msr CPSR_c` (clearing bit I) and `bx lr` returns with SPSR in `lr`
+— the return used the CPSR value as an address. Fix: return via the stack
+(`stmfd {lr}` / `msr` / `ldmfd {pc}`) in `icu.c`; disassembly checked. The
+variant without CAPCOM ack remains valid (stage<6).
+**Stage 5 + lr fix — same stop.** So return via `lr` was not (the only)
+cause: either dispatcher entry/exit itself or the threshold/EOI region
+stops. Next diagnostic — minimal dispatcher at stage<6: counter
+`icu_dbg_hits[src]` (increments before any work), guard src>127, then
+immediate mask-off + EOI + return; threshold and handler call only at
+stage>=6. The status line is expanded to 6 mask words (src128+ are not
+read yet). Stage-5 minimal binary: sha `69858b7e…`.
+**Stage 5 minimal — works:** `global on…`, `[LOOP]` alive; mask words at
+reset are all zero (6 words). Entry/exit/EOI/mask-off proved; fault is in
+the threshold/handler segment. Stage 6 = threshold without handler call;
+stage 7 = full chain (handler+ack+CAPCOM start).
+**Stage 4 (new, global only):** `ready rc=0`, `global readback=0`, then
+`[LOOP]` heartbeat alive — global write is harmless, readback=0 is register
+semantics (write-only strobe). The combined-build hang is localized to
+unmask/first IRQ (stage 5). Added a reset read of all mask words to the
+status block — shows which sources ROM/agent left armed.
 
-**Сводка инцидента A/B «c4 работает, поздние сборки — нет»
-(2026-12-11, актуально; железо/кабель/хаб 1-8.2/openifwd+агент
-от 10.12 постоянны, A/B чередовались в тот же день):**
+**Summary of the A/B incident "c4 works, later builds do not"
+(2026-12-11, current; hardware/cable/hub 1-8.2/openifwd+agent from 10.12
+constant, A/B interleaved the same day):**
 
-| Бинарь | Размер / SHA-256 (префикс) | Результат |
+| Binary | Size / SHA-256 (prefix) | Result |
 |---|---|---|
-| ровно `c4f17a9` (`/tmp/open_os_c4.bin`) | 6108 / `4827dfb7…` | работает 3/3: LOG-connect ~190мс после агентского disconnect, лог до `[ICU] high-vector IRQ slot installed` (дальше известный стоп на регистрации ICU) |
-| stage-1 (ICU_STAGE=1) | 6324 / `c457cea0…` | нет connect'а 3/3 (только агентские циклы в dmesg) |
-| stage-1 + поллинг PHY-бита 1M чтений | 6348 / `623bcdc9…` | нет connect'а |
-| stage-1 + поллинг + PHY-гейт снят (best-effort) | 6340 / `fe76f6d7…` | нет LOG-энумерации (предварительно: `lsusb` сразу после ram-boot показывает кэшированные ROM-дескрипторы — гонка с обработкой disconnect ~190мс; свежий `dmesg` по этому прогону ещё не снят) |
-| stage-1 + aeabi_div.S v2 (caller-saved only) | 6340 / `c4db8189…` | **работает**: LOG-энумерация, stage-1 цепочка до heartbeat |
+| exact `c4f17a9` (`/tmp/open_os_c4.bin`) | 6108 / `4827dfb7…` | works 3/3: LOG connect ~190 ms after agent disconnect, log up to `[ICU] high-vector IRQ slot installed` (then the known ICU-registration stop) |
+| stage-1 (ICU_STAGE=1) | 6324 / `c457cea0…` | no connect 3/3 (only agent cycles in dmesg) |
+| stage-1 + PHY bit polling 1M reads | 6348 / `623bcdc9…` | no connect |
+| stage-1 + polling + PHY gate removed (best-effort) | 6340 / `fe76f6d7…` | no LOG enumeration (preliminary: `lsusb` right after ram-boot shows cached ROM descriptors — race with disconnect handling ~190 ms; fresh `dmesg` for this run not captured yet) |
+| stage-1 + aeabi_div.S v2 (caller-saved only) | 6340 / `c4db8189…` | **works**: LOG enumeration, stage-1 chain up to heartbeat |
 
-Факты, ограничивающие поиск:
+Facts that constrain the search:
 
-- `usb_log_init` (с инлайннутыми phy_init/PMU) между c4 и stage-1
-  дизассемблерно идентичен (190 инструкций, нормализация адресов);
-  в `kmain` до USB разница — только чтения CPSR/SCTLR и `%x`-формат
-  BOOT-строки (`__aeabi_uidivmod`).
-- Поллинг бита `+0x144.0` до 1M чтений и снятие PHY-гейта не помогли
-  ⇒ залипшая выборка/момент замера — не причина (эксперт, 2026-12-11).
-  В стоке (PSI `FUN_0008b2fc`, EBL `FUN_600879d8`) бит читается
-  **один раз** после паузы `FUN_00082aac(1)` (1 единица системного
-  таймера; у нас — 100k volatile-итераций из SDRAM без D-cache,
-  на порядки дольше) и в рабочем контексте уже 0 на первом чтении;
-  чтение окна `0xE4800000` сессию не рвёт (mmio_scan_2026-11-27).
-- Граница 6 KiB в агентском `RAM_WRITE` не подтверждается
-  (лимит 128 KiB, staging `0x63F00000`, CRC до копирования);
-  совпадение размеров 6108/6348 вокруг 6144 — вероятно, случайно.
-- Протокол измерения: **один** ридер, старт после ram-boot;
-  два одновременных ридера дают ложные `connected`/EIO/EBUSY
-  (артефакт уже наблюдался). Истина по connect'у — только dmesg,
-  `lsusb` сразу после ram-boot может показывать stale ROM.
+- `usb_log_init` (with inlined phy_init/PMU) between c4 and stage-1 is
+  disassembly-identical (190 instructions, address-normalized); in `kmain`
+  before USB the only difference is CPSR/SCTLR reads and the `%x` format of
+  the BOOT line (`__aeabi_uidivmod`).
+- Polling bit `+0x144.0` up to 1M reads and removing the PHY gate did not
+  help => stuck sample/sample moment is not the cause (expert, 2026-12-11).
+  In stock (PSI `FUN_0008b2fc`, EBL `FUN_600879d8`) the bit is read
+  **once** after a `FUN_00082aac(1)` pause (1 system timer unit; ours is
+  100k volatile iterations from SDRAM without D-cache, orders of magnitude
+  longer) and in the working context it is already 0 on the first read;
+  reading the `0xE4800000` window does not break the session
+  (mmio_scan_2026-11-27).
+- The 6 KiB agent `RAM_WRITE` boundary is not confirmed (limit 128 KiB,
+  staging `0x63F00000`, CRC before copy); the size coincidence
+  6108/6348 around 6144 is probably accidental.
+- Measurement protocol: **one** reader, started after ram-boot; two
+  simultaneous readers give false `connected`/EIO/EBUSY (artifact already
+  observed). The truth about connect is only dmesg; `lsusb` right after
+  ram-boot may show stale ROM.
 
-Гипотезы (H1 подтверждена в уточнённой форме и закрыта
-aeabi-фиксом; H2–H4 не понадобились — cold в stage-1 сборке
-работает):
-H1. ✅ Управление в B не доходило до `usb_log_init`: смерть в
-BOOT `klogf` (%x) из-за ABI `__aeabi_uidivmod` (см. «Корень
-найден» выше), а не из-за `start.S`/стека/BSS как таковых.
-H2. GRSTCTL-wait'ы cold (`CSFTRST`/bit1/`AHBIDLE`/`RXFFLSH`)
-возвращают -1 вечно в контексте B — connect не достигается.
-H3. Длительность SCU+0x900 импульса (наша 100k-петля против
-стоковой 1 timer-unit) ломает PHY в отдельных состояниях.
-H4. Раскладка кода в SDRAM меняет длительность delay-loop и
-момент latch'а PHY/PMU после soft-disconnect.
+Hypotheses (H1 confirmed in refined form and closed by the aeabi fix;
+H2-H4 were not needed — cold works in the stage-1 build):
+H1. ✅ Control in B never reached `usb_log_init`: death in BOOT `klogf`
+(%x) due to the `__aeabi_uidivmod` ABI (see "Root cause found" above), not
+because of `start.S`/stack/BSS as such.
+H2. Cold GRSTCTL waits (`CSFTRST`/bit1/`AHBIDLE`/`RXFFLSH`) return -1
+forever in context B — connect is never reached.
+H3. The SCU+0x900 pulse duration (our 100k loop versus stock 1 timer-unit)
+breaks the PHY in certain states.
+H4. SDRAM code layout changes the delay-loop duration and the PHY/PMU latch
+moment after soft-disconnect.
 
-Открытые вопросы (эксперту): семантика/время захвата
-`USB_PHY+0x144.0` и эффекты чтения; безопасность/длина импульса
-`SCU+0x900` после чужого `SftDiscon`; наблюдаемость стадий без
-USB/UART (SCU+0x78?); ожидаемая подпись pullup-first минималки
-в dmesg; грабли `__aeabi_uidivmod` до USB-init; может ли
-`GRSTCTL.AHBIDLE` не выставиться при загейченном ядре.
+Open questions (for the expert): semantics/capture time of
+`USB_PHY+0x144.0` and read effects; safety/length of the `SCU+0x900` pulse
+after a foreign `SftDiscon`; observability of stages without USB/UART
+(SCU+0x78?); expected dmesg signature of pullup-first minimal; pitfalls of
+`__aeabi_uidivmod` before USB init; can `GRSTCTL.AHBIDLE` fail to set with
+a gated core.
 
-Следующий тест: pullup-first минималка (снять `SftDiscon` первым
-делом в `kmain`, спин) — разделяет H1 (тишина в dmesg) от
-H2/H3 (connect-событие есть, энумерация сыплется).
+Next test: pullup-first minimal (clear `SftDiscon` first thing in `kmain`,
+spin) — separates H1 (silence in dmesg) from H2/H3 (connect event exists,
+enumeration fails).
 
-**Корень найден (эксперт 2, дизассемблер ELF, 2026-12-11) —
-несовместимость ABI `__aeabi_uidivmod`:** RTABI требует
-`r0=числитель, r1=знаменатель -> r0=частное, r1=остаток`.
-Наша C-реализация в `log.c` возвращала 8-байтную структуру,
-поэтому компилятор сгенерировал скрытый указатель результата
-в `r0`: внутри функции числитель читался из `r1`, знаменатель —
-из `r2` (мусор), результат писался `strd` по адресу числителя.
-В c4 BOOT-строка без `%x` — `__aeabi_uidivmod` до USB не
-вызывался (первый `%u` — после prio-записи ICU, до которой c4
-не доходил). В поздних сборках BOOT `cpsr=%x` в `kmain` до
-`usb_log_init` → запись по адресу CPSR → Data Abort в stub
-агента → pull-up никогда не asserted. Этим объясняется всё:
-идентичный дизассемблер cold-path, бесполезность поллинга
-PHY и снятия гейта, детерминированность по бинарям.
-**Фикс:** `__aeabi_uidivmod/__aeabi_uidiv/__aeabi_umod`
-переписаны на ассемблере по RTABI в
-`src/arch/arm1176/aeabi_div.S` (знаменатель 0 → 0,0 как в C-версии),
-C-определения из `log.c` удалены. Проверка: дизассемблер символа
-(ARM, r0=quot/r1=rem, без `strd`), `make check` чист,
-алгоритм — 100k случайных пар против `//`,`%` в симуляции.
-**Подтверждено железом (2026-12-11):** stage-1 с asm-фиксом v2
-(6340 B, `c4db8189…`) заработал: `lsusb` — `bcdDevice=1.00,
-open_os / XMM2150 LOG`, ридер — `[BOOT] open_os kmain
+**Root cause found (expert 2, ELF disassembly, 2026-12-11) — ABI
+incompatibility of `__aeabi_uidivmod`:** RTABI requires
+`r0=numerator, r1=denominator -> r0=quotient, r1=remainder`.
+Our C implementation in `log.c` returned an 8-byte struct, so the compiler
+generated a hidden result pointer in `r0`: inside the function the numerator
+was read from `r1`, the denominator from `r2` (garbage), and the result was
+written with `strd` to the numerator address. In c4 the BOOT line had no
+`%x` — `__aeabi_uidivmod` was not called before USB (the first `%u` was
+after the ICU prio write, which c4 never reached). In later builds BOOT
+`cpsr=%x` in `kmain` before `usb_log_init` -> write to the CPSR address ->
+Data Abort in the agent stub -> pull-up is never asserted. This explains
+everything: identical cold-path disassembly, uselessness of PHY polling and
+gate removal, determinism by binary.
+**Fix:** `__aeabi_uidivmod/__aeabi_uidiv/__aeabi_umod` rewritten in
+assembly per RTABI in `src/arch/arm1176/aeabi_div.S` (denominator 0 -> 0,0
+as in the C version), C definitions removed from `log.c`. Check: symbol
+disassembly (ARM, r0=quot/r1=rem, no `strd`), `make check` clean, algorithm
+checked on 100k random pairs against `//`,`%` in simulation.
+**Hardware-confirmed (2026-12-11):** stage-1 with asm fix v2
+(6340 B, `c4db8189…`) worked: `lsusb` — `bcdDevice=1.00,
+open_os / XMM2150 LOG`, reader — `[BOOT] open_os kmain
 cpsr=600001d3 sctlr=457178`, `[USB] host configured`,
 `[ICU] status474=0 active=0`, `[ICU] table registered`,
-`[ICU] stage 1: heartbeat loop…`, далее живой heartbeat
-`[LOOP] iter=5000000 ticks=0 cfg=1`, `iter=10000000` (тики 0 —
-ожидаемо: CAPCOM/IRQ на stage 1 gated off). **Stage 2**
-(единственное новое действие против stage 1 — запись prio
-`0xE0000114 = 5`): `prio written` + живой `[LOOP]` — запись
-не вешает ни CPU, ни шину; старая гипотеза «prio-регистр
-абортит» снята.
-Readback подтверждён: `actprio=0`, `prio readback=5` —
-блок тактируется в ram-boot контексте, запись реально
-лежит в регистре (детали — `docs/icu_0xE0000000.md` §9).
-**Stage 3** (маска): `mask word+4 readback=20000` — ровно
-бит 17 (src 49), прочих битов нет; heartbeat жив.
-**Stage 4 (первая версия, combined):** `ready rc=0 reg=0`,
-`global readback=0` после записи `|=1` (вендор пишет так же
-RMW, `sub_40188146` — бит, судя по всему, не хранится/
-read-as-zero), далее зависание в момент CPU unmask (строка
-`global on…` уже не вышла). Разделено: stage 4 = только
-global без unmask, stage 5 = +CPU unmask, stage 6 = +CAPCOM. Ретроспективно: в c4 зависание после
-`[ICU] high-vector…` было не на prio-записи, а на следующем
-`klogf` с `%u` через битый C-`__aeabi_uidivmod`. Значение CPSR `0x600001d3`
-заодно подтверждает механизм старой поломки: C-версия
-`__aeabi_uidivmod` писала результат `strd` по адресу-числу
-числителя, т.е. в SDRAM по `0x600001d3` (внутрь `.text.boot`).
+`[ICU] stage 1: heartbeat loop…`, then live heartbeat
+`[LOOP] iter=5000000 ticks=0 cfg=1`, `iter=10000000` (ticks 0 expected:
+CAPCOM/IRQ gated off on stage 1). **Stage 2** (the only new action versus
+stage 1 is the prio write `0xE0000114 = 5`): `prio written` + live `[LOOP]`
+— the write hangs neither CPU nor bus; the old hypothesis "prio register
+aborts" is removed.
+Readback confirmed: `actprio=0`, `prio readback=5` — the block is clocked in
+ram-boot context, the write really lands in the register (details:
+`docs/icu_0xE0000000.md` §9).
+**Stage 3** (mask): `mask word+4 readback=20000` — exactly bit 17 (src 49),
+no other bits; heartbeat alive.
+**Stage 4 (first version, combined):** `ready rc=0 reg=0`,
+`global readback=0` after writing `|=1` (vendor writes the same RMW,
+`sub_40188146` — the bit is apparently not stored/read-as-zero), then hang at
+CPU unmask (line `global on…` never appeared). Separated: stage 4 = global
+only without unmask, stage 5 = +CPU unmask, stage 6 = +CAPCOM.
+Retrospectively: in c4 the hang after `[ICU] high-vector…` was not on the
+prio write but on the next `klogf` with `%u` via the broken C
+`__aeabi_uidivmod`. The CPSR value `0x600001d3` also confirms the mechanism
+of the old failure: the C `__aeabi_uidivmod` wrote the result with `strd` to
+the numerator's address, i.e. into SDRAM at `0x600001d3` (inside
+`.text.boot`).
 
-**После aeabi-фикса (2026-12-11, железо):** прогон stage-1 с
-ассемблерным `__aeabi_uidivmod` (6356 B, `e75d23be…`) LOG-connect'а
-не дал (dmesg-цикл 9805: только агент). Либо причина глубже
-(до/внутри cold), либо вторая точка смерти в пре-USB коде B.
-Подготовлены pullup-first варианты (`PULLUP_TEST=1` — pull-up в
-первой строке `kmain`, 136 B, `90593245…`; `=2` — после BOOT
-`klogf`, 1648 B, `73874cd3…`): сигнал — появление
-`new full-speed USB device` + ошибки дескрипторов в dmesg.
+**After the aeabi fix (2026-12-11, hardware):** stage-1 run with the assembly
+`__aeabi_uidivmod` (6356 B, `e75d23be…`) gave no LOG connect (dmesg cycle
+9805: agent only). Either the cause is deeper (before/inside cold), or there
+is a second death point in pre-USB code B. Prepared pullup-first variants
+(`PULLUP_TEST=1` — pull-up in the first line of `kmain`, 136 B, `90593245…`;
+`=2` — after BOOT `klogf`, 1648 B, `73874cd3…`): signal is the appearance of
+`new full-speed USB device` + descriptor errors in dmesg.
 
-**Pullup-first прогоны 1–2 (2026-12-11, железо):**
-`PULLUP_TEST=1` (pull-up первой строкой `kmain`, 136 B): disconnect
-агента в dmesg **не зарегистрировался** — устройство 52 осталось
-на шине до физического отключения через ~72 с. Вывод: `start.S`/
-BSS/вход в `kmain` и запись DCTL работают; pull-up поднят раньше
-debounce хаба, поэтому хост reset не делал. `PULLUP_TEST=2`
-(после BOOT `klogf`, 1648 B): disconnect зарегистрировался,
-connect'а нет — точка pull-up не достигнута. Между точками 1 и 2
-только `mrs CPSR`/`mrc SCTLR`, `log_init` и BOOT `klogf` (%x).
-Подготовлены `PULLUP_TEST=3` (после `log_init`, до `klogf`,
-236 B, `79d660d5…`) и `=4` (после `mrs/mrc`, до `log_init`,
-144 B, `ffee5989…`): бинарная сигнатура достижения точки —
-устройство остаётся в `lsusb` спустя 3 с (disconnect не
-успевает зарегистрироваться) либо disconnect+connect-ошибки
-дескрипторов в dmesg; пустой `lsusb` после disconnect = точка
-не достигнута.
+**Pullup-first runs 1-2 (2026-12-11, hardware):**
+`PULLUP_TEST=1` (pull-up in first line of `kmain`, 136 B): agent disconnect
+was **not registered** in dmesg — device 52 stayed on the bus until physical
+disconnect after ~72 s. Conclusion: `start.S`/BSS/entry to `kmain` and the
+DCTL write work; the pull-up was raised before hub debounce, so the host did
+not reset. `PULLUP_TEST=2` (after BOOT `klogf`, 1648 B): disconnect
+registered, no connect — the pull-up point was not reached. Between points
+1 and 2 there are only `mrs CPSR`/`mrc SCTLR`, `log_init`, and BOOT `klogf`
+(%x). Prepared `PULLUP_TEST=3` (after `log_init`, before `klogf`, 236 B,
+`79d660d5…`) and `=4` (after `mrs/mrc`, before `log_init`, 144 B,
+`ffee5989…`): binary signature of point reachability — the device remains
+in `lsusb` after 3 s (disconnect does not register in time), or
+disconnect+connect descriptor errors in dmesg; empty `lsusb` after disconnect
+= point not reached.
 
-**Pullup-точки 3–4 и вторая ошибка в aeabi-фиксе (2026-12-11):**
-`PULLUP_TEST=3` (после `log_init`, до BOOT `klogf`) — точка
-достигнута: disconnect агента зарегистрирован, через ~195 мс
-`new full-speed device` (устройство 55), далее `device descriptor
-read/64, error -110` — pull-up поднят, EP0 в спине не обслуживается.
-`PULLUP_TEST=2` (после BOOT `klogf`) — не достигнута. Значит entry/
-`start.S`/BSS/`log_init` живы, смерть — внутри BOOT `klogf`.
-Причина: первая версия `aeabi_div.S` использовала r4–r7 без
-сохранения; по AAPCS это callee-saved регистры, и `ring_put_u32`
-держит в них базу и значение — после возврата база становилась
-нулём и цикл форматирования уходил в бесконечность (Python-симуляция
-алгоритма её не ловила: логика была верна, дисциплина регистров — нет).
-**Фикс v2:** тело `__aeabi_uidivmod` переписано только на
-caller-saved r0–r3/ip (без стека); дизассемблер проверен,
-алгоритм — 100k случайных пар. Железный прогон stage-1 с v2 —
-успешен (см. «Подтверждено железом» выше): инцидент закрыт.
+**Pullup points 3-4 and the second bug in the aeabi fix (2026-12-11):**
+`PULLUP_TEST=3` (after `log_init`, before BOOT `klogf`) — point reached:
+agent disconnect registered, after ~195 ms `new full-speed device` (device
+55), then `device descriptor read/64, error -110` — pull-up raised, EP0
+spins unserviced. `PULLUP_TEST=2` (after BOOT `klogf`) — not reached. So
+entry/`start.S`/BSS/`log_init` are alive; death is inside BOOT `klogf`.
+Cause: the first `aeabi_div.S` version used r4-r7 without saving; under
+AAPCS these are callee-saved, and `ring_put_u32` keeps base and value in
+them — after return the base became zero and the formatting loop ran
+forever (the Python simulation of the algorithm did not catch it: the logic
+was correct, register discipline was not).
+**Fix v2:** `__aeabi_uidivmod` body rewritten using only caller-saved
+r0-r3/ip (no stack); disassembly checked, algorithm checked on 100k random
+pairs. Hardware run of stage-1 with v2 succeeded (see "Hardware-confirmed"
+above): incident closed.
 
-**Stage 7 — победа (2026-12-11, железо):** тики идут
-(`[TICK] capcom0 hits=28226+`, поток на скорости главного
-цикла — без ack это re-fire по re-enable, не период CAPCOM).
-Корень всех зависаний полного пути диспетчера найден:
-в `icu_dispatch.S` перед `blx r0` стоял `mov r0, r4`
-(аргумент), и прыжок уходил по адресу 49. Фикс (второй
-агент): указатель обработчика в `r1`, `blx r1`.
-Stage-8 (ack + старт CAPCOM) собран следом.
-**VBAR фаза-1 (2026-12-11, железо):** `orig=0`,
-`readback=60070020 match=1`, `restored=0` — регистр CP15 c12
-пишется/читается, сбросовое значение 0 при V=1. Фаза-2
-(своя таблица в SDRAM `0x60070000`, V=0, SWI-тест, restore)
-собрана как `VBAR_PROBE=2`. **Фаза-2 (c12,c0,0) — виснет**
-на SWI после переключения V=0 (строки phase2 нет);
-дизассемблер последовательности верен. Подозрение:
-кодировка VBAR на этом кремнии — c12,c0,1. Фаза-3
-(`VBAR_PROBE=3`, только read/write/readback c0,1 без
-переключения) собрана, ждёт прогона.
-**Фаза-3 результат:** `[VBAR1] orig=0 readback=60070020
-match=1 restored=0` — кодировка c0,1 ведёт себя как c0,0
-на read/write, различить их может только fetch-тест.
-Фаза-4 (`VBAR_PROBE=4`): тот же SWI-fetch-тест через c0,1,
-собрана, ждёт прогона. Если и она висит — VBAR-fetch на
-этом кремнии/конфигурации недоступен, закрываем тему и
-остаёмся на ITCM-слотах. MMU пока не
-включаем: flat physical + I-cache уже дают скорость,
-D-cache выключен сознательно (DMA-когерентность); MMU —
-вместе с дизайном защиты/user-режима, не из соображений
-скорости.
-**Stage-8 ch7 первый прогон:** стоп после `[CAPCOM] hw init
-ch7 + delta=41 done` (до `global on`) — IRQ на unmask с
-handler-ack+advance и без последующего снятия маски
-диспетчером. Фикс: диспетчер после вызова всегда снимает
-маску источника (как stage 6/7); ack-эффективность при
-этом отделяется по факту повторных тиков после re-enable
-главным циклом. В пост-конфиг снапшот добавлены `+0x88`
-(pending-dual) и compare `+0x6C`.
-**CAPCOM ch7 реализован (2026-12-11, второй агент):** c0t0 =
-hw-канал **7** (group0), compare/deadline =
-`0xE400006C`, ack = `0x80` в `+0x8C`, irq-en бит7 + master
-бит8 в `+0x84`, режим ниббл=4 в `+0x18[15:12]`, счётчик
-16-битный расширенный 4096 Гц (конверсии CODE). Наша запись
-в `+0x50` (канал 0) аффекта не имела. В обработчике:
-ack + advance deadline (+=41 ≈ 99.9 Гц), без снятия маски.
-Векторная таблица: свой VBAR не используем — IRQ-слот
-патчится в ITCM `0xFFFF0018` (V=1 от агента), per-mode
-стеки уже в `start.S`; VBAR по AGENTS §1/§7 — только после
-аппаратной пробы.
-**Stage-8 прогон (period=10000000):** скорость не изменилась
-(poll-дельта ~415/тик против ~391 ранее) — запись в
-`0xE4000050` (hwchan=0 предположение) на частоту не влияет:
-либо hw-канал c0t0 не 0, либо семантика compare иная.
-Печать тиков переведена на sys-тики (каждые 100 sys ≈ 1 с
-при делителе 667 от raw ~66.7 кГц — калибровка по wall).
-**CAPCOM period decode (CODE, 2026-12-11):** hw-init
-`sub_401419F8` (+0x84[8:0]=0, +0x10 bit3, +0x04 bit4, +0x10[2:0]=1,
-+0x40/+0x44 low16=0, +0x10 bit6), режим канала ниббл=4 в
-`+0x14` (`sub_40141A5C`), период в `0xE4000050+chan*4`
-(`sub_40141B64`), master-бит8 в `+0x84`. Реализовано в
-`timer.c` (`capcom_hw_init`/`capcom_channel0_configure`),
-вызывается перед unmask при stage>=8, период пока
-`CAPCOM_TICK_PERIOD=100000` (калибровка по `[TICK] poll=`).
+**Stage 7 — victory (2026-12-11, hardware):** ticks advance
+(`[TICK] capcom0 hits=28226+`, rate at main-loop speed — without ack this is
+re-fire on re-enable, not the CAPCOM period). Root cause of all hangs in the
+full dispatcher path found: in `icu_dispatch.S` before `blx r0` there was
+`mov r0, r4` (the argument), and the jump went to address 49. Fix (second
+agent): handler pointer in `r1`, `blx r1`.
+Stage-8 (ack + CAPCOM start) was built next.
+**VBAR phase 1 (2026-12-11, hardware):** `orig=0`,
+`readback=60070020 match=1`, `restored=0` — CP15 c12 register is writable/
+readable, reset value 0 with V=1. Phase 2 (own table in SDRAM `0x60070000`,
+V=0, SWI test, restore) built as `VBAR_PROBE=2`. **Phase 2 (c12,c0,0) —
+hangs** on SWI after switching V=0 (no phase2 lines); the sequence
+disassembly is correct. Suspect: VBAR encoding on this silicon is c12,c0,1.
+Phase 3 (`VBAR_PROBE=3`, read/write/readback c0,1 only, no switch) built,
+waiting for a run.
+**Phase-3 result:** `[VBAR1] orig=0 readback=60070020 match=1 restored=0` —
+the c0,1 encoding behaves like c0,0 on read/write; only a fetch test can
+distinguish them. Phase 4 (`VBAR_PROBE=4`): the same SWI fetch test via
+c0,1, built, waiting for a run. If it also hangs — VBAR fetch on this
+silicon/configuration is unavailable; close the topic and stay on ITCM slots.
+We are not enabling MMU yet: flat physical + I-cache already give speed;
+D-cache is deliberately off (DMA coherency); MMU goes with protection/user
+mode design, not for speed.
+**Stage-8 ch7 first run:** stop after `[CAPCOM] hw init ch7 + delta=41 done`
+(before `global on`) — IRQ on unmask with handler ack+advance and without a
+subsequent mask clear by the dispatcher. Fix: the dispatcher always clears
+the source mask after the call (as in stage 6/7); ack effectiveness is then
+separated by whether reticks appear after the main loop re-enables it.
+Added `+0x88` (pending-dual) and compare `+0x6C` to the post-config
+snapshot.
+**CAPCOM ch7 implemented (2026-12-11, second agent):** c0t0 = hw channel
+**7** (group0), compare/deadline = `0xE400006C`, ack = `0x80` in `+0x8C`,
+irq-en bit7 + master bit8 in `+0x84`, mode nibble=4 in `+0x18[15:12]`,
+16-bit counter extended 4096 Hz (CODE conversions). Our write to `+0x50`
+(channel 0) had no effect. In the handler: ack + advance deadline
+(+=41 ≈ 99.9 Hz), without mask clear. Vector table: no own VBAR — the IRQ
+slot is patched in ITCM `0xFFFF0018` (V=1 from agent), per-mode stacks are
+already in `start.S`; VBAR per AGENTS §1/§7 — only after a hardware probe.
+**Stage-8 run (period=10000000):** speed did not change (poll delta ~415/tick
+versus ~391 before) — the write to `0xE4000050` (the assumption hwchan=0)
+does not affect frequency: either c0t0's hw channel is not 0, or compare
+semantics differ. Tick printing changed to sys-ticks (every 100 sys ≈ 1 s
+at divider 667 from raw ~66.7 kHz — wall calibration).
+**CAPCOM period decode (CODE, 2026-12-11):** hw-init `sub_401419F8`
+(`+0x84[8:0]=0`, `+0x10` bit3, `+0x04` bit4, `+0x10[2:0]=1`,
+`+0x40/+0x44` low16=0, `+0x10` bit6), channel mode nibble=4 in `+0x14`
+(`sub_40141A5C`), period in `0xE4000050+chan*4` (`sub_40141B64`), master
+bit8 in `+0x84`. Implemented in `timer.c`
+(`capcom_hw_init`/`capcom_channel0_configure`), called before unmask at
+stage>=8, period currently `CAPCOM_TICK_PERIOD=100000` (calibrated from
+`[TICK] poll=`).
 
-**Stage 8 — полная цепочка работает (2026-12-11, железо):**
-`global on…` → `[CAPCOM] starting ch0…` → `start bit set` →
-`[TICK] capcom0 hits=1000,2000,…` (печать троттлится
-каждые 1000 тиков, re-arm каждый тик). Ack-запись в CAPCOM
-и старт канала не абортят — блок тактируется в ram-boot
-контексте. Частота тиков при нулевых регистрах периода не
-измерена (похоже на очень быстрый compare-match); настройка
-периода канала — отдельная задача декодирования CODE
-`FUN_4014183C` (регистры канала `+0x50+n*4`, TODO в `timer.c`).
+**Stage 8 — full chain works (2026-12-11, hardware):**
+`global on…` -> `[CAPCOM] starting ch0…` -> `start bit set` ->
+`[TICK] capcom0 hits=1000,2000,…` (printing throttled every 1000 ticks,
+re-arm every tick). Ack write to CAPCOM and channel start do not abort — the
+block is clocked in ram-boot context. Tick frequency with zero period
+registers was not measured (looks like an extremely fast compare-match);
+channel period configuration is a separate CODE decoding task
+`FUN_4014183C` (channel regs `+0x50+n*4`, TODO in `timer.c`).
 
-**Stage 8 с CAPCOM hw-init — работает (2026-12-11):**
-`[CAPCOM] hw init + period=100000 done` → `global on` →
-`starting ch0` → `start bit set` → `[TICK] hits=1000..4000`
-(печать каждые 1000, (печать троттлится
-каждыми 1000, poll-дельта стабильна ~391 poll-единиц/тик)). Соотношение poll/CAPCOM ≈ 100000/391 ≈ 256
-(подозрение на prescaler ×256). Абсолютная частота тика
-калибровка по wall-времени: ~100k тиков за ~1.5 с => ~66.7 кГц
-при периоде 100000; poll-дельта 391.14/тик стабильна
-(подразумевает poll ≈ 26 МГц). Следующая сборка: период
-10000000 (×100) — проверка линейности шкалы, ожидание ~667 Гц
-и poll-дельты ~39100/тик; финал под 100 Гц — по измеренной
-пропорции.
+**Stage 8 with CAPCOM hw-init — works (2026-12-11):**
+`[CAPCOM] hw init + period=100000 done` -> `global on` ->
+`starting ch0` -> `start bit set` -> `[TICK] hits=1000..4000`
+(printing every 1000, (printing throttled every 1000, poll delta stable
+~391 poll-units/tick)). The poll/CAPCOM ratio ≈ 100000/391 ≈ 256 (suspect
+prescaler ×256). Absolute tick frequency calibrated by wall time: ~100k
+ticks in ~1.5 s => ~66.7 kHz at period 100000; poll delta 391.14/tick is
+stable (implies poll ≈ 26 MHz). Next build: period 10000000 (×100) — check
+scale linearity, expect ~667 Hz and poll delta ~39100/tick; final for 100 Hz
+from measured proportion.
 
-**Урок про векторы (2026-12-11):** VBAR свой не делаем
-(AGENTS §1/§7: CP15 c12 — только после аппаратной пробы;
-`tools/armv6_probe` VBAR пока не пробует). Работающий путь
-проекта — патч слотов в ITCM `0xFFFF0000` (V=1 от агента).
-Свои обработчики Und/PAbort/DAbort поставлены туда же
-(`exc_handlers.S` + `exc_report` в `icu.c`): при аборте —
-`[EXC] kind/lr/spsr/far` в лог + спин (far — DFAR/IFAR),
-вместо агентского retry-stub `subs pc,lr,#8`, который
-превращал каждый ранний баг в немой вис. Регистры железа
-(prio/mask/global/threshold/ack/period) VBAR не отменяет:
-их семантика декодируется из фирмварей в любом случае.
+**Lesson about vectors (2026-12-11):** we do not make our own VBAR
+(AGENTS §1/§7: CP15 c12 — only after a hardware probe;
+`tools/armv6_probe` does not try VBAR yet). The working project path is
+patching slots in ITCM `0xFFFF0000` (V=1 from agent). Our own
+Und/PAbort/DAbort handlers are placed there too (`exc_handlers.S` +
+`exc_report` in `icu.c`): on abort — `[EXC] kind/lr/spsr/far` to the log +
+spin (far is DFAR/IFAR), instead of the agent retry stub `subs pc,lr,#8`,
+which turned every early bug into a silent hang. Hardware registers
+(prio/mask/global/threshold/ack/period) are not made irrelevant by VBAR;
+their semantics are decoded from firmware in any case.
 
-**VBAR работает на PMB8815 (обновление 2026-12-11, железо):**
-предыдущее заключение «fetch недоступен» вызвал баг в самой
-пробе (`probe_swi_handler` портил `r2`, в котором лежал сохранённый
-`SCTLR`, и возвратный `cp15_write_c1` случайно включал MMU без
-таблиц). После сохранения `{r2, r3}` в обработчике и фикса IFAR
-(`c6,c0,2` в `exc_pabort`) прогон `VBAR_PROBE=2` на железе
-подтвердил: `ID_PFR1=0x11` (Security Extensions), `SCR=0` (Secure),
-`[VBAR] V=0 set (sctlr=455178), taking svc #0...` →
+**VBAR works on PMB8815 (update 2026-12-11, hardware):** the earlier
+conclusion "fetch unavailable" was caused by a bug in the probe itself
+(`probe_swi_handler` clobbered `r2`, which held the saved `SCTLR`, and the
+returning `cp15_write_c1` accidentally enabled MMU without tables). After
+saving `{r2, r3}` in the handler and fixing IFAR (`c6,c0,2` in
+`exc_pabort`), the `VBAR_PROBE=2` run on hardware confirmed: `ID_PFR1=0x11`
+(Security Extensions), `SCR=0` (Secure),
+`[VBAR] V=0 set (sctlr=455178), taking svc #0...` ->
 `[VBAR] phase2 swi_hits=1 restored sctlr=457178 vbar=0`.
-`open_os` переведён на собственную 32-байт выровненную таблицу
-`vector_table` (`.section .vectors`) в SDRAM через `CP15 VBAR`
-(`c12,c0,0`) и `SCTLR.V=0`; ITCM `0xFFFF0000` больше не патчится.
+`open_os` switched to its own 32-byte aligned `vector_table`
+(`.section .vectors`) in SDRAM via `CP15 VBAR` (`c12,c0,0`) and
+`SCTLR.V=0`; ITCM `0xFFFF0000` is no longer patched.
 
-**CAPCOM CLC и нулевые регистры (обновление 2026-12-11):**
-в прогоне `ICU_STAGE=8` цепочка дошла до `[TICK] sys=100..800`,
-но `[CAPCOM] post regs 80=0 84=0 88=0 8c=0 6c=0` — все регистры
-CAPCOM читались нулями, а период не держался (`poll`-дельта
-~`440` ед./тик — скорость опроса главного цикла, где диспетчер
-маскировал `src=49`, а цикл снова его включал).
-По реверсу `CODE` (`sub_40130564` → `sub_40130414(0xE4000000, 0)` →
-`sub_40209288`): модулю требуется включение `CAPCOM_CLC`
-(`*(0xE4000000) = 0x100`, ожидание `((rd32 >> 8) & 0xFF) != 0`).
-Кроме того, в `CODE` (`sub_401416CC`/`sub_401419B4`): бит 8 в `+0x84`
-— это разрешение прерывания **переполнения** таймера (сбрасывается
-`+0x8C |= 0x100`), а старт счётчика делает `+0x10 |= 0x40`.
-В `timer.c` добавлен `capcom_clc_enable()`, разделены
-`capcom_channel7_configure()` / `capcom_channel7_start(delta)`,
-из `+0x84` убран бит 8 (оставлен только `1 << 7`), а в лог выведены
-`clc_rc`, `clc` и `SCU+0x10B4` (в дампе `scan_000` там `0x00000003`;
-если после `CAPCOM_CLC=0x100` регистр `clc` всё равно читается `0`,
-понадобится также гейт тактирования в SCU/CGU — проверить на железе).
+**CAPCOM CLC and zero registers (update 2026-12-11):** in the `ICU_STAGE=8`
+run the chain reached `[TICK] sys=100..800`, but
+`[CAPCOM] post regs 80=0 84=0 88=0 8c=0 6c=0` — all CAPCOM registers read as
+zero, and the period did not hold (`poll` delta ~`440` units/tick — the
+main-loop polling rate, where the dispatcher masked `src=49` and the loop
+re-enabled it again). From CODE reverse engineering
+(`sub_40130564` -> `sub_40130414(0xE4000000, 0)` -> `sub_40209288`): the
+module needs `CAPCOM_CLC` enabled (`*(0xE4000000) = 0x100`, wait for
+`((rd32 >> 8) & 0xFF) != 0`). Also in `CODE`
+(`sub_401416CC`/`sub_401419B4`): bit 8 in `+0x84` is the timer
+**overflow** interrupt enable (cleared by `+0x8C |= 0x100`), and counter
+start does `+0x10 |= 0x40`. Added `capcom_clc_enable()` to `timer.c`,
+split `capcom_channel7_configure()` / `capcom_channel7_start(delta)`,
+removed bit 8 from `+0x84` (only `1 << 7` left), and logged
+`clc_rc`, `clc`, and `SCU+0x10B4` (in dump `scan_000` it is `0x00000003`;
+if after `CAPCOM_CLC=0x100` the `clc` register still reads `0`, a clock gate
+in SCU/CGU will also be needed — verify on hardware).
 
-**ICU: границы известного и план (2026-12-11, по коду CODE/PSI):**
-вендорный enable (`sub_4018805C`) = `registered=1` → prio в
-`0xE0000050+src*4` → спин, пока биты 1:0 `+0x474` ненулевые
-(у нас проверялись биты 31:30 — исправлено) → глобальный бит
-`+0x480`. Mask-регистры `+0x00..` вендорный enable **не пишет**
-(наша запись маски — из PSI `FUN_00085624`, направление бита в
-CODE не подтверждено); CPU IRQ unmask вендор делает не здесь.
-Главный подозреваемый зависания на записи prio — тактирование:
-ICU/CAPCOM включает только board-инициализация приложения в
-CODE (SCU `0xE49020xx`), в ram-boot контексте её нет. Следующие
-шаги по порядку: (1) прогон `make ICU_STAGE=1` — дойти до
-`[LOOP]` heartbeat без единой записи в ICU; (2) `ICU_STAGE=2`
-(только prio) — если стоп после `prio written` отсутствует,
-а на stage 1 heartbeat жил, виновата запись prio и дальше
-трассировать CGU-биты ICU от вызовов enable в CODE; (3) далее
-маска/global/CPU-unmask по стадиям; (4) отдельно декодировать
-период CAPCOM (`FUN_4014183C`, регистры канала) и EOI
-`*0xF2800014 = 1` из stock-диспетчера (у нас опущен).
+**ICU: known boundaries and plan (2026-12-11, from CODE/PSI code):**
+vendor enable (`sub_4018805C`) = `registered=1` -> prio in
+`0xE0000050+src*4` -> spin while bits 1:0 of `+0x474` are nonzero (we
+checked bits 31:30 — fixed) -> global bit `+0x480`. Mask registers `+0x00..`
+are **not written** by vendor enable (our mask write comes from PSI
+`FUN_00085624`, bit direction not confirmed in CODE); CPU IRQ unmask is not
+done here by the vendor. Main suspect for the hang on prio write is
+clocking: ICU/CAPCOM are enabled only by application board init in CODE (SCU
+`0xE49020xx`); it is absent in ram-boot context. Next steps in order: (1)
+run `make ICU_STAGE=1` — reach `[LOOP]` heartbeat without any ICU write;
+(2) `ICU_STAGE=2` (prio only) — if the stop after `prio written` is absent
+and stage 1 heartbeat stayed alive, the prio write is at fault and next
+trace CGU bits of ICU from enable calls in CODE; (3) then mask/global/CPU
+unmask stage by stage; (4) separately decode CAPCOM period (`FUN_4014183C`,
+channel registers) and EOI `*0xF2800014 = 1` from the stock dispatcher
+(omitted by us).
 
-## Vendor-последовательность включения ICU (CODE, по двум декомпиляциям)
+## Vendor ICU enable sequence (CODE, from two decompilations)
 
-Снято с `FUN_401881f8` / `FUN_4018805c` / `FUN_401880e4` / `FUN_40188146` /
-`FUN_401882f4` (Ghidra + IDA полные экспорты CODE, литералы из бинаря):
+Taken from `FUN_401881f8` / `FUN_4018805c` / `FUN_401880e4` / `FUN_40188146` /
+`FUN_401882f4` (Ghidra + IDA full CODE exports, literals from the binary):
 
-1. `FUN_401881f8(src, handler, &old)`: только подмена handler-слова в
-   таблице (`0x6006BC74`, записи по 8 байт), **без** записи в железо;
-2. `FUN_401882f4(src, prio, &old)`: байт приоритета `entry+5 = prio`,
-   затем enable (`prio != 0`) или disable (`prio == 0`);
-3. enable (`FUN_4018805c`): флаг `entry+4 = 1` → запись приоритета в
-   железо `*(0xE0000050 + src*4) = prio` → спин на статусе
-   `0xE0000474` → если RAM-флаг `0x6023DB54` ещё 0: global enable
-   (`+0x480` bit0) и флаг = 1. disable (`FUN_40187FF8`) — зеркально:
-   флаг 0, приоритет 0 в железо, тот же спин.
-4. Отдельного «clock enable для ICU» в этих функциях нет — тактирование
-   блока целиком на совести board/CGU-инициализации стокового CODE.
+1. `FUN_401881f8(src, handler, &old)`: only replaces the handler word in the
+   table (`0x6006BC74`, 8-byte entries), **without** hardware writes;
+2. `FUN_401882f4(src, prio, &old)`: priority byte `entry+5 = prio`, then
+   enable (`prio != 0`) or disable (`prio == 0`);
+3. enable (`FUN_4018805c`): flag `entry+4 = 1` -> write priority to hardware
+   `*(0xE0000050 + src*4) = prio` -> spin on status `0xE0000474` -> if RAM
+   flag `0x6023DB54` is still 0: global enable (`+0x480` bit0) and flag = 1.
+   Disable (`FUN_40187FF8`) is the mirror: flag 0, priority 0 to hardware,
+   same spin.
+4. There is no separate "clock enable for ICU" in these functions — clocking
+   of the whole block is entirely the responsibility of stock CODE board/CGU
+   initialization.
 
-Расхождение декомпиляторов по статусу `+0x474`: Ghidra показывает
-`& 3` (биты 1:0), IDA — `<< 30` (биты 31:30). Структура спина едина,
-битовая маска не уточнена; наша диагностика логирует сырое значение.
+Decompiler disagreement on status `+0x474`: Ghidra shows `& 3` (bits 1:0),
+IDA shows `<< 30` (bits 31:30). The spin structure is the same; the bit mask
+is not clarified; our diagnostics logs the raw value.
 
-Наша реализация (`drivers/icu`) сознательно следует этому порядку:
-table-register (RAM) → запись приоритета → маска → wait статуса →
-global. Маска в vendor-цепочке enable-функцией не записывается
-(пишется пробником/agents-слоем); мы ставим бит маски сами.
+Our implementation (`drivers/icu`) deliberately follows this order:
+table-register (RAM) -> priority write -> mask -> status wait -> global.
+Mask is not written by the vendor enable function (written by the probe/agent
+layer); we set the mask bit ourselves.
 
-## Про пробник ICU в open_psi — что реально написано в репозитории
+## About the ICU probe in open_psi — what is really in the repository
 
-Поправка к ранним формулировкам в чате («агент писал в те же регистры
-успешно»): **это было преувеличением**. Источники:
+Correction to early chat phrasing ("the agent wrote to the same registers
+successfully"): **that was an exaggeration**. Sources:
 
-- `reverse_samsungstar3/code/README.md` §«Железо: dev-пробник ICU»:
-  первая версия (с EOI-стором в `0xF2800014` в диспетчере) умирала до
-  ответа; без стора пробник «живёт, пока DWC2-гейт GAHBCFG.0 закрыт»;
-  при разрешённой доставке IRQ агент умирает на первой же цепочке —
-  «баг в нашем диспетчере (entry/return-путь), причина не локализована».
-- `dwdtoolsrc/open_psi/src/icu_probe_asm.S:55-60`: «First hardware run
+- `reverse_samsungstar3/code/README.md` section "Hardware: dev ICU probe":
+  the first version (with an EOI store to `0xF2800014` in the dispatcher)
+  died before the response; without the store the probe "lives while the
+  DWC2 gate GAHBCFG.0 is closed"; with IRQ delivery enabled the agent dies on
+  the first chain — "bug in our dispatcher (entry/return path), cause not
+  localized".
+- `dwdtoolsrc/open_psi/src/icu_probe_asm.S:55-60`: "First hardware run
   hung at icu_probe_start before the response: suspect that store
-  aborting…» — EOI-стор назван **подозрением**, не доказанной причиной.
+  aborting…" — the EOI store is named a **suspect**, not a proven cause.
 
-Итог: успешность записей пробника в prio/mask/global по отдельности
-железом не доказана (старт вис до ответа; живой он был только без
-доставки IRQ). Наш текущий стоп на записи приоритета с этим согласуется
-и не противоречит ни одному источнику.
+Bottom line: the success of the probe's writes to prio/mask/global
+individually is not proven on hardware (start hung before the response; it
+was alive only without IRQ delivery). Our current stop on the priority write
+is consistent with this and contradicts no source.
 
-**CAPCOM CLC, ICU SW-триггер `0xE0000000` и режим T0 (обновление 2026-12-11, железо):**
-- **VBAR и `CAPCOM_CLC` подтверждены:** `[VBAR] vector_table=60000080 vbar=60000080 sctlr=455178`,
-  `[CAPCOM] clc_rc=0 clc=100 scu10b4=3`, регистры CAPCOM защёлкиваются
-  (`ctrl 04=10 10=49 18=4000`, `started 84=80 6c=29`). Шина CAPCOM уже
-  тактируется в `ram-boot` (`SCU+0x10B8 = 0x0a0a0a0a`).
-- **`0xE0000000..+0x14` — SW-триггер IRQ, а не маска разрешения:** без записи
-  `0x20000` в `0xE0000004` лог показал `swirq word+4=0`, `pre-global srcraw=0`,
-  `pre-unmask srcraw=0` (ранее запись в `0xE0000004` мгновенно взводила `srcraw=31`,
-  а главный цикл каждый тик форсировал его снова со скоростью ~475 poll/тик).
-  Штатное включение/отключение в `CODE` (`sub_4018805C`/`7FF8`) — только записью
-  приоритета в `0xE0000050 + src*4`. `icu_enable()`/`icu_disable()` и `icu_dispatch.S`
-  переведены на модель `CODE` (EOI = `*0xE0000480 = 1`, без записи в `0xE0000000..+0x14`).
-- **Источник ch7 = `51`, а не `49`:** по таблице `0x60076294` (`cc00lisr`..`cc07lisr`)
-  и обработчику `sub_40133CC0` в `CODE`, каналы `0..7` CAPCOM0 используют `ICU src=51`
-  (`0x33`), а `src=49` (`c0t0lisr`) — только переполнение T0 (бит 8).
-- **Почему `cap40=0` стоял в нуле на `iter=10000000`:** `sub_401419F8` ставил T0 во
-  внешний режим счётчика (`+0x10` бит 3 `T0M=1`, `+0x04` бит 4 = `1` для входа с пина PCL `0x50`).
-  По `sub_40138BDC` для внутреннего тактирования нужны `T0M=0` (`+0x10 &= ~8`) и
-  `+0x04 &= ~0x10` с делителем `T0I` в `+0x10[2:0]`. Сейчас включён внутренний режим
-  (`T0M=0`, `T0I=7`, `delta=254`) с отсечкой шторма в `on_capcom_timer0()` на `20000` тиках.
+**CAPCOM CLC, ICU SW trigger `0xE0000000` and T0 mode (update 2026-12-11, hardware):**
+- **VBAR and `CAPCOM_CLC` confirmed:** `[VBAR] vector_table=60000080 vbar=60000080 sctlr=455178`,
+  `[CAPCOM] clc_rc=0 clc=100 scu10b4=3`, CAPCOM registers latch
+  (`ctrl 04=10 10=49 18=4000`, `started 84=80 6c=29`). The CAPCOM bus is
+  already clocked in `ram-boot` (`SCU+0x10B8 = 0x0a0a0a0a`).
+- **`0xE0000000..+0x14` is an IRQ SW trigger, not an enable mask:** without
+  writing `0x20000` to `0xE0000004` the log showed `swirq word+4=0`,
+  `pre-global srcraw=0`, `pre-unmask srcraw=0` (previously writing to
+  `0xE0000004` instantly raised `srcraw=31`, and the main loop forced it
+  again every tick at ~475 poll/tick). Normal enable/disable in `CODE`
+  (`sub_4018805C`/`7FF8`) is only via writing priority to
+  `0xE0000050 + src*4`. `icu_enable()`/`icu_disable()` and
+  `icu_dispatch.S` were switched to the `CODE` model (EOI = `*0xE0000480 = 1`,
+  no write to `0xE0000000..+0x14`).
+- **ch7 source = `51`, not `49`:** per table `0x60076294` (`cc00lisr`..`cc07lisr`)
+  and handler `sub_40133CC0` in `CODE`, CAPCOM0 channels `0..7` use
+  `ICU src=51` (`0x33`), while `src=49` (`c0t0lisr`) is only T0 overflow
+  (bit 8).
+- **Why `cap40=0` stayed at zero at `iter=10000000`:** `sub_401419F8` put T0
+  into external counter mode (`+0x10` bit 3 `T0M=1`, `+0x04` bit 4 = `1` for
+  input from the PCL `0x50` pin). Per `sub_40138BDC`, internal clocking needs
+  `T0M=0` (`+0x10 &= ~8`) and `+0x04 &= ~0x10` with divider `T0I` in
+  `+0x10[2:0]`. Internal mode is now enabled (`T0M=0`, `T0I=7`, `delta=254`)
+  with storm cut-off in `on_capcom_timer0()` at `20000` ticks.
 
-**CAPCOM T0 во внутреннем режиме откалиброван на железе (2026-12-11):**
-при `T0M=0`, `T0I=7` (`ctrl 04=0 10=47 18=4000`, `delta=254`) получен
-непрерывный поток реальных прерываний источника `51` (`[TICK] sys=1..1801`):
-- `post regs ... 40=a9` → `started 84=80 6c=297 40=199` → `cap40=29f..fc8e`
-  (проходит полные 16 бит без сбоев).
-- За 10 интервалов по 100 тиков (`sys=1..1001`) и `1001..1801`:
-  `dcap40 = 254.00 / тик` (точно равно `delta=254`, дедлайн не пропускается),
-  `dpoll = 16256.00 / тик`, отношение `poll / cap40 = 64.0000` (точное целое `64`).
-- При polling-таймере ~26.0 МГц (`round3_running`) частота `+0x40` при `T0I=7`
-  составляет `26,000,000 / 64 = 406,250 Гц`.
-- Для системного тика **`100.0 Гц` (`10.00 мс`)** выставлено `CAPCOM_TICK_DELTA = 4063U`
-  (`406250 / 4063 = 99.988 Гц`, вывод `[TICK]` раз в `100` тиков ≈ `1.00 с`),
-  временный отсекатель шторма на `20000` тиках убран. **Подтверждено на железе
-  (2026-12-11, `sys=1..801`):** `dcap40 = 4063.00 / тик`, `dpoll = 26 003 200`
-  на `100` тиков = **`1.00012 с` на 100 тиков** (точное соответствие `64:1`).
+**CAPCOM T0 in internal mode calibrated on hardware (2026-12-11):**
+with `T0M=0`, `T0I=7` (`ctrl 04=0 10=47 18=4000`, `delta=254`) a continuous
+stream of real source `51` interrupts was obtained (`[TICK] sys=1..1801`):
+- `post regs ... 40=a9` -> `started 84=80 6c=297 40=199` -> `cap40=29f..fc8e`
+  (wraps all 16 bits without glitches).
+- Over 10 intervals of 100 ticks (`sys=1..1001` and `1001..1801`):
+  `dcap40 = 254.00 / tick` (exactly equal to `delta=254`, deadline not
+  missed), `dpoll = 16256.00 / tick`, ratio `poll / cap40 = 64.0000`
+  (exact integer `64`).
+- With polling timer ~26.0 MHz (`round3_running`), the `+0x40` frequency at
+  `T0I=7` is `26,000,000 / 64 = 406,250 Hz`.
+- For a **`100.0 Hz` (`10.00 ms`)** system tick, `CAPCOM_TICK_DELTA = 4063U`
+  is set (`406250 / 4063 = 99.988 Hz`, `[TICK]` printed every `100` ticks
+  ≈ `1.00 s`); the temporary storm limiter at `20000` ticks was removed.
+  **Hardware-confirmed (2026-12-11, `sys=1..801`):** `dcap40 = 4063.00 / tick`,
+  `dpoll = 26 003 200` per `100` ticks = **`1.00012 s` per 100 ticks**
+  (exact `64:1` match).
 
-## Непроверенные места (не выдавать за факты)
+## Unverified items (do not state as fact)
 
-- EOI `*0xF2800014 = 1` (boot-стадии) не используется; используется CODE-хвост `*0xE0000480 = 1`.
-- Частоту polling-таймера `0xE4500000` (~26 МГц по `round3_running`) не калибровали отдельно в `open_os`.
+- EOI `*0xF2800014 = 1` (boot stages) is not used; the CODE tail
+  `*0xE0000480 = 1` is used.
+- The polling timer `0xE4500000` frequency (~26 MHz per `round3_running`) was
+  not calibrated separately in `open_os`.
 
-## LCD (ILI9341 / MIPI DBI) — stage 1: read-only проба (2026-12-12)
+## LCD (ILI9341 / MIPI DBI) — stage 1: read-only probe (2026-12-12)
 
-Драйвер `src/drivers/lcd/{lcd.c,lcd.h}`, вшит в `kmain` сразу после
-`[BOOT]`-строки, до главного цикла. **На железе ещё не прогнан** — это
-следующий прогон за владельцем.
+Driver `src/drivers/lcd/{lcd.c,lcd.h}`, invoked in `kmain` right after the
+`[BOOT]` line, before the main loop. **Not yet run on hardware** — this is
+the owner's next run.
 
-**Почему стадия только read-only.** По этому журналу (выше, история ICU)
-известно: одиночный MMIO-доступ к незажжённому блоку вешает AHB, CPU не
-возвращается, и таймаутом это не лечится — только изоляцией по одному
-шагу за прогон. Блоки LCD-пути (`0xE1000000` DBI, CGU-массив) в
-ram-boot контексте не проверялись ни разу, поэтому первая стадия не
-делает **ни одной** записи в железо.
+**Why the stage is read-only.** This log (above, ICU history) shows that a
+single MMIO access to an unclocked block hangs AHB, the CPU does not return,
+and a timeout cannot cure it — only isolating one step per run. LCD-path
+blocks (`0xE1000000` DBI, CGU array) have never been checked in ram-boot
+context, so the first stage makes **no** hardware writes.
 
-**Что печатает проба** (три стадии, перед каждой — `log_flush_sync`):
+**What the probe prints** (three stages, each preceded by `log_flush_sync`):
 
-| Стадия | Строки | Что снимает |
+| Stage | Lines | What it captures |
 |---|---|---|
 | board | `[LCD] board scu=… pin=… pad=… panel=… mode=…` | SCU `+0x00`, `0xE49020A8/AC/B0/B4`, PMU `0xE4A00220/224`, SYSRAM `0x9F638/0x9F604/0x9F608` |
-| clocks | `[LCD] cgu …` ×2 | 14 CGU-слов из `0xE4800020 + 4*idx` |
+| clocks | `[LCD] cgu …` ×2 | 14 CGU words from `0xE4800020 + 4*idx` |
 | dbi | `[LCD] dbi ctrl=… pre=… fifo …` ×3 + `[LCD] dbi b828 …` | `0xE1000000` `+0x10/20/24/28/2C/30/34/38/50..64/78/7C/90/9C/A0/A8/B4/B8` |
 
-Все регистры, которые проба читает, она и печатает — включая паттерн
-B828 (`+0x50..+0x64`, 6 слов, назначение не установлено, §9.3
-`docs/LCD.md`), чтобы в логе был и его reset-снимок.
+Every register the probe reads is also printed — including the B828 pattern
+(`+0x50..+0x64`, 6 words, purpose not established, §9.3 of `docs/LCD.md`),
+so the log contains its reset snapshot too.
 
-Последняя вышедшая строка и определяет блок, на котором повисли.
+The last line that appears identifies the block where it hung.
 
-**Найдено при сверке с IDA (2026-12-12) — ошибка в `docs/LCD.md` §8.**
-Раздел §8 указывает CGU-регистры DBI как SCU `0xE490007C..0xE49000B8`.
-Это неверно:
+**Found while cross-checking IDA (2026-12-12) — an error in `docs/LCD.md` §8.**
+Section §8 names the DBI CGU registers as SCU `0xE490007C..0xE49000B8`.
+This is wrong:
 
-- дизассемблер `sub_401ECEB8` (writer) считает `0xE4800000 + 4*idx`,
-  запись идёт `str r1,[r2,#32]` → адрес `+0x20`; reader `sub_401ECC58`
-  читает то же выражение через `ldr r0,[r0,#32]`;
-- сырой дамп железа `reverse_samsungstar3/dumps/mmio/scan_all/scan_019_0xE4800000_0x1000.bin`
-  показывает ровный 4-байтный массив клок-слов именно с `0xE4800020`
-  (`A300/A100/C100/…`), тогда как SCU `0xE4900090..0xE49000BC`
-  читается как `FFFFFFFF` (не замаплено) в
+- disassembly of `sub_401ECEB8` (writer) computes `0xE4800000 + 4*idx`,
+  write is `str r1,[r2,#32]` -> address `+0x20`; reader `sub_401ECC58` reads
+  the same expression via `ldr r0,[r0,#32]`;
+- raw hardware dump `reverse_samsungstar3/dumps/mmio/scan_all/scan_019_0xE4800000_0x1000.bin`
+  shows a regular 4-byte array of clock words starting exactly at `0xE4800020`
+  (`A300/A100/C100/…`), while SCU `0xE4900090..0xE49000BC` reads as
+  `FFFFFFFF` (unmapped) in
   `reverse_samsungstar3/dumps/mmio/scan_all/scan_000_0xE4900000_0x2000.bin`.
 
-> **Внимание к именам файлов (исправлено 2026-12-12).** В репозитории
-> **два разных набора** сканов с одинаковым префиксом `scan_NNN`, и один и
-> тот же номер означает в них **разные адреса**:
+> **Note on file names (fixed 2026-12-12).** The repository contains **two
+> different sets** of scans with the same `scan_NNN` prefix, and the same
+> number means **different addresses** in them:
 >
-> | № | `reg_dumps/` | `reverse_samsungstar3/dumps/mmio/scan_all/` |
+> | No. | `reg_dumps/` | `reverse_samsungstar3/dumps/mmio/scan_all/` |
 > |---|---|---|
 > | `scan_000` | `0xE49010A0_0x40` | `0xE4900000_0x2000` |
 > | `scan_003` | **SCU** `0xE4900000_0x100` | **OneNAND** `0x4001E000_0x600` |
 > | `scan_004` | OneNAND `0x4001E000_0x64` | `0xE2300000_0x1000` |
 >
-> Поэтому ссылка «`scan_003`» без набора неоднозначна. Незамапленный
-> диапазон `0xE4900090..0xE49000BC` виден в **обоих** SCU-сканах:
-> `reg_dumps/scan_003_0xE4900000_0x100.bin` (покрывает
-> `0xE4900000..0xE49000FF`) и `scan_all/scan_000_0xE4900000_0x2000.bin`
-> (покрывает `0xE4900000..0xE4901FFF`). OneNAND-скан `scan_003` к этому
-> диапазону отношения не имеет.
+> Therefore a reference to "`scan_003`" without the set is ambiguous. The
+> unmapped range `0xE4900090..0xE49000BC` is visible in **both** SCU scans:
+> `reg_dumps/scan_003_0xE4900000_0x100.bin` (covers `0xE4900000..0xE49000FF`)
+> and `scan_all/scan_000_0xE4900000_0x2000.bin` (covers
+> `0xE4900000..0xE4901FFF`). The OneNAND scan `scan_003` has nothing to do
+> with this range.
 >
-> Отдельно: `0xE49020A8/AC/B0/B4`, которые читает `lcd_probe_board()`,
-> **не входят ни в один из этих сканов** (`scan_all/scan_000` кончается
-> на `0xE4901FFF`) и **не затронуты** поправкой — читать их законно, их
-> реально использует вендорный код группы пинов (`sub_400B1AA4` и
-> `sub_400B1C70`: `MEMORY[0xE49020A8] << 29`, `MEMORY[0xE49020B0] >> 30`
-> и т.д.). Проба на них остаётся корректной.
+> Separately: `0xE49020A8/AC/B0/B4`, read by `lcd_probe_board()`, are
+> **not in either scan** (`scan_all/scan_000` ends at `0xE4901FFF`) and are
+> **not affected** by the correction — reading them is legitimate; vendor
+> pin-group code really uses them (`sub_400B1AA4` and `sub_400B1C70`:
+> `MEMORY[0xE49020A8] << 29`, `MEMORY[0xE49020B0] >> 30`, etc.). The probe
+> of those remains correct.
 
-Итого массив живёт в блоке CGU `0xE4800020 + 4*idx`, а не в SCU.
-`idx` для 14 ресурсов DBI-пути сняты из таблицы img0 `VA 0x6348C564 +
-14*reg` (запись `{idx, ?, mode0, ?, mode1, 1, mode2}`) и лежат в
-`lcd.c` (`s_cgu_res`), значения `mode0`/`mode2` сохранены для будущей
-стадии записи.
+In total the array lives in the CGU block `0xE4800020 + 4*idx`, not in SCU.
+The `idx` values for the 14 DBI-path resources were taken from the img0 table
+`VA 0x6348C564 + 14*reg` (record `{idx, ?, mode0, ?, mode1, 1, mode2}`) and
+are in `lcd.c` (`s_cgu_res`); `mode0`/`mode2` values are kept for the future
+write stage.
 
-**Гипотезы, которые проба должна разрешить:**
+**Hypotheses the probe is meant to resolve:**
 
-- H1: DBI `0xE1000000` вообще отвечает в ram-boot (page-map помечает
-  `0xE1000000` как базу USIF-блока — при неверной трактовке чтения
-  вернут мусор, но не повиснут);
-- H2: CGU-массив читается без побочных эффектов (write-стадия стартует
-  только после подтверждения);
-- H3: `panel`-слово `0x9F638` равно 0 (дефолт SMD) либо 72/74. Писатель
-  статически не найден (см. `docs/LCD.md` §7), поэтому значение —
-  первый реальный факт о стекле;
-- H4: `pad=…` покажет, в каком состоянии pin14 (LCD_RST): биты[6:5]=3
-  (функция pad11), биты[8:7]=3 (отпущен) ещё до нашего init.
+- H1: DBI `0xE1000000` responds at all in ram-boot (page-map marks
+  `0xE1000000` as the USIF block base — with a wrong interpretation reads
+  return garbage, but do not hang);
+- H2: the CGU array reads without side effects (the write stage starts only
+  after confirmation);
+- H3: the `panel` word `0x9F638` equals 0 (SMD default) or 72/74. No writer
+  was found statically (see `docs/LCD.md` §7), so the value is the first real
+  fact about the glass;
+- H4: `pad=…` shows pin14 (LCD_RST) state: bits[6:5]=3 (pad11 function),
+  bits[8:7]=3 (released) even before our init.
 
-**Следующая стадия (после разбора лога):** `lcd_init()` — CGU-такты
-(mode0) → `device_init` (§5.1) → импульс RST через `0xE4A00220` →
-ID-oracle (reg `0x09` == `0x84`) → seq A панели → окно F → RAMWR.
-Сейчас `lcd_init()` возвращает `LCD_ERR_NOT_IMPLEMENTED` и **в железе
-ничего не пишет**; в `main.c` вызывается только проба.
+**Next stage (after analyzing the log):** `lcd_init()` — CGU clocks
+(mode0) -> `device_init` (§5.1) -> RST pulse via `0xE4A00220` ->
+ID-oracle (reg `0x09` == `0x84`) -> panel seq A -> window F -> RAMWR.
+Currently `lcd_init()` returns `LCD_ERR_NOT_IMPLEMENTED` and writes nothing
+to hardware; `main.c` calls only the probe.
 
-### Stage 1 — ПРОГНАН на железе (2026-12-12), результат
+### Stage 1 — RUN on hardware (2026-12-12), result
 
-Лог прогона (ram-boot, `build/open_os.bin`):
+Run log (ram-boot, `build/open_os.bin`):
 
 ```
 [BOOT] open_os ready (vbar=60000080, 100Hz tick, heap=61 MiB)
@@ -758,172 +719,168 @@ ID-oracle (reg `0x09` == `0x84`) → seq A панели → окно F → RAMWR
 [LCD] probe done
 ```
 
-**Экран не загорелся — и не мог.** Это read-only стадия: такты CGU не
-включены, `device_init` не выполнен, seq A не отправлена, `LCD_RST`
-не отпущен, подсветка не тронута. Ниже — что прогон всё-таки доказал.
+**The screen did not light up — and could not.** This is a read-only stage:
+CGU clocks are off, `device_init` is not run, seq A is not sent, `LCD_RST`
+is not released, the backlight is untouched. Below is what the run still
+proved.
 
-#### Доказано (H1/H2 закрыты положительно)
+#### Proved (H1/H2 closed positively)
 
-1. **`0xE1000000` — это действительно DBI-контроллер (H1 ✅).**
-   Все шесть слов B828 совпали с документированной арифметической
-   прогрессией `docs/LCD.md` §4: `0x14830820 + n*0x18C618C6` для
-   n=0..4 (`14830820 2D4920E6 460F39AC 5ED55272 779B6B38`) и
-   `+0x64 = 0x3FE`. Случайное окно так не выглядит — идентичность
-   блока доказана, `page-map`-пометка «USIF» была ложной (это был
-   page-map срез, а не семантика).
-2. **CGU-массив читается без побочных эффектов (H2 ✅).**
-   Все 14 слов `0xE4800020 + 4*idx` прочитались и **побайтово совпали
-   с независимым дампом от 2026-11-28**
-   (`scan_all/scan_019_0xE4800000_0x1000.bin`) — 14/14. Исправленный
-   адрес из §8 подтверждён дважды (IDA + железо).
-3. **DBI не busy**: `st=0` → `bit31=0`, гейт `if not busy` в
-   `device_init` (§5.1) пройдёт. `txl=0` → TX FIFO пуст, push разрешён.
-   `fifo rxc=2 txc=3` — регистры FIFO живые.
+1. **`0xE1000000` really is the DBI controller (H1 ✅).**
+   All six B828 words matched the documented arithmetic progression in
+   `docs/LCD.md` §4: `0x14830820 + n*0x18C618C6` for n=0..4
+   (`14830820 2D4920E6 460F39AC 5ED55272 779B6B38`) and `+0x64 = 0x3FE`.
+   A random window does not look like that — block identity is proved; the
+   page-map label "USIF" was false (it was a page-map slice, not semantics).
+2. **The CGU array reads without side effects (H2 ✅).**
+   All 14 words `0xE4800020 + 4*idx` read back and **matched byte-for-byte
+   the independent 2026-11-28 dump** (`scan_all/scan_019_0xE4800000_0x1000.bin`)
+   — 14/14. The corrected address from §8 is confirmed twice (IDA + hardware).
+3. **DBI is not busy**: `st=0` -> `bit31=0`, the `if not busy` gate in
+   `device_init` (§5.1) will pass. `txl=0` -> TX FIFO empty, push allowed.
+   `fifo rxc=2 txc=3` — FIFO registers are alive.
 
-#### Почему «одни нули» — правильно
+#### Why "all zeros" is correct
 
-`device_init` (`sub_4017CA38`) первым делом делает
-`E1000010 = 2*(reg>>1)` (сброс `ctrl.bit0`) и
-`E1000024 = 2*(reg>>1) | 1` (выставляет `timing.bit0=1`).
-До init вендорское состояние и есть `ctrl=0, tim=0, ctrl2=0` —
-ровно прочитанное. Нули здесь = «блок в reset-состоянии, наш код
-ещё ничего не настраивал», а не «блок мёртв».
+`device_init` (`sub_4017CA38`) first does
+`E1000010 = 2*(reg>>1)` (clears `ctrl.bit0`) and
+`E1000024 = 2*(reg>>1) | 1` (sets `timing.bit0=1`).
+Before init the vendor state is indeed `ctrl=0, tim=0, ctrl2=0` — exactly
+what was read. Zeros here mean "block is in reset state, our code has not
+configured anything yet", not "block is dead".
 
-#### H3 ЗАКРЫТ ОТРИЦАТЕЛЬНО — `0x9F638` в ram-boot читать нельзя
+#### H3 CLOSED NEGATIVELY — `0x9F638` must not be read in ram-boot
 
-`panel=264992ba` — не 0, не 72 (`SMD`), не 74 (`BOE`). Проверка:
+`panel=264992ba` — not 0, not 72 (`SMD`), not 74 (`BOE`). Check:
 
-* в дампе `sram_256k.bin` по тому же адресу лежит **другое** значение
-  `0x36498AFA`, а соседние слова отличаются на 1–2 бита
-  (`0x9F604`: `F7ECD277` против `F7E8D277`; `0x9F608`: `A955E7B2`
-  против `A955E5B2`);
-* `0x9F638` лежит **внутри стека агента**: `start_ram.S:21`
-  `ldr sp, =0x0009FFF0`, стек растёт вниз → `0x9F638` на 2488 байт
-  ниже вершины; то же значение `0x0009FFF0` зафиксировано в
-  `AGENTS.md` §1.
+* in the `sram_256k.bin` dump the same address holds a **different** value
+  `0x36498AFA`, and neighboring words differ by 1-2 bits
+  (`0x9F604`: `F7ECD277` versus `F7E8D277`; `0x9F608`: `A955E7B2`
+  versus `A955E5B2`);
+* `0x9F638` lies **inside the agent stack**: `start_ram.S:21`
+  `ldr sp, =0x0009FFF0`, the stack grows down -> `0x9F638` is 2488 bytes
+  below the top; the same value `0x0009FFF0` is recorded in `AGENTS.md` §1.
 
-Значит `0x9F638` на этом пути — живые данные стека `open_psi_ram`,
-а не board-конфигурация ROM; между прогонами он меняется (шум стека).
-**Вывод: `docs/LCD.md` §7/§10.1 («прочитать `0x9F638` в ram-boot») —
-неработоспособен.** Выбор панели придётся делать иначе: пробовать SMD
-(вендорский дефолт) и, если картинки нет, BOE; либо искать board-слово
-на standalone-boot (свой board-init, без агента).
+So `0x9F638` on this path is live `open_psi_ram` stack data, not ROM board
+configuration; it changes between runs (stack noise).
+**Conclusion: `docs/LCD.md` §7/§10.1 ("read `0x9F638` in ram-boot") is
+unworkable.** Panel selection must be done differently: try SMD (vendor
+default) and, if there is no image, BOE; or find the board word on
+standalone boot (own board init, without the agent).
 
-#### Ключевой факт для следующей стадии — `LCD_RST` в сбросе
+#### Key fact for the next stage — `LCD_RST` is in reset
 
-`pad=3c0013` (`0xE4A00220`) расшифровывается по §8:
+`pad=3c0013` (`0xE4A00220`) decodes per §8:
 
-| Поле | Значение | Смысл |
+| Field | Value | Meaning |
 |---|---|---|
-| биты[6:5] | `0` | pin14 **не замультирован** на функцию pad11 (нужно `3`) |
-| биты[8:7] | `0` | уровень `0` → **панель удерживается в сбросе** |
-| биты[21:18] | `0xF` | USB-PHY-мукс (`dwc2.c` маска `0x003C0000`) — занят USB |
+| bits[6:5] | `0` | pin14 is **not muxed** to pad11 function (needs `3`) |
+| bits[8:7] | `0` | level `0` -> **panel is held in reset** |
+| bits[21:18] | `0xF` | USB-PHY mux (`dwc2.c` mask `0x003C0000`) — used by USB |
 
-То есть перед write-стадией надо: выставить биты[6:5]=3 **и**
-биты[8:7]=3. Уровень `0` сейчас — не «сломалось», а «никто не
-отпускал»: ROM/агент панель не трогали.
+So before the write stage: set bits[6:5]=3 **and** bits[8:7]=3. Level `0`
+now is not "broken", it is "nobody released it": ROM/agent did not touch the
+panel.
 
-`0xE49020A8/AC` прочитались `0,0` — это нормально: те регистры
-относятся к другим группам пинов (vendor `sub_400B1AA4` берёт из них
-только отдельные биты). `0xE49020B0 = 0xC03F0000`,
-`0xE49020B4 = 0xFFFFFFFF` — последний читается как all-ones; для
-pin14 он не используется (нужен только `+0xA8/AC/B0`), так что на
-пробу это не влияет.
+`0xE49020A8/AC` read `0,0` — normal: those registers belong to other pin
+groups (vendor `sub_400B1AA4` takes only individual bits from them).
+`0xE49020B0 = 0xC03F0000`, `0xE49020B4 = 0xFFFFFFFF` — the last reads as
+all-ones; it is not used for pin14 (only `+0xA8/AC/B0` are needed), so this
+does not affect the probe.
 
-#### Что дальше (write-стадия, по одному шагу за прогон)
+#### What next (write stage, one step per run)
 
-1. CGU-такты: записать `mode0` в 14 индексов (§8, таблица исправлена).
-   Проверка — readback == записанное, лог до/после.
+1. CGU clocks: write `mode0` to 14 indices (§8, table corrected).
+   Check — readback == written, log before/after.
 2. `device_init` (§5.1): `E1000010 &= ~1`, `E1000024 = (r&~1)|1`.
-3. `LCD_RST`: `0xE4A00220` биты[6:5]=3, затем биты[8:7]=0 → пауза
-   ~50 мс → биты[8:7]=3. **Отпускание RST — последним**, после тактов.
-4. **ID-oracle**: чтение reg `0x09` (§5.4) → ожидание `0x84`.
-   Это готовый критерий успеха: вендор сам использует его как ESD-чек.
-   Пока он не даёт `0x84`, seq A слать бессмысленно.
-5. Только после `0x84`: seq A (SMD из Приложения B) → окно F → RAMWR.
-6. Подсветка (BL_EN) — отдельно, статически до пина не прослежена.
+3. `LCD_RST`: `0xE4A00220` bits[6:5]=3, then bits[8:7]=0 -> pause ~50 ms ->
+   bits[8:7]=3. **Release RST last**, after clocks.
+4. **ID-oracle**: read reg `0x09` (§5.4) -> expect `0x84`.
+   This is a ready success criterion: the vendor uses it as an ESD check.
+   Until it gives `0x84`, sending seq A is pointless.
+5. Only after `0x84`: seq A (SMD from Appendix B) -> window F -> RAMWR.
+6. Backlight (BL_EN) — separately, not traced statically to the pin.
 
-### Stage 2 — write-стадия: код готов, ступенчато (2026-12-12)
+### Stage 2 — write stage: code ready, stepped (2026-12-12)
 
-По результатам stage 1 (блок DBI подтверждён, busy=0, такты не
-включены, `LCD_RST` в сбросе) написана write-стадия. Она **не
-включается сама**: шаг задаётся переменной сборки, по одному шагу за
-прогон (метод этого журнала).
+Based on stage-1 results (DBI block confirmed, busy=0, clocks off, `LCD_RST`
+in reset), the write stage was written. It does **not enable itself**: the
+step is selected by a build variable, one step per run (this log's method).
 
 ```bash
 make -C dwdtoolsrc/open_os clean all check LCD_BRINGUP_STEP=N
-# N=0 (по умолчанию) — только read-only проба, в панель НЕ пишет
-# N=1 — CGU-такты (mode0) + readback
+# N=0 (default) — read-only probe only, does NOT write to the panel
+# N=1 — CGU clocks (mode0) + readback
 # N=2 — 1 + DBI device_init (§5.1)
-# N=3 — 2 + отпускание LCD_RST через 0xE4A00220 (§8)
-# N=4 — 3 + ID-oracle: чтение reg 0x09, ожидание 0x84 (§5.4)
+# N=3 — 2 + LCD_RST release via 0xE4A00220 (§8)
+# N=4 — 3 + ID-oracle: read reg 0x09, expect 0x84 (§5.4)
 ```
 
-Все пять шагов собираются чисто (`-Werror`, 0 диагностик), `make check`
-проходит на каждом; образы различаются (разные SHA-256).
-`_stack_svc_top=0x60016da0` — внутри бюджета `0x60080000`.
+All five steps build cleanly (`-Werror`, 0 diagnostics), `make check` passes
+for each; the images differ (different SHA-256).
+`_stack_svc_top=0x60016da0` is within the `0x60080000` budget.
 
-**Порядок обоснован.** `LCD_RST` отпускается **последним** перед
-ID-чтением: такты должны быть на месте, `device_init` выполнен, иначе
-панель уйдёт в reset без тактов и первый же ID-запрос вернёт мусор.
-`pad=3c0013` из stage 1 показал биты[6:5]=0 (нет функции pad11) и
-биты[8:7]=0 (в сбросе) — оба поля выставляются в шаге 3, RMW только
-по этим полям, `bits[21:18]` (USB-PHY-мукс) не трогаются.
+**Order rationale.** `LCD_RST` is released **last** before the ID read:
+clocks must be in place, `device_init` done, otherwise the panel goes into
+reset without clocks and the first ID request returns garbage.
+`pad=3c0013` from stage 1 showed bits[6:5]=0 (no pad11 function) and
+bits[8:7]=0 (in reset) — both fields are set in step 3, RMW only on those
+fields, `bits[21:18]` (USB-PHY mux) are not touched.
 
-#### Найдено и исправлено при разборе §4: busy — это НЕ bit31
+#### Found and fixed while analyzing §4: busy is NOT bit31
 
-`docs/LCD.md` §4 указывал «`+0x38` bit31 = busy». Дизассемблер
-`sub_4017C524`/`sub_4017C404` показывает другое:
+`docs/LCD.md` §4 stated "`+0x38` bit31 = busy". Disassembly of
+`sub_4017C524`/`sub_4017C404` shows otherwise:
 
 ```
 ldr  r0,[r6,#56]   ; [0xE1000038]
-lsls r0,r0,#30     ; b31..b2 отброшены, b1->b31, b0->b30
-bne  <retry>       ; повтор, пока результат != 0
+lsls r0,r0,#30     ; b31..b2 dropped, b1->b31, b0->b30
+bne  <retry>       ; retry while result != 0
 ```
 
-То есть **busy = (STATUS & 0x3) != 0**, бит0 ИЛИ бит1. Ожидание по
-bit31 пропускало бы реальную занятость (при `STATUS=0x2` маска по
-bit31 даёт 0) и могло залипнуть навсегда, если bit31 не обнуляется.
-В `lcd.c` используется `LCD_DBI_STATUS_BUSY_MASK = 0x3`; в §4
-исправлено. Вывод stage-1 («`st=0` → гейт пройдёт») при этом остаётся
-верным: оба бита были нулевые.
+So **busy = (STATUS & 0x3) != 0**, bit0 OR bit1. Waiting on bit31 would skip
+real busy (with `STATUS=0x2` the bit31 mask gives 0) and could stick forever
+if bit31 never clears. `lcd.c` uses `LCD_DBI_STATUS_BUSY_MASK = 0x3`; §4 is
+fixed. The stage-1 conclusion ("`st=0` -> gate passes") remains correct:
+both bits were zero.
 
-#### Прочее, что учтено в коде
+#### Other items accounted for in code
 
-- **TX FIFO gate**: push только при `TX_LEVEL & 0x1F < 3` (как
-  вендорский `sub_4017CAF4`), а не «всегда пиши в порт».
-- **Все ожидания ограничены** (`LCD_SPIN_BUSY=100000`, `LCD_SPIN_RX=1000`):
-  незажжённый блок не должен вешать CPU — по истории ICU это главный
-  способ потерять прогон.
-- **`fifo_configure`** повторяет §4 (`CTRL.bit0=0`, затем
-  `FIFO_RX_CFG = 0x10202` / `FIFO_TX_CFG = 0x203` для size=2).
-- **Preload-шаблоны** взяты из §5.2: read `0x00031500/0x12031302`,
+- **TX FIFO gate**: push only when `TX_LEVEL & 0x1F < 3` (as vendor
+  `sub_4017CAF4`), not "always write to the port".
+- **All waits are bounded** (`LCD_SPIN_BUSY=100000`, `LCD_SPIN_RX=1000`):
+  an unclocked block must not hang the CPU — per ICU history this is the
+  main way to lose a run.
+- **`fifo_configure`** repeats §4 (`CTRL.bit0=0`, then
+  `FIFO_RX_CFG = 0x10202` / `FIFO_TX_CFG = 0x203` for size=2).
+- **Preload templates** come from §5.2: read `0x00031500/0x12031302`,
   write `0x00010700/0x05020601`.
-- **Задержки без нарушения слоёв**: драйвер не включает `kernel/time.h`
-  (`docs/ARCHITECTURE.md`: драйверам разрешён только `kernel/log.h`).
-  `main.c` ставит `lcd_set_delay_hook(msleep)`; без хука — ограниченный
-  busy-wait. Это соблюдает правило зависимостей и даёт точный `msleep`.
+- **Delays without violating layers**: the driver does not include
+  `kernel/time.h` (`docs/ARCHITECTURE.md`: drivers may include only
+  `kernel/log.h`). `main.c` sets `lcd_set_delay_hook(msleep)`; without the
+  hook — bounded busy-wait. This follows dependency rules and gives exact
+  `msleep`.
 
-#### Что ожидать в логе на каждом шаге
+#### Expected log lines for each step
 
-| N | Ожидаемые строки | Критерий продолжения |
+| N | Expected lines | Continue criterion |
 |---|---|---|
-| 1 | `[LCD] step1 clocks: begin` / `done bad=0` | `bad=0` — все 14 записались и прочитались обратно |
-| 2 | `[LCD] step2 device_init: done ctrl=… tim=…` | `tim` бит0 = 1 |
-| 3 | `[LCD] step3 reset: begin pad=…` / `done pad=…` | `done pad` биты[6:5]=3, [8:7]=3 |
-| 4 | `[LCD] step4 read_id: done val=…` | **`val=0x84`** — панель жива |
+| 1 | `[LCD] step1 clocks: begin` / `done bad=0` | `bad=0` — all 14 written and read back |
+| 2 | `[LCD] step2 device_init: done ctrl=… tim=…` | `tim` bit0 = 1 |
+| 3 | `[LCD] step3 reset: begin pad=…` / `done pad=…` | `done pad` bits[6:5]=3, [8:7]=3 |
+| 4 | `[LCD] step4 read_id: done val=…` | **`val=0x84`** — panel alive |
 
-Пока шаг 4 не даёт `0x84`, `seq A` слать бессмысленно. Если `read_id`
-вернул `0xFFFF` — это наш сентинел таймаута (не ответ панели): смотреть
-предыдущую строку, она называет отказавший подшаг. После `0x84` —
-`seq A` (Приложение B, SMD), окно F, RAMWR; подсветка — отдельно
-(статически до пина не прослежена).
+Until step 4 gives `0x84`, sending `seq A` is pointless. If `read_id`
+returned `0xFFFF` — that is our timeout sentinel (not a panel reply): look at
+the previous line, which names the failed substep. After `0x84` — `seq A`
+(Appendix B, SMD), window F, RAMWR; backlight separately (not traced
+statically to the pin).
 
-**Риск, который надо помнить:** шаги 1–4 трогают блоки, на которых наш
-код ещё не работал. Если прогон повиснет — последняя строка лога
-называет шаг; откатываться на предыдущий `N`, а не пересобирать наугад.
+**Risk to keep in mind:** steps 1-4 touch blocks where our code has not
+worked before. If a run hangs — the last log line names the step; fall back
+to the previous `N`, do not rebuild blindly.
 
-### Stage 2 / шаг 1 (CGU-такты) — ПРОГНАН на железе (2026-12-12)
+### Stage 2 / step 1 (CGU clocks) — RUN on hardware (2026-12-12)
 
 ```
 [LCD] lcd_init: bringup step=1
@@ -937,8 +894,8 @@ bit31 даёт 0) и могло залипнуть навсегда, если bi
 [LCD] lcd_init: stopped at clocks
 ```
 
-**Вывод: шаг 1 фактически УСПЕШЕН, «ошибкой» был наш тест readback.**
-Все 5 расхождений — ровно `want | 0x200`, ничего другого:
+**Conclusion: step 1 actually SUCCEEDED; the "error" was our readback test.**
+All 5 mismatches are exactly `want | 0x200`, nothing else:
 
 | idx | want | got | got^want |
 |---|---|---|---|
@@ -948,130 +905,128 @@ bit31 даёт 0) и могло залипнуть навсегда, если bi
 | 43 (reg 0x1F) | `0x0010` | `0x0210` | `0x200` |
 | 40 (reg 0x13) | `0x0010` | `0x0210` | `0x200` |
 
-#### bit9 (`0x200`) — аппаратный, «залипает в 1»
+#### bit9 (`0x200`) is hardware-owned and stays at 1
 
-Три независимых подтверждения:
+Three independent confirmations:
 
-1. **Множество совпало.** Индексы с расхождением (32, 40, 41, 42, 43) —
-   ровно те, чьё значение **до** записи уже содержало bit9=1
-   (`0xA300` в пробе stage 1). Где было `0xC100` (bit9=0) — расхождения
-   нет. 5/5 без исключений.
-2. **Контрольный случай.** `idx=46` записан значением `0x700`, которое
-   **само содержит** `0x200`, и вернулся ровно `0x700`. Значит bit9
-   пишется в 1 нормально — проблема только в записи его в 0.
-3. **Вендор делает так же.** ESD-хелпер `sub_401ECCF2` выполняет RMW
-   **только** по `0x200` и лишь при `(v & 0x100) && (v & 0x400)`, т.е.
-   трактует бит как линию такта контроллера, а не как поле из таблицы
-   `mode0`/`mode2`.
+1. **The set matches.** The indices with a mismatch (32, 40, 41, 42, 43) are
+   exactly those whose value **before** the write already had bit9=1
+   (`0xA300` in the stage-1 probe). Where it was `0xC100` (bit9=0) — no
+   mismatch. 5/5 without exception.
+2. **Control case.** `idx=46` was written with `0x700`, which **already
+   contains** `0x200`, and returned exactly `0x700`. So bit9 is written to 1
+   normally — the problem is only writing it to 0.
+3. **The vendor does the same.** The ESD helper `sub_401ECCF2` does RMW
+   **only** on `0x200` and only when `(v & 0x100) && (v & 0x400)`, i.e. it
+   treats the bit as a controller clock line, not as a field from the
+   `mode0`/`mode2` table.
 
-Значение `0xA300` отличается от `0xC100` битами `[8,9,13,15]` против
-`[8,14,15]` — то есть `0xA300` это «та же конфигурация + bit9».
-Для нас `clk_running` — **хороший** признак: такт реально идёт.
+`0xA300` differs from `0xC100` in bits `[8,9,13,15]` versus `[8,14,15]` —
+i.e. `0xA300` is "the same configuration + bit9". For us `clk_running` is a
+**good** sign: the clock is really running.
 
-#### Исправлено в коде
+#### Fixed in code
 
-`lcd_clocks_enable()` больше не сравнивает слово на точное равенство:
-маска `LCD_CGU_HW_OWNED_BITS = 0x200`, проверка
-`((got ^ want) & ~0x200) != 0`. Отдельно считается и печатается
-`clk_running` — сколько ресурсов сообщают «такт идёт» (в прогоне было
-5 из 14, теперь ожидается 6: 5 залипших + `idx=46` с `0x700`).
-Проверено на значениях из этого лога: ложных `bad` — 0; при этом
-реальные ошибки (`want=0x0011 got=0x0010`, `0x0700→0x0300` и т.п.)
-по-прежнему ловятся.
+`lcd_clocks_enable()` no longer compares the word exactly: mask
+`LCD_CGU_HW_OWNED_BITS = 0x200`, check `((got ^ want) & ~0x200) != 0`.
+Separately counted and printed is `clk_running` — how many resources report
+"clock running" (5 of 14 in the run; now 6 expected: 5 stuck + `idx=46` with
+`0x700`). Verified against the values from this log: false `bad` = 0; real
+errors (`want=0x0011 got=0x0010`, `0x0700->0x0300`, etc.) are still caught.
 
-**Было бы хуже** оставить точное сравнение: оно валило бы каждый
-последующий прогон шага 1 в ложный отказ, и мы бы искали несуществующую
-проблему адресации. Ровно наоборот — совпадение множества «залипших»
-индексов с множеством «уже стоявших» битов и есть доказательство, что
-массив по адресу правильный.
+**It would have been worse** to keep the exact comparison: it would fail
+every subsequent step-1 run with a false failure, and we would look for a
+non-existent addressing problem. Conversely, the match between the set of
+"stuck" indices and the set of "already set" bits is itself proof that the
+array address is correct.
 
-#### Следующий прогон
+#### Next run
 
-`LCD_BRINGUP_STEP=2` (шаг 1 + `device_init`). Ожидаемо:
-`[LCD] step1 clocks: done bad=0 clk_running=6`, затем
-`[LCD] step2 device_init: done ctrl=… tim=…` с `tim` бит0 = 1.
+`LCD_BRINGUP_STEP=2` (step 1 + `device_init`). Expected:
+`[LCD] step1 clocks: done bad=0 clk_running=6`, then
+`[LCD] step2 device_init: done ctrl=… tim=…` with `tim` bit0 = 1.
 
-### Разбор после прогона шага 1: база таблицы ДОКАЗАНА, порядок был неверен
+### Analysis after the step-1 run: table base PROVED, order was wrong
 
-Прогон шага 1 дал 5 «mismatch» и `stopped at clocks`. Разбор (2026-12-12)
-по дизассемблеру, а не по догадкам.
+The step-1 run gave 5 "mismatches" and `stopped at clocks`. Analysis
+(2026-12-12) from disassembly, not guesses.
 
-#### База таблицы — верна (подозрение снято)
+#### Table base is correct (suspicion removed)
 
-Ключевой момент: `sub_401ECDD8` выглядит в IDA как `nullsub_93`, и это
-давало повод думать, что индекс записи зависит от чего-то неизвестного.
-Дизассемблер:
+Key point: `sub_401ECDD8` looks like `nullsub_93` in IDA, which suggested the
+write index depends on something unknown. Disassembly:
 
 ```
-401ecdd8:  4770   bx lr     ; identity: возвращает r0 КАК ЕСТЬ
+401ecdd8:  4770   bx lr     ; identity: returns r0 AS IS
 ```
 
-Это не «константа 0», а пропускающая заглушка. Значит
-`sub_401ECBDC` = `14*reg + 0x6348C564` — запись таблицы ровно для `reg`,
-а `sub_401ECB8C(reg,mode)` берёт `value = record[2*mode+2]` и отдаёт в
-`sub_401ECEB8`, который пишет `0xE4800000 + 4*idx + 0x20`.
-**Наш расчёт адресов и `idx` был правильным.**
+This is not "constant 0", it is a pass-through stub. So
+`sub_401ECBDC` = `14*reg + 0x6348C564` — the table record is exactly for
+`reg`, and `sub_401ECB8C(reg,mode)` takes `value = record[2*mode+2]` and
+passes it to `sub_401ECEB8`, which writes `0xE4800000 + 4*idx + 0x20`.
+**Our address and `idx` computation was correct.**
 
-Дополнительно: вендор пропускает слот `idx=73` (`idx>72 -> idx+1`),
-то есть массив не доходит до области USB PHY. Наши `idx` — 31..46,
-все ниже. В код добавлен отказ для `idx > 71` (`LCD_CGU_MAX_IDX`),
-чтобы случайно не выйти за массив в PHY-регион.
+Additionally: the vendor skips slot `idx=73` (`idx>72 -> idx+1`), so the
+array does not reach the USB PHY region. Our `idx` are 31..46, all below.
+Code now rejects `idx > 71` (`LCD_CGU_MAX_IDX`) so we cannot accidentally
+run past the array into the PHY region.
 
-#### Реальная ошибка: пропущен проход mode=2
+#### Real error: mode=2 pass was skipped
 
-Вендор в `sub_4017C5C8` идёт так:
+The vendor in `sub_4017C5C8` does:
 
 ```
-sub_4017CCB8();        // mode=2 -> 0x4100 во ВСЕ 12 ресурсов  <- ПРОПУЩЕНО
+sub_4017CCB8();        // mode=2 -> 0x4100 to ALL 12 resources  <- SKIPPED
 v3 = sub_4017CA38();   // device_init
 sub_4017BC7C(0);
 ```
 
-Первая версия `lcd_clocks_enable()` писала значения `mode0`
-(16/17/1/0x700) сразу, минуя `mode=2`. То есть такт сначала просили
-значением финального делителя, без промежуточного шага «запросить такт».
-Кроме того вендор перед записью валидирует параметры в `sub_401EC144`
-(`a1<0x3B`, `a2<0xB9`, `a3 in {0,2,4}` + проверка готовности через
-`sub_401EC350`) — этой проверки у нас нет.
+The first version of `lcd_clocks_enable()` wrote `mode0` values
+(16/17/1/0x700) immediately, skipping `mode=2`. That is, the clock was first
+requested with the final divider value, without the intermediate "request
+clock" step. Also the vendor validates parameters in `sub_401EC144` before
+writing (`a1<0x3B`, `a2<0xB9`, `a3 in {0,2,4}` + ready check via
+`sub_401EC350`) — we do not have that check.
 
-**Исправлено:** два прохода — сначала `mode2` (0x4100) во все ресурсы,
-затем `mode0`. Плюс guard на `idx`.
+**Fixed:** two passes — first `mode2` (0x4100) to all resources, then
+`mode0`. Plus an `idx` guard.
 
-#### Отдельно: что НЕ является доказательством порчи железа
+#### Separately: what is NOT proof of hardware damage
 
-По ходу разбора я сначала заключил, что запись «сбросила USB PHY и убила
-перечисление». **Это оказалось неверным.** Проверка всех сессий за день:
+During analysis I first concluded that the write "reset USB PHY and killed
+enumeration". **That turned out to be wrong.** Check of all sessions that
+day:
 
-| начало | конец | длительность |
+| start | end | duration |
 |---|---|---|
 | 15:48:34 | 15:48:48 | 14 s |
 | 16:44:55 | 16:45:11 | 16 s |
 | 17:02:30 | 17:02:41 | 11 s |
 | 17:03:00 | 17:03:08 | 8 s |
 
-Первые две — read-only прогоны, последние две — шаг 1. **Каждая сессия
-заканчивается disconnect**, включая read-only: это штатный конец
-ram-boot (payload отработал, USB ушёл). Разброс 8–16 s лежит в пределах
-обычного, и после любого прогона устройство на шине отсутствует — так
-было и раньше. Вывод «сломали USB» был поспешным и снят.
+The first two were read-only runs, the last two step 1. **Every session
+ends with a disconnect**, including read-only: that is the normal end of
+ram-boot (the payload finished, USB went away). The 8-16 s spread is within
+normal, and after any run the device is absent from the bus — as it always
+was. The "we broke USB" conclusion was hasty and is withdrawn.
 
-Тем не менее запись в `0xE480009C..0xD8` — это блок USB PHY/pinmux по
-`docs/BOOTROM_RE_NOTES.md:401`, и агент `open_psi` **специально
-запрещает** запись в `0xE4800000..0xE4900000` (`ofls4.c:1675`,
-`mmio_write_protected`). Мы прошли мимо этого запрета, потому что пишем
-из самого образа ОС, а не через MMIO-команду агента. Это надо помнить:
-**зона помечена как запретная не случайно.**
+Nevertheless, writes to `0xE480009C..0xD8` touch the USB PHY/pinmux block
+per `docs/BOOTROM_RE_NOTES.md:401`, and the `open_psi` agent **deliberately
+forbids** writes to `0xE4800000..0xE4900000` (`ofls4.c:1675`,
+`mmio_write_protected`). We bypassed that ban because we write from the OS
+image itself, not through an agent MMIO command. Remember this: **the zone
+is marked forbidden for a reason.**
 
-#### EBUSY в логе ридера
+#### EBUSY in the reader log
 
-`[!] device present but interface busy (EBUSY)` — известный артефакт
-ридера (описан в его шапке: не вызывать `set_configuration()` в цикле
-повторов). Он **не** является признаком поломки; в те минуты `dmesg`
-показывал, что `058b:0041` на шине уже отсутствует.
+`[!] device present but interface busy (EBUSY)` is a known reader artifact
+(described in its header: do not call `set_configuration()` in a retry
+loop). It is **not** a sign of failure; in those minutes `dmesg` showed that
+`058b:0041` was already absent from the bus.
 
-### Контрольный прогон после power-cycle (2026-12-12): железо живо, baseline воспроизведён
+### Control run after power-cycle (2026-12-12): hardware alive, baseline reproduced
 
-Прогон read-only (`LCD_BRINGUP_STEP=0`) после передёргивания питания:
+Read-only run (`LCD_BRINGUP_STEP=0`) after a power cycle:
 
 ```
 [BOOT] open_os ready (vbar=60000080, 100Hz tick, heap=61 MiB)
@@ -1082,55 +1037,54 @@ ram-boot (payload отработал, USB ушёл). Разброс 8–16 s л�
 [LCD] probe done
 ```
 
-Три вывода, каждый важен.
+Three conclusions, each important.
 
-**1. Железо не пострадало.** USB вернулся после power-cycle, образ
-отработал всю спеку до конца. Значит запись шага 1 не повредила ничего
-постоянного — снятый ранее диагноз «сломали USB PHY» подтверждён как
-ошибочный. Записи шли только в рантайм-регистры, ROM ставит их заново.
+**1. Hardware was not damaged.** USB returned after power-cycle and the image
+ran the whole experiment to the end. So the step-1 write damaged nothing
+permanent — the earlier "broke USB PHY" diagnosis is confirmed wrong.
+Writes went only to runtime registers; ROM sets them again.
 
-**2. Baseline CGU воспроизводится побайтово.**
-До power-cycle и после — одинаково:
+**2. The CGU baseline reproduces byte-for-byte.**
+Before and after power-cycle — identical:
 
 ```
 0xC100 0xA300 0xC100 0xC100 0xC100 0xC100 0xC100
 0xC100 0xA300 0xA300 0xA300 0xA300 0xC100 0xC100
 ```
 
-Это устойчивое состояние, которое ROM+агент выставляют на каждом старте,
-и оно же видно в дампе `scan_019` от 2026-11-28. Наша запись его меняла
-(readback давал `0x11`/`0x10`/`0x700`), то есть **запись реально ложится**,
-а baseline достоверно известен и сравним между прогонами.
+This is the stable state ROM+agent set on every boot, and the same state is
+seen in the 2026-11-28 `scan_019` dump. Our write changed it (readback gave
+`0x11`/`0x10`/`0x700`), so **the write really lands**, and the baseline is
+known and comparable between runs.
 
-**3. Пересечения с ROM pinmux нет (тревога снята).** Наши адреса —
-`0xE480009C..0xE48000D8`, а ROM pinmux/pinmux-регистры — `0x64..0x88`,
-`0xDC`, `0xE0`, `0xEC`, `0xF0`, `0x138`. Наши лежат в промежутке между
-`0x88` и `0xDC`; `+0x144` (PHY ready, слот `idx=73`, который код
-пропускает) мы не трогали. Запрет агента на `0xE4800000..0xE4900000`
-остаётся в силе как общее правило, но конкретно наши адреса с pinmux
-не пересекаются.
+**3. No overlap with ROM pinmux (alarm cleared).** Our addresses are
+`0xE480009C..0xE48000D8`, while ROM pinmux/pinmux registers are
+`0x64..0x88`, `0xDC`, `0xE0`, `0xEC`, `0xF0`, `0x138`. Ours lie between
+`0x88` and `0xDC`; we did not touch `+0x144` (PHY ready, slot `idx=73`,
+which the code skips). The agent's ban on `0xE4800000..0xE4900000` remains a
+general rule, but our specific addresses do not overlap pinmux.
 
-#### `0x9F638` — закрыт окончательно, уже третьим значением
+#### `0x9F638` — closed for good, now with a third value
 
-| источник | значение |
+| source | value |
 |---|---|
-| прогон 1 | `0x264992BA` |
-| прогон 2 | `0x36498AFA` |
-| прогон 3 | `0x264B8ABA` |
-| дамп `sram_256k.bin` | `0x36498AFA` |
+| run 1 | `0x264992BA` |
+| run 2 | `0x36498AFA` |
+| run 3 | `0x264B8ABA` |
+| `sram_256k.bin` dump | `0x36498AFA` |
 
-Три прогона — три разных значения. Board-конфигурация была бы
-стабильной, значит это не она: `0x9F638` лежит внутри стека агента
-(`start_ram.S:21`, `ldr sp,=0x0009FFF0`). Выбор панели на ram-boot через
-это слово невозможен — только дефолт SMD либо BOE вручную.
+Three runs — three different values. Board configuration would be stable,
+so this is not it: `0x9F638` lies inside the agent stack (`start_ram.S:21`,
+`ldr sp,=0x0009FFF0`). Panel selection via this word on ram-boot is
+impossible — only the SMD default or BOE manually.
 
-#### Следующий шаг
+#### Next step
 
-Шаг 1 переписан (два прохода `mode2` → `mode0`, guard `idx>71`).
-Прогон `LCD_BRINGUP_STEP=1` теперь должен дать `bad=0` и заполнить
-`clk_running`. Baseline для сравнения — три строки `cgu` выше.
+Step 1 rewritten (two passes `mode2` -> `mode0`, guard `idx>71`).
+`LCD_BRINGUP_STEP=1` should now give `bad=0` and fill `clk_running`.
+Baseline for comparison — the three `cgu` lines above.
 
-### Шаг 1 — ПРОЙДЕН на железе (2026-12-12, после переписывания)
+### Step 1 — PASSED on hardware (2026-12-12, after rewrite)
 
 ```
 [LCD] lcd_init: bringup step=1
@@ -1140,55 +1094,52 @@ ram-boot (payload отработал, USB ушёл). Разброс 8–16 s л�
 [LCD] panel bring-up step complete
 ```
 
-**`bad=0`** — все 14 значений `mode0` легли и прочитались обратно
-(с учётом аппаратного bit9). Двухпроходный порядок `mode2 → mode0`
-исправил то, что ломалось в первом варианте.
+**`bad=0`** — all 14 `mode0` values landed and read back (accounting for
+hardware bit9). The two-pass order `mode2 -> mode0` fixed what failed in the
+first version.
 
-#### `clk_running=5` вместо предсказанных 6 — разобрано, не ошибка
+#### `clk_running=5` instead of predicted 6 — analyzed, not an error
 
-Модель «bit9 залипает в 1» была упрощённой. На самом деле:
+The model "bit9 stays at 1" was simplified. In reality:
 
-* проход `mode2 = 0x4100` **не содержит** bit9 (его биты `[8,14]`),
-  поэтому он **снимает** bit9 у всех ресурсов;
-* после него bit9 остаётся только у тех, где он аппаратно удерживается
-  (5 ресурсов: idx 32, 40, 41, 42, 43 — те же, что имели `0xA300` до
-  записи);
-* у `idx=46` (`mode0=0x700`, который сам содержит `0x200`) bit9 после
-  прохода mode2 оказался снят — иначе счётчик дал бы 6.
+* pass `mode2 = 0x4100` **does not contain** bit9 (its bits are `[8,14]`),
+  so it **clears** bit9 on all resources;
+* afterwards bit9 remains only where hardware holds it (5 resources: idx 32,
+  40, 41, 42, 43 — the same ones that had `0xA300` before the write);
+* on `idx=46` (`mode0=0x700`, which itself contains `0x200`) bit9 was cleared
+  by the mode2 pass — otherwise the counter would give 6.
 
-Итог: `bit9` — это не «sticky in 1», а состояние линии такта, которым
-управляет и контроллер, и наш `mode2`-проход. Для шага 1 это не ошибка
-(`bad=0`), но важно для шага 2.
+Bottom line: `bit9` is not "sticky in 1", it is the state of a clock line
+controlled by both the controller and our `mode2` pass. For step 1 this is
+not an error (`bad=0`), but it matters for step 2.
 
-#### Зачем добавлен `gate46` и per-index лог
+#### Why `gate46` and per-index log were added
 
-`docs/LCD.md` §8 называет `reg 0x2C` → `idx 46` → `0xE48000D8` битом
-`0x200` = **clock-gate DBI**, то есть тактированием самого DBI-блока.
-Если после наших проходов bit9 у `idx=46` снят, DBI может быть не
-тактирован, и шаг 2 (`device_init`) провалится или повиснет.
+`docs/LCD.md` §8 names `reg 0x2C` -> `idx 46` -> `0xE48000D8` bit `0x200` =
+**DBI clock gate**, i.e. clocking of the DBI block itself. If bit9 on
+`idx=46` is cleared after our passes, DBI may be unclocked, and step 2
+(`device_init`) will fail or hang.
 
-Агрегатный счётчик `clk_running=5` **не различает** две ситуации:
+The aggregate counter `clk_running=5` **does not distinguish** two cases:
 
-* вариант A — работают 5 «залипших», а гейт DBI (`idx46`) снят → шаг 2
-  опасен;
-* вариант B — `idx46` в счётчике, а один из «залипших» снялся → всё в
-  порядке.
+* case A — 5 "stuck" resources work, while the DBI gate (`idx46`) is
+  cleared -> step 2 is dangerous;
+* case B — `idx46` is in the counter and one of the "stuck" ones cleared —
+  all is fine.
 
-Поэтому добавлено: `gate46=%x` в итоговую строку и per-index
-`[LCD] cgu idx=… b9=…` (под `DEBUG=1`). Один прогон с `DEBUG=1`
-закрывает вопрос. Сборка: `LCD_BRINGUP_STEP=1 DEBUG=1`,
-sha256 `5d3c9aa1…`.
+So added: `gate46=%x` in the summary line and per-index
+`[LCD] cgu idx=… b9=…` (under `DEBUG=1`). One run with `DEBUG=1` closes the
+question. Build: `LCD_BRINGUP_STEP=1 DEBUG=1`, sha256 `5d3c9aa1…`.
 
-#### Что считается успехом шага 2
+#### What counts as success for step 2
 
-`gate46` должен показать `0x700 | 0x200` (или само `0x700`, если
-контроллер не поднимает bit9), а `step2 device_init: done` — `tim` с
-битом 0 = 1. Если прогон повиснет на `step2 device_init: begin` — значит
-DBI не тактирован, и надо возвращаться к порядку тактов (в §8 есть
-вариант «сначала только финальные mode0», а также полный
-`CCB8(mode2)+CBE0` с проверкой `sub_401EC350`).
+`gate46` should show `0x700 | 0x200` (or `0x700` itself if the controller
+does not raise bit9), and `step2 device_init: done` — `tim` with bit 0 = 1.
+If the run hangs at `step2 device_init: begin` — DBI is unclocked and we must
+return to the clock order (§8 has a variant "only final mode0 first", and
+also the full `CCB8(mode2)+CBE0` with `sub_401EC350` check).
 
-### Шаг 2 — провал `tim=0`, причина найдена: неверный ПОРЯДОК mode0/device_init
+### Step 2 — `tim=0` failure, cause found: wrong ORDER of mode0/device_init
 
 ```
 [LCD] step1 clocks: done bad=0 clk_running=5 gate46=700
@@ -1197,72 +1148,71 @@ DBI не тактирован, и надо возвращаться к поря�
 [LCD] lcd_init: stopped at device_init
 ```
 
-`TIMING` записан в 1, прочитан 0 — store не принят. Но лог закрыл три
-вопроса и сузил причину до одной.
+`TIMING` was written to 1 and read as 0 — the store was not accepted. But
+the log closed three questions and narrowed the cause to one.
 
-#### Что подтвердилось (полезное)
+#### What was confirmed (useful)
 
-1. **CGU-запись ложится.** Per-index лог: `want=11 got=11`,
-   `want=10 got=210`, `want=700 got=700` — значения реально меняются,
-   `bad=0`. Массив по адресу `0xE4800020+4*idx` пишется корректно.
-2. **Гейт такта DBI включён:** `gate46=700`, `b9=1` у `idx=46`.
-   Вариант «DBI не тактирован» из прошлого разбора **исключён**.
-3. **DBI-блок живой:** все регистры читаются осмысленно, `b828`
-   совпадает с формулой, `st=0`.
+1. **The CGU write lands.** Per-index log: `want=11 got=11`,
+   `want=10 got=210`, `want=700 got=700` — values really change, `bad=0`.
+   The array at `0xE4800020+4*idx` is written correctly.
+2. **The DBI clock gate is enabled:** `gate46=700`, `b9=1` on `idx=46`.
+   The "DBI unclocked" variant from the previous analysis is **excluded**.
+3. **The DBI block is alive:** all registers read meaningfully, `b828`
+   matches the formula, `st=0`.
 
-То есть дело не в мёртвом блоке и не в отсутствии тактов.
+So the cause is neither a dead block nor missing clocks.
 
-#### Причина: mode0 писался ДО device_init
+#### Cause: mode0 was written BEFORE device_init
 
-Дизассемблер `sub_4017CA38` (`0x4017CA54`.., Thumb, литерал базы
-`0xE1000000` проверен по `0x4017CABC`):
+Disassembly of `sub_4017CA38` (`0x4017CA54`.., Thumb, base literal
+`0xE1000000` checked at `0x4017CABC`):
 
 ```
 ldr  r1,[r0,#16] ; CTRL      lsrs/lsls -> clear bit0 ; str
 ldr  r1,[r0,#36] ; TIMING    lsrs/lsls -> clear bit0 ; orr #1 ; str
-bl   sub_4017CBE0            ; mode=0 pass  <- ВНУТРИ device_init
+bl   sub_4017CBE0            ; mode=0 pass  <- INSIDE device_init
 ```
 
-Вендорский порядок:
+Vendor order:
 
 ```
-CCB8  (mode=2, 0x4100)        <- отдельный вызов ДО device_init
+CCB8  (mode=2, 0x4100)        <- separate call BEFORE device_init
 CA38  device_init:
         CTRL.bit0 = 0
         TIMING    = (TIMING & ~1) | 1
-        CBE0 (mode=0, 16/17/1/0x700)   <- уже ПОСЛЕ TIMING
+        CBE0 (mode=0, 16/17/1/0x700)   <- already AFTER TIMING
 ```
 
-Наш прежний порядок был `mode2 -> mode0` (шаг 1), затем `CTRL/TIMING`
-(шаг 2). То есть `TIMING` программировался, когда такты уже стояли в
-финальном `mode0`-состоянии, тогда как вендор пишет его в `mode2`-состоянии.
-Это единственное расхождение — и оно объясняет, почему store не лёг.
+Our previous order was `mode2 -> mode0` (step 1), then `CTRL/TIMING`
+(step 2). That is, `TIMING` was programmed while clocks were already in the
+final `mode0` state, whereas the vendor writes it in the `mode2` state.
+This is the only difference — and it explains why the store did not land.
 
-#### Исправлено
+#### Fixed
 
-Разбиение переставлено так, чтобы шаг 2 сам воспроизводил вендорский
-порядок целиком:
+The split was rearranged so step 2 itself reproduces the full vendor order:
 
-| шаг | что делает |
+| step | what it does |
 |---|---|
-| 1 | `mode2` (0x4100) во все 14; readback сверяет **mode2** |
-| 2 | `CTRL.bit0=0` → `TIMING.bit0=1` → **`mode0`** (CBE0) → readback `TIMING` + `gate46` |
+| 1 | `mode2` (0x4100) to all 14; readback checks **mode2** |
+| 2 | `CTRL.bit0=0` -> `TIMING.bit0=1` -> **`mode0`** (CBE0) -> readback `TIMING` + `gate46` |
 
-Сборка `LCD_BRINGUP_STEP=2 DEBUG=1`, sha256 `6ecfb2a1…`.
+Build `LCD_BRINGUP_STEP=2 DEBUG=1`, sha256 `6ecfb2a1…`.
 
-#### Критерий успеха шага 2
+#### Success criterion for step 2
 
-`step2 device_init: done ctrl=… tim=…` с **`tim` бит0 = 1**.
+`step2 device_init: done ctrl=… tim=…` with **`tim` bit0 = 1**.
 
-Если снова `tim=0` — значит гипотеза о порядке неверна, и следующий
-кандидат (по §10.2): блок вообще не принимает запись в `+0x24` до
-дополнительного доступа (например `MODE +0x20` или `CTRL2`), либо нужен
-полный путь `CCB8(mode2)+CBE0` с проверкой готовности `sub_401EC350`.
-Тогда имеет смысл отдельная проба: записать заведомо отличимое значение
-(`0xFFFF`) в `TIMING` и посмотреть, изменится ли readback хоть как-то —
-это разделит «не принимает запись» и «принимает, но сбрасывает bit0».
+If it is `tim=0` again — the order hypothesis is wrong, and the next
+candidate (per §10.2): the block does not accept a write to `+0x24` at all
+until an additional access (e.g. `MODE +0x20` or `CTRL2`), or the full path
+`CCB8(mode2)+CBE0` with `sub_401EC350` readiness check is needed. Then a
+separate probe makes sense: write a clearly different value (`0xFFFF`) to
+`TIMING` and see if readback changes at all — this separates "write not
+accepted" from "accepted but clears bit0".
 
-### Шаг 2, вторая попытка — гипотеза о порядке ОПРОВЕРГНУТА (2026-12-12)
+### Step 2, second attempt — order hypothesis REFUTED (2026-12-12)
 
 ```
 [LCD] step1 clocks: done bad=0 clk_running=1 gate46=4100
@@ -1270,59 +1220,58 @@ CA38  device_init:
 [LCD] lcd_init: stopped at device_init
 ```
 
-**Прогноз:** если `mode0` идёт после `TIMING`, то `tim` станет 1.
-**Факт:** `mode0` действительно пришёл после `TIMING` (`gate46` сменился
-`4100 -> 700`), а `tim` всё равно `0`.
+**Prediction:** if `mode0` runs after `TIMING`, then `tim` becomes 1.
+**Fact:** `mode0` did arrive after `TIMING` (`gate46` changed `4100 -> 700`),
+and `tim` is still `0`.
 
-Значит порядок `mode2 → CTRL/TIMING → mode0` **не является** причиной.
-Гипотеза опровергнута честно, а не «объяснена задним числом».
+So the order `mode2 -> CTRL/TIMING -> mode0` is **not** the cause. The
+hypothesis is honestly refuted, not "explained after the fact".
 
-Заодно подтверждено ещё раз: CGU-запись работает (`bad=0`,
-`gate46=700`), `mode2` тоже лёг (`want=4100 got=4100`, кроме `idx43`
-с аппаратным bit9).
+Also confirmed once more: CGU write works (`bad=0`, `gate46=700`), `mode2`
+also landed (`want=4100 got=4100`, except `idx43` with hardware bit9).
 
-#### Изъян в моём критерии успеха
+#### Flaw in my success criterion
 
-До записи `TIMING` читался `0`; после записи `1` читается `0`. Это
-наблюдение **не различает** два разных дефекта:
+Before writing `TIMING` it read `0`; after writing `1` it reads `0`. This
+observation **does not distinguish** two defects:
 
-* **(A)** блок не принимает запись в `+0x24` (нужен такт/enable);
-* **(B)** регистр всегда читается как `0` (write-only либо чтение не
-  реализовано) — тогда `TIMING` изначально был негодным критерием.
+* **(A)** the block does not accept a write to `+0x24` (needs clock/enable);
+* **(B)** the register always reads 0 (write-only, or read not implemented) —
+  then `TIMING` was a bad criterion from the start.
 
-Два прогона подряд я мерил успех негодным прибором. Прежде чем менять
-код дальше, нужна **разделяющая проба**.
+Two runs in a row I measured success with a bad instrument. Before changing
+code further, a **separating probe** is needed.
 
-#### Добавлен диагностический шаг 9
+#### Diagnostic step 9 added
 
-`LCD_BRINGUP_STEP=9` → `lcd_probe_timing_writable()`:
+`LCD_BRINGUP_STEP=9` -> `lcd_probe_timing_writable()`:
 
-1. читает `+0x00..+0x0C` — эти регистры **никогда** не снимались
-   (возможный CLC/enable по аналогии с `USIF0_CLC` `0xE0400000`,
-   `AGENTS.md` §2, где bit2 = module clock enable);
-2. пишет в `TIMING` отличимое `0x3F` и читает обратно;
-3. контрольный опыт на `CTRL`: `|1` и readback (CTRL заведомо пишется —
-   `device_init` его использует);
-4. восстанавливает прежнее значение `TIMING`.
+1. reads `+0x00..+0x0C` — these registers were **never** captured (possible
+   CLC/enable analogous to `USIF0_CLC` `0xE0400000`, `AGENTS.md` §2, where
+   bit2 = module clock enable);
+2. writes a distinct `0x3F` to `TIMING` and reads it back;
+3. control experiment on `CTRL`: `|1` and readback (`CTRL` is known-writable —
+   `device_init` uses it);
+4. restores the previous `TIMING` value.
 
-Интерпретация:
+Interpretation:
 
-| readback после записи `0x3F` | вывод |
+| readback after writing `0x3F` | conclusion |
 |---|---|
-| `0x3F` | запись работает, bit0 не наблюдаем → **(B)**, критерий менять, состояние доказывать только через ID-oracle |
-| `0` | запись не принимается → **(A)**, искать enable/CLC |
+| `0x3F` | write works, bit0 not observable -> **(B)**, change criterion, prove state only via ID-oracle |
+| `0` | write not accepted -> **(A)**, look for enable/CLC |
 
-Шаг 9 деструктивен для конфигурации DBI (пишет `0x3F`), поэтому
-доступен только по явному запросу и не входит в обычную цепочку 0..4.
+Step 9 is destructive to the DBI configuration (writes `0x3F`), so it is
+available only on explicit request and is not part of the normal chain 0..4.
 
-Сборка: `LCD_BRINGUP_STEP=9`, sha256 `0ada34d8…`, `-Werror` чисто,
-`make check` проходит; дефолт (`step=0`) по-прежнему безопасен.
+Build: `LCD_BRINGUP_STEP=9`, sha256 `0ada34d8…`, `-Werror` clean, `make check`
+passes; default (`step=0`) remains safe.
 
-### Шаг 9, первый прогон — две ошибки в самой диагностике (2026-12-12)
+### Step 9, first run — two bugs in the diagnostic itself (2026-12-12)
 
 ```
 [LCD] lcd_init: bringup step=9
-[LCD] diag: +%02x = 0        <- offset не напечатался
+[LCD] diag: +%02x = 0        <- offset not printed
 [LCD] diag: +%02x = c
 [LCD] diag: TIMING before = 0
 [LCD] diag: TIMING wrote 3f read 0
@@ -1330,108 +1279,206 @@ CA38  device_init:
 [LCD] diag: TIMING store NOT accepted (readback 0)
 ```
 
-Вывод «TIMING store NOT accepted» **невалиден**: в пробе было две ошибки.
+The conclusion "TIMING store NOT accepted" is **invalid**: the probe had two
+bugs.
 
-#### Ошибка 1: проба шла БЕЗ включённых тактов
+#### Bug 1: the probe ran WITHOUT clocks enabled
 
-`#if LCD_BRINGUP_STEP == 9` вызывал `lcd_probe_timing_writable()` напрямую,
-минуя `lcd_clocks_enable()`. То есть DBI мог быть не тактирован, а
-нетактированный блок отклоняет **любую** запись — отказ ничего не
-доказывает. Исправлено: шаг 9 сначала включает такты (как обычный путь),
-и только потом пробует запись.
+`#if LCD_BRINGUP_STEP == 9` called `lcd_probe_timing_writable()` directly,
+bypassing `lcd_clocks_enable()`. That is, DBI could be unclocked, and an
+unclocked block rejects **any** write — the failure proves nothing. Fixed:
+step 9 enables clocks first (like the normal path), and only then tries the
+write.
 
-#### Ошибка 2: `%02x` не поддерживается klogf
+#### Bug 2: `%02x` is not supported by klogf
 
-`klogf` понимает только `%s %d %i %u %x %X %c %%` — **без ширины поля**
-(см. `src/kernel/log.c`). Поэтому `"[LCD] diag: +%02x = %x"` напечатал
-`+%02x` литералом, и смещения регистров в логе не видно. Исправлено на
+`klogf` understands only `%s %d %i %u %x %X %c %%` — **without field width**
+(see `src/kernel/log.c`). So `"[LCD] diag: +%02x = %x"` printed `+%02x`
+literally, and register offsets were not visible in the log. Fixed to
 `"[LCD] diag: low%u = %x"`.
 
-#### Что из прогона всё-таки валидно
+#### What is still valid from that run
 
-* **Низкие регистры `+0x00..+0x0C` вернули ровно свой offset**:
-  `0→0`, `4→4`, `8→8`, `c→c` (при `%02x`-сбое видно значения `0,4,8,c`).
-  Это подпись незамапленного окна / default-slave, а не регистров.
-  **Гипотеза «CLC в `+0x00..+0x0C`» отвергнута** — регистров там нет.
-* **Чтение DBI работает и без наших тактов**: `probe` (b828, fifo, `st=0`)
-  совпал с документацией ещё до `clocks_enable`. То есть ROM/агент уже
-  подняли доступ на чтение; CGU-настройка нужна записи.
+* **Low registers `+0x00..+0x0C` returned exactly their own offset**:
+  `0->0`, `4->4`, `8->8`, `c->c` (despite the `%02x` failure, values `0,4,8,c`
+  are visible). This is the signature of an unmapped window / default slave,
+  not registers. **The "CLC in `+0x00..+0x0C`" hypothesis is rejected** — no
+  registers there.
+* **DBI reads work even without our clocks**: `probe` (b828, fifo, `st=0`)
+  matched documentation even before `clocks_enable`. So ROM/agent already
+  brought up read access; CGU configuration is needed for writes.
 
-#### Проба переписана в write-scan
+#### Probe rewritten into a write-scan
 
-Проверять один регистр не позволяет отличить «TIMING особенный» от
-«весь блок не пишется». Теперь шаг 9 пишет `0x3F` в семь регистров,
-которые вендор точно пишет и читает обратно (`CTRL 0x10`, `MODE 0x20`,
-`TIMING 0x24`, `CTRL2 0x28`, `LEN 0x34`, `FLAGS 0x78`, `STATUS2 0xB8`),
-и печатает `before/after` каждого плюс итог `writable=N of 7`.
+Checking one register cannot distinguish "TIMING is special" from "the whole
+block is not writable". Now step 9 writes `0x3F` to seven registers that the
+vendor definitely writes and reads back (`CTRL 0x10`, `MODE 0x20`,
+`TIMING 0x24`, `CTRL2 0x28`, `LEN 0x34`, `FLAGS 0x78`, `STATUS2 0xB8`), and
+prints `before/after` for each plus the total `writable=N of 7`.
 
-Сборка: `LCD_BRINGUP_STEP=9`, sha256 `d0adbed7…`, `-Werror` чисто.
+Build: `LCD_BRINGUP_STEP=9`, sha256 `d0adbed7…`, `-Werror` clean.
 
-#### Что даст следующий прогон
+#### What the next run will tell
 
-| `writable=` | вывод |
+| `writable=` | conclusion |
 |---|---|
-| `0 of 7` | блок не принимает запись вообще → искать enable (не в `+0x00..+0x0C`) |
-| `1..6 of 7` | часть регистров пишется → строить протокол на записываемых |
-| `7 of 7`, а `TIMING` в списке | запись работает, `tim`-критерий был негодным → идти на ID-oracle |
+| `0 of 7` | block accepts no writes at all -> look for enable (not in `+0x00..+0x0C`) |
+| `1..6 of 7` | some registers are writable -> build the protocol on writable ones |
+| `7 of 7`, and `TIMING` in the list | write works, the `tim` criterion was bad -> go to ID-oracle |
 
-Критерий `tim` больше не используется как единственный: если `writable`
-покажет, что `TIMING` пишется, шаг 2 получит статус «выполнен» по факту
-записи, а не по readback.
+The `tim` criterion is no longer used as the only one: if `writable` shows
+that `TIMING` is writable, step 2 gets the "done" status based on the write,
+not on readback.
 
 
 ---
 
-## LCD bring-up: разгадка `writable=0 of 7` и полный драйвер (2026-12-12)
+## LCD bring-up: solving `writable=0 of 7` and the full driver (2026-12-12)
 
-### Почему `step=9` дал `writable=0 of 7` и скрыл `+0x00..+0x0C`
+### Why `step=9` gave `writable=0 of 7` and hid `+0x00..+0x0C`
 
-1. **Баг форматтера `klogf` скрыл `+0x00..+0x0C`:** прежний `step=9` печатал `+[%]02x`, но `klogf` (`src/kernel/log.c`) не поддерживает ширину `%02x` — это привело к печати `off` (`0, 4, 8, c`) вместо значений MMIO. Реальный дамп `docs/mmio_page_map.md` по `0xE1000000` показывает:
-   `+0x00 = 0x00000003` (`DISR=1, DISS=1, RMC=0`), `+0x08 = 0xF7034301` (Infineon CLC + Module ID).
-2. **Найден вендорский DBI CLC enable (`0x405A45FC`):** в `code_image0_full.bin` `sub_40085284()` регистрирует `0x405A45FC(rmc, disr)` как callback `6` (`0x637A45FD`), вызываемый из `sub_4015C374` → `sub_400850C4(0, 0)` → `sub_4016D154(0, 1, 0)` → `sub_400A6E88`. Он пишет `RMC=1` (`0x100`) и `DISR=0` в `0xE1000000`; при незажжённом `DISS` ресурс 12 (`sub_4020A798`) выставляет `SCU+0x10B4 |= 0x40`.
-3. **Найдены ещё две ошибки прежнего `lcd.c`:**
-   - В `lcd_fifo_configure()` направления `dir=0` и `dir=1` были инвертированы относительно `sub_4017C524` (`0` = TX `+0xA0`, `1` = RX `+0x90`), а `lcd_read_id()` не включал `CTRL.bit0=1` и `MODE=2` на фазе команды.
-   - `reg 0x09 == 0x84` (`sub_4015CAC4` → `sub_4015F134`) — это ESD-чек **после** `seq A` (`SLPOUT` + `MADCTL` + `DISPON`), читающий второй байт ответа.
+1. **The `klogf` formatter bug hid `+0x00..+0x0C`:** the old `step=9`
+   printed `+[%]02x`, but `klogf` (`src/kernel/log.c`) does not support
+   `%02x` width — this printed the offset `off` (`0, 4, 8, c`) instead of
+   MMIO values. The real dump `docs/mmio_page_map.md` for `0xE1000000` shows:
+   `+0x00 = 0x00000003` (`DISR=1, DISS=1, RMC=0`), `+0x08 = 0xF7034301`
+   (Infineon CLC + Module ID).
+2. **Vendor DBI CLC enable found (`0x405A45FC`):** in `code_image0_full.bin`
+   `sub_40085284()` registers `0x405A45FC(rmc, disr)` as callback `6`
+   (`0x637A45FD`), called from `sub_4015C374` -> `sub_400850C4(0, 0)` ->
+   `sub_4016D154(0, 1, 0)` -> `sub_400A6E88`. It writes `RMC=1` (`0x100`) and
+   `DISR=0` to `0xE1000000`; while `DISS` is not set, resource 12
+   (`sub_4020A798`) sets `SCU+0x10B4 |= 0x40`.
+3. **Two more bugs in the previous `lcd.c` found:**
+   - In `lcd_fifo_configure()` the `dir=0` and `dir=1` directions were
+     inverted relative to `sub_4017C524` (`0` = TX `+0xA0`, `1` = RX `+0x90`),
+     and `lcd_read_id()` did not set `CTRL.bit0=1` and `MODE=2` in the
+     command phase.
+   - `reg 0x09 == 0x84` (`sub_4015CAC4` -> `sub_4015F134`) is an ESD check
+     **after** `seq A` (`SLPOUT` + `MADCTL` + `DISPON`), reading the second
+     response byte.
 
-### Что реализовано в `src/drivers/lcd/{lcd.c,lcd.h}` и `kernel/main.c`
+### Implemented in `src/drivers/lcd/{lcd.c,lcd.h}` and `kernel/main.c`
 
-- `lcd_dbi_clc_enable()`: разблокировка `0xE1000000` (`RMC=1, DISR=0`, ожидание `DISS==0` с fallback `0xE49010B4 |= 0x40`), плюс логирование `+0x00/+0x08` в `lcd_probe_dbi()`.
-- Исправленный `lcd_fifo_configure(0=TX / 1=RX)` + `lcd_tx_begin()` / `lcd_xfer_end()` + `lcd_read_reg_seq()` + пред-/пост-инициализационная диагностика (`0x04`, `0xD3`, `0x09`).
-- Полные таблицы `seq A` (`SMD` 101 запись, `BOE` 170 записей, сверено побитно с `code_image0_full.bin` `0x6348BDF0` / `0x6348B4F4`) + `lcd_init_panel()` (выбор `SMD` по умолчанию, `LCD_PANEL_BOE=1` для `BOE`).
-- Графический PIO-конвейер (`seq F`: `CASET 0x2A`, `PASET 0x2B`, `RAMWR 0x2C`, RGB565 MSB-first): `lcd_write_cmd/data8/reg`, `lcd_set_window`, `lcd_fill_rect`, `lcd_fill`, `lcd_blit_rgb565`, `lcd_draw_test_pattern`, `lcd_display_on`, `lcd_sleep`, а также привязка SDRAM framebuffer через `kmalloc_aligned(LCD_FRAMEBUFFER_BYTES, 32)` → `lcd_attach_framebuffer()` в `main.c`.
-- `LCD_BRINGUP_STEP ?= 6` по умолчанию (полный запуск вплоть до тестового паттерна на экране); шаги `1..5` и диагностический `9` (с починенным `%x`) по-прежнему собираются.
+- `lcd_dbi_clc_enable()`: unlock `0xE1000000` (`RMC=1, DISR=0`, wait for
+  `DISS==0` with fallback `0xE49010B4 |= 0x40`), plus logging of
+  `+0x00/+0x08` in `lcd_probe_dbi()`.
+- Fixed `lcd_fifo_configure(0=TX / 1=RX)` + `lcd_tx_begin()` / `lcd_xfer_end()` +
+  `lcd_read_reg_seq()` + pre/post-init diagnostics (`0x04`, `0xD3`, `0x09`).
+- Full `seq A` tables (`SMD` 101 entries, `BOE` 170 entries, compared bitwise
+  with `code_image0_full.bin` `0x6348BDF0` / `0x6348B4F4`) + `lcd_init_panel()`
+  (SMD selected by default; `LCD_PANEL_BOE=1` for `BOE`).
+- Graphics PIO pipeline (`seq F`: `CASET 0x2A`, `PASET 0x2B`, `RAMWR 0x2C`,
+  RGB565 MSB-first): `lcd_write_cmd/data8/reg`, `lcd_set_window`,
+  `lcd_fill_rect`, `lcd_fill`, `lcd_blit_rgb565`, `lcd_draw_test_pattern`,
+  `lcd_display_on`, `lcd_sleep`, and SDRAM framebuffer binding via
+  `kmalloc_aligned(LCD_FRAMEBUFFER_BYTES, 32)` -> `lcd_attach_framebuffer()`
+  in `main.c`.
+- `LCD_BRINGUP_STEP ?= 6` by default (full startup up to the test pattern on
+  screen); steps `1..5` and diagnostic `9` (with fixed `%x`) still build.
 
-### Что осталось проверить на железе
+### What remains to verify on hardware
 
-1. Собрать и запустить:
+1. Build and run:
    ```bash
    make -C dwdtoolsrc/CatFishOS clean all check
    python3 dwdtoolsrc/CatFishOS/host/usb_log_reader.py
    sudo ./openifwd ram-boot -p usb -i dwdtoolsrc/CatFishOS/build/CatFishOS.bin --addr 0x60000000 --entry 0x60000000
    ```
-2. Убедиться по логу: `dbi clc: before=3 after=100`, `step2 device_init: done ... tim=1`, `reg04/regD3/reg09`, `step5 seq A: done`, `ESD check OK (84)`, `step6 draw test pattern: done`.
-3. **Подсветка `LCD_BL_EN` и импульс `PCL 0x2C` (`2026-12-12`, проверено на железе):**
-   - На железе (прогон `step=6`) `DBI CLC` (`after=100`), `CTRL2.bit1=1` (`ctrl2=2`) и порядок `CTRL.bit0 -> LEN` полностью устранили `rx timeout`; на стекле без подсветки едва просматривалась вертикальная полоса паттерна, но чтение `reg04/D3/09` пока вернуло `0,0,0,0`.
-   - По `CODE` (`sub_40118220`, `sub_40052938`, `sub_400529D4`, `0x6348C564` slot `0x84`, `0x6349E494`) найдено прямое управление `LCD_BL_EN`: `PCL 0x84` = `0xE4800118` (`0x4500` LOW / `0x4700` HIGH, 1-wire pulse-dimming: `7` импульсов для 100%). После добавления в `lcd_set_backlight()` панель загорелась и корректно отобразила цветные полосы, градиент и шахматку (`SMD` по умолчанию).
-   - **Определение батареи и защита подсветки (`PCL 0x90`, проверено на железе 2026-12-12):** без батареи включение бустера подсветки вызывает просадку питания и перезагрузку SoC (`Errno 5`). Замер `PCL 0x90` (`0xE4800148`): с батареей `bat_pcl=2001` (`bit9=0`), без батареи `bat_pcl=2201` (`bit9=1`, совпадает с `CODE` `BMBATDRV_PCL` `sub_40119458`/`sub_40118F40`). Добавлен guard `lcd_battery_present()`: при `bit9=1` `lcd_set_backlight()` отказывает (`LCD_ERR_NO_BATTERY`), держа `PCL 0x84` в `0x4500`.
-   - **Консоль на экране (`fbcon`) и переименование в `CatFishOS`:** добавлена 8×8 ASCII-консоль `fbcon` (`30×40`), привязанная к кольцу `log.c`; подробный bring-up лог убран под `DEBUG=1`. Остаётся: при необходимости разобрать DBI RX (`reg04/D3/09` читает нули).
-4. **Драйвер кнопок `kpd` (`0xE4200000`, `2026-12-12`, проверено по `CODE` `key.c`):**
-   - Подключён `src/drivers/kpd/kpd.{c,h}`: проверка ID `0x00004600`, такты `SCU+0x10C0[14:13]=0` (`13 MHz`), pinmux PCL `0x42/0x43/0x48/0x4C` (`0xE4800020/24/38/3C`), тайминги `+0x10`, active-LOW матрица `2×2` (`HOME`, `POWER`, `VOL_UP`, `VOL_DN`) и обработчик ICU `71` с fallback-опросом в `kmain`.
-   - **Исправления ядра и сборки (`2026-12-13`):**
-     - `src/kernel/irq.h`: исправлен `irq_save()` — исходный `CPSR` и маскированное значение разнесены по разным регистрам (раньше `irq_restore()` возвращал уже замаскированный `CPSR` после первого же `klog_info()`/`kmalloc()` и отключал IRQ).
-     - `src/kernel/main.c`: убрано вечное ожидание USB-хоста на старте (`usb_log_init()` и ожидание конфигурации ограничены по времени, переподключение идёт из основного цикла).
-     - `Makefile` (`build/config.stamp`), `host/usb_log_reader.py` (фильтр по интерфейсу `0xFF` / EP `0x81` и `iProduct`), `src/drivers/lcd/fbcon.c` (перенос `\t` на краю строки).
-   - **Прогон `kpd` на железе (`2026-12-13`):** после правки `irq_save()` физические нажатия кнопок пока не дают событий/логов (`[KPD]` не появляется); разбор причины отложен.
-5. **Переход ядра `CatFishOS` с poll-цикла на событийный IPC (`2026-12-14`, `docs/IPC.md`):**
-   - Введён `src/kernel/ipc.{c,h}`: статические порты (`IPC_PORT_KERNEL..IPC_PORT_INPUT`) + динамические `8..23`, 32-байтные `struct ipc_msg`, `ipc_send_from_isr()`, синхронный RPC `ipc_call()`/`ipc_reply()` с битовой маской активных портов `s_dispatching_mask` (защита от повторного входа и циклов `A->B->A`), round-robin выбор готовых портов, программные таймеры `ipc_timer_add()` поверх 100 Гц CAPCOM-тика и диспетчер `ipc_run()` с `cpu_wfi()`.
-   - Из `kmain` полностью убран poll-цикл `for (;;)`: `kpd` переведён на порт `kpd_svc` (`IPC_MSG_IRQ_EVENT` из ISR с безопасной storm-веткой — 50 мс fallback-таймер отменяется только при чистом `MIS == 0` и перевзводится при storm — и публикацией `IPC_MSG_KEY_DOWN`/`UP` в `IPC_PORT_INPUT`, мёртвый `kpd_poll()` убран), `log_has_pending()` не держит CPU при неподключённом USB, ретрай USB и heartbeat оформлены как таймеры IPC.
-   - **Прогон на железе (`2026-12-14`):** старт дошёл до рабочего экрана и `ipc_run()`: `[BOOT] CatFishOS ready (vbar=60000080, 100Hz tick, ipc=on, heap=61 MiB)`, `[LCD] pwr bat_pcl=2001 pmu200=4 pmu208=4`, `[LCD] ready (SMD, bl=100%)`, `[FBCON] 30x40 console active`, `[KPD] probe id=4600 scu10c0=81e11492->81e11492 ctrl=64a0->2a1 pcl=2201,2201,10,1010 post=ffffffff,ffffffff mask=0`. Экран светит, зависаний нет; разбор отсутствия событий при нажатии кнопок по-прежнему отложен.
-6. **Перевод векторов исключений с VBAR на ITCM `0xFFFF0000` (`2026-12-14`):**
-   - `icu_install_vector()` (`src/drivers/icu/icu.c`) больше не пишет `CP15 c12` (`VBAR`): опираясь на ITCM `0xFFFF0000`, уже включённый агентом `open_psi`, копирует 64-байтную таблицу `vector_table` в `0xFFFF0000..0xFFFF003C`, дренирует буфер записи, сбрасывает I-cache и выставляет `SCTLR.V=1`, как в стоковых `CODE`/`PSI`. В логе загрузки печатается `vec=ffff0000`.
-   - **Прогон на железе (`2026-12-14`):** работает — загрузка, CAPCOM 100 Гц IRQ (`msleep()` при инициализации LCD), `fbcon` и `ipc_run()` проходят штатно через векторы ITCM `0xFFFF0000`.
-7. **Перенос `icu_dispatcher` в ITCM и секция `.itcm` (`2026-12-14`):**
-   - `linker.ld` переведён на `MEMORY` (`SDRAM` + `ITCM 4K @ 0xFFFF0000`): секция `.itcm` (`KEEP(*(.vectors)) KEEP(*(.itcm.irq)) *(.itcm.text*)`) линкуется на VMA `0xFFFF0000` с LMA в SDRAM (`LOADADDR(.itcm)`), с консервативным `ASSERT` в 4 КиБ и проверкой границы `.bss`.
-   - `icu_dispatch.S` переведён в `.section .itcm.irq, "ax"` с `.ltorg`: `vector_table` (`0xFFFF0000..0xFFFF003C`) и `icu_dispatcher` (`0xFFFF0040..0xFFFF0144`, `324` байта суммарно) целиком копируются в ITCM `icu_install_vector()` без записи `CP15 c9,c2,0` (семантика `c9,c2,0` — `BOOTROM.md:121` против `open_psi board.c:91` — отдельно не исследовалась). Вход/диспетчеризация/EOI IRQ выполняются из ITCM без обращения к SDRAM до вызова зарегистрированного C-обработчика.
-   - **Прогон на железе (`2026-12-14`):** работает — `[BOOT] CatFishOS ready (vec=ffff0000, 100Hz tick, ipc=on, heap=61 MiB)`, `[LCD] ready (SMD, bl=100%)`, `[FBCON] 30x40 console active`, `[KPD] probe id=4600`.
+2. Confirm from the log: `dbi clc: before=3 after=100`,
+   `step2 device_init: done ... tim=1`, `reg04/regD3/reg09`,
+   `step5 seq A: done`, `ESD check OK (84)`,
+   `step6 draw test pattern: done`.
+3. **Backlight `LCD_BL_EN` and `PCL 0x2C` pulse (`2026-12-12`, hardware-verified):**
+   - On hardware (run `step=6`) `DBI CLC` (`after=100`), `CTRL2.bit1=1`
+     (`ctrl2=2`), and the `CTRL.bit0 -> LEN` order fully eliminated the
+     `rx timeout`; with no backlight a vertical stripe of the pattern was
+     barely visible on the glass, but reading `reg04/D3/09` still returned
+     `0,0,0,0`.
+   - From `CODE` (`sub_40118220`, `sub_40052938`, `sub_400529D4`,
+     `0x6348C564` slot `0x84`, `0x6349E494`) direct control of `LCD_BL_EN`
+     was found: `PCL 0x84` = `0xE4800118` (`0x4500` LOW / `0x4700` HIGH,
+     1-wire pulse-dimming: `7` pulses for 100%). After adding it to
+     `lcd_set_backlight()` the panel lit up and correctly displayed color
+     bars, a gradient, and a checkerboard (`SMD` by default).
+   - **Battery detection and backlight protection (`PCL 0x90`, hardware-verified 2026-12-12):**
+     without a battery, enabling the backlight boost causes a supply sag
+     and SoC reboot (`Errno 5`). Measurement of `PCL 0x90` (`0xE4800148`):
+     with battery `bat_pcl=2001` (`bit9=0`), without battery `bat_pcl=2201`
+     (`bit9=1`, matching `CODE` `BMBATDRV_PCL`
+     `sub_40119458`/`sub_40118F40`). Added guard `lcd_battery_present()`:
+     when `bit9=1`, `lcd_set_backlight()` fails (`LCD_ERR_NO_BATTERY`),
+     keeping `PCL 0x84` at `0x4500`.
+   - **On-screen console (`fbcon`) and rename to `CatFishOS`:** added an
+     8x8 ASCII `fbcon` console (`30x40`) bound to the `log.c` ring; the
+     detailed bring-up log is hidden under `DEBUG=1`. Remaining: analyze DBI
+     RX if needed (`reg04/D3/09` reads zeros).
+4. **Keypad driver `kpd` (`0xE4200000`, `2026-12-12`, verified against `CODE` `key.c`):**
+   - Added `src/drivers/kpd/kpd.{c,h}`: ID check `0x00004600`, clocks
+     `SCU+0x10C0[14:13]=0` (`13 MHz`), PCL pinmux `0x42/0x43/0x48/0x4C`
+     (`0xE4800020/24/38/3C`), timings `+0x10`, active-LOW `2x2` matrix
+     (`HOME`, `POWER`, `VOL_UP`, `VOL_DN`), and ICU `71` handler with
+     fallback polling in `kmain`.
+   - **Kernel and build fixes (`2026-12-13`):**
+     - `src/kernel/irq.h`: fixed `irq_save()` — the original `CPSR` and
+       masked value were separated into different registers (previously
+       `irq_restore()` returned the already-masked `CPSR` after the first
+       `klog_info()`/`kmalloc()` and disabled IRQs).
+     - `src/kernel/main.c`: removed the infinite USB-host wait at startup
+       (`usb_log_init()` and configuration wait are time-bounded;
+       reconnection runs from the main loop).
+     - `Makefile` (`build/config.stamp`), `host/usb_log_reader.py`
+       (interface filter `0xFF` / EP `0x81` and `iProduct`),
+       `src/drivers/lcd/fbcon.c` (`\t` wrapping at line edge).
+   - **`kpd` hardware run (`2026-12-13`):** after the `irq_save()` fix,
+     physical button presses still produce no events/logs (`[KPD]` does not
+     appear); cause analysis deferred.
+5. **Moving the `CatFishOS` kernel from a poll loop to event-driven IPC (`2026-12-14`, `docs/IPC.md`):**
+   - Added `src/kernel/ipc.{c,h}`: static ports
+     (`IPC_PORT_KERNEL..IPC_PORT_INPUT`) + dynamic `8..23`, 32-byte
+     `struct ipc_msg`, `ipc_send_from_isr()`, synchronous RPC
+     `ipc_call()`/`ipc_reply()` with active-port bitmask `s_dispatching_mask`
+     (re-entry and `A->B->A` cycle protection), round-robin ready-port
+     selection, software timers `ipc_timer_add()` on top of the 100 Hz
+     CAPCOM tick, and the `ipc_run()` dispatcher with `cpu_wfi()`.
+   - The `for (;;)` poll loop was completely removed from `kmain`: `kpd`
+     moved to port `kpd_svc` (`IPC_MSG_IRQ_EVENT` from ISR with safe storm
+     branch — 50 ms fallback timer cancelled only on clean `MIS == 0` and
+     re-armed during storm — and publication of `IPC_MSG_KEY_DOWN`/`UP` to
+     `IPC_PORT_INPUT`; dead `kpd_poll()` removed), `log_has_pending()` does
+     not hold the CPU when USB is not configured, and USB retry/heartbeat
+     became IPC timers.
+   - **Hardware run (`2026-12-14`):** startup reached a working screen and
+     `ipc_run()`: `[BOOT] CatFishOS ready (vbar=60000080, 100Hz tick, ipc=on, heap=61 MiB)`,
+     `[LCD] pwr bat_pcl=2001 pmu200=4 pmu208=4`, `[LCD] ready (SMD, bl=100%)`,
+     `[FBCON] 30x40 console active`,
+     `[KPD] probe id=4600 scu10c0=81e11492->81e11492 ctrl=64a0->2a1 pcl=2201,2201,10,1010 post=ffffffff,ffffffff mask=0`.
+     The screen lights up and there are no hangs; analysis of missing key
+     press events remains deferred.
+6. **Switching exception vectors from VBAR to ITCM `0xFFFF0000` (`2026-12-14`):**
+   - `icu_install_vector()` (`src/drivers/icu/icu.c`) no longer writes
+     `CP15 c12` (`VBAR`): relying on ITCM `0xFFFF0000`, already enabled by
+     the `open_psi` agent, it copies the 64-byte `vector_table` to
+     `0xFFFF0000..0xFFFF003C`, drains the write buffer, invalidates I-cache,
+     and sets `SCTLR.V=1` as in stock `CODE`/`PSI`. The boot log prints
+     `vec=ffff0000`.
+   - **Hardware run (`2026-12-14`):** works — boot, CAPCOM 100 Hz IRQ
+     (`msleep()` during LCD init), `fbcon`, and `ipc_run()` run normally
+     through ITCM `0xFFFF0000` vectors.
+7. **Moving `icu_dispatcher` to ITCM and the `.itcm` section (`2026-12-14`):**
+   - `linker.ld` switched to `MEMORY` (`SDRAM` + `ITCM 4K @ 0xFFFF0000`): the
+     `.itcm` section (`KEEP(*(.vectors)) KEEP(*(.itcm.irq)) *(.itcm.text*)`)
+     links at VMA `0xFFFF0000` with LMA in SDRAM (`LOADADDR(.itcm)`), with a
+     conservative 4 KiB `ASSERT` and `.bss` boundary check.
+   - `icu_dispatch.S` moved to `.section .itcm.irq, "ax"` with `.ltorg`:
+     `vector_table` (`0xFFFF0000..0xFFFF003C`) and `icu_dispatcher`
+     (`0xFFFF0040..0xFFFF0144`, `324` bytes total) are copied entirely to
+     ITCM by `icu_install_vector()` without writing `CP15 c9,c2,0` (the
+     semantics of `c9,c2,0` — `BOOTROM.md:121` versus `open_psi board.c:91` —
+     were not studied separately). IRQ entry/dispatch/EOI run from ITCM
+     without accessing SDRAM until the registered C handler is called.
+   - **Hardware run (`2026-12-14`):** works — `[BOOT] CatFishOS ready (vec=ffff0000, 100Hz tick, ipc=on, heap=61 MiB)`,
+     `[LCD] ready (SMD, bl=100%)`, `[FBCON] 30x40 console active`,
+     `[KPD] probe id=4600`.
 8. **KPD no-events fix (`2026-12-14`, cross-verified by an independent subagent review, two rounds):** root cause is missing scan clocks. Stock `sub_4008F3C8`/`sub_4008F214(1)` enables CGU consumers 48/49 around every KPD register access (lowisr wrappers included); CatFishOS enabled nothing, so scan registers stayed static (`0xFFFFFFFF`) and both IRQ and fallback-poll paths were silent. Fix in `kpd.c`: `kpd_clocks_on()` (RMW `SCU+0x10B8[21:19]=3,[18:16]=0`; `SCU+0x10C0[14:13]=0` unconditional) at init, IRQ-handler entry, scan entry, and `kpd_pressed_mask()`; init reordered to stock (clocks -> IMSC=0 -> CTRL -> ICR -> PCL); fallback 50 ms timer no longer cancelled on first clean IRQ; `main.c` logs ICU prio/mask readbacks for src 71. Ruled out: PCL values, CTRL fields, ICU mask-word mechanism, matrix map. The last gate bit is in stock image1 clock machinery, not traced in image0; decisive test is section 5 of root `docs/KEYPAD.md` (now in English per AGENTS §7.12). Hardware retest pending. Update (independent review): `kpd_clocks_on()` also sets `SCU+0x10B4` bit 24 (32768 Hz gate, stock setter `sub_40209C44`); frequency-field writes alone are not an enable. Consumer-48 -> bit-24 mapping is not statically proven; the hardware test decides. Second hardware run: all SCU/PCL writes stick, poll fires (240x), still `mis=0 raw=ffffffff irq=0`; module-CLC writes to `KPD+0x00` tested and removed (scan unchanged). Added discriminators E0 (read-only +0x00/+0x04, SCU+0x10A0/10C8 log), E1 (SW-trigger MIS test), E2 (mode2 `0x4100` first-touch before mode0 on PCL pins); hardware retest pending. Third/fourth iterations via the USB shell `wr`/`rd` (no rebuilds): E1 positive (`swtrig mis=0->1`, MIS latch alive); clock-id 6 alone dead; clock-id 5 full (gates+mux) dead; CTRL stock-aligned (`0x6601`) dead; PCL mode1 dead; bit9 write does not stick on idx6/7. Remaining untested: PCL mode2 as resting state, CGU idx8 words, sustained `SCU+0x10B8` (1,2) pattern (needs driver change), full image1/SLB trace. Full exclusion list: root `docs/KEYPAD.md` section 5.
 9. **USB EP2 Bulk-OUT + interactive IPC shell (`2026-12-14`, root `docs/USB.md`):** added DWC2 `EP2 Bulk-OUT (0x02)` alongside `EP1 Bulk-IN (0x81)` (`dwc2.c`, reusing the `open_psi` B1 safe endpoint disable/arm flow), `IPC_PORT_SHELL (5)` / `IPC_MSG_USB_RX (7)`, `src/kernel/shell.{c,h}` (`help`, `info`, `ipc`, `icu`, `kpd`, `rd`, `wr`, `lcd`, `fb`), `ICU_SRC_USB = 9U` (per stock `CODE`/`PSI`), and `-i`/`--shell` interactive mode in `host/usb_log_reader.py`. Build/check (`-Werror`, zero forbidden instructions) and host ASan/UBSan parser tests pass; live hardware interactive run pending (`-i` + `ram-boot`).

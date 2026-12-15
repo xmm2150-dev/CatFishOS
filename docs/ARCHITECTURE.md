@@ -144,6 +144,10 @@ migration:
 - **Respect the Unix-like protected OS boundary (`AGENTS.md` §7.13):** keep
   MMIO inside `SVC32` drivers and expose device/service functionality through
   clean `IPC` / `SWI`-ready boundaries without raw cross-space buffer pointers;
+- **Keep code minimal and compact (`AGENTS.md` §7.14):** avoid bloated
+  implementations, speculative abstractions, one-use wrappers, and redundant
+  branches; collapse repeated register/logic sequences into small helpers or
+  data tables to minimize both source size and binary footprint;
 
 - **Use only the IPC event model (`kernel/ipc.{c,h}`), with no poll loops in `kmain`:**
   do not add `<drv>_poll()` polling loops or manual `time_ticks()` checks in

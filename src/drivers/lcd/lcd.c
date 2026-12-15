@@ -50,8 +50,12 @@
 #define LCD_DBI_RX_STATUS   (LCD_DBI_BASE + 0x9CU)
 #define LCD_DBI_FIFO_TX_CFG (LCD_DBI_BASE + 0xA0U)
 #define LCD_DBI_TX_LEVEL    (LCD_DBI_BASE + 0xA8U)
+#define LCD_DBI_IRQ_EN      (LCD_DBI_BASE + 0xB0U)
 #define LCD_DBI_IRQ_STATUS  (LCD_DBI_BASE + 0xB4U)
 #define LCD_DBI_IRQ_STATUS2 (LCD_DBI_BASE + 0xB8U)
+#define LCD_DBI_GRA_STAT    (LCD_DBI_BASE + 0xC0U)
+#define LCD_DBI_GRA_CTRL    (LCD_DBI_BASE + 0xC4U)
+#define LCD_DBI_GRA_CLR     (LCD_DBI_BASE + 0xCCU)
 
 /* Infineon module CLC bits at 0xE1000000 +0x00 (0x405A45FC(rmc, disr)). */
 #define LCD_DBI_CLC_DISR     (1U << 0)
@@ -441,6 +445,7 @@ int lcd_bringup_probe(void) {
 /* Bounded spin limits: never hang the CPU on an unproven block. */
 #define LCD_SPIN_BUSY         100000U
 #define LCD_SPIN_RX           100000U
+#define LCD_SPIN_DMA          2000000U
 
 static int lcd_wait_not_busy(uint32_t limit) {
     for (uint32_t i = 0U; i < limit; i++) {
@@ -474,16 +479,40 @@ static int lcd_fifo_configure(uint32_t dir, uint32_t size) {
     return LCD_OK;
 }
 
-/* push one byte to the data port, respecting the TX FIFO level gate. */
-static int lcd_push(uint32_t byte) {
+/* push one 32-bit word to the DBI/GRA data port, respecting TX FIFO gate. */
+static int lcd_push32(uint32_t word) {
     for (uint32_t i = 0U; i < LCD_SPIN_BUSY; i++) {
         if ((rd32(LCD_DBI_TX_LEVEL) & LCD_DBI_TX_LEVEL_MASK) < LCD_DBI_TX_LEVEL_MAX) {
-            wr32(LCD_DBI_TX_DATA, byte & 0xFFU);
+            wr32(LCD_DBI_TX_DATA, word);
             return LCD_OK;
         }
     }
     return LCD_ERR_TIMEOUT;
 }
+
+static int lcd_push(uint32_t byte) {
+    return lcd_push32(byte & 0xFFU);
+}
+
+static void lcd_program_b828(const uint32_t words[6]) {
+    for (uint32_t i = 0U; i < 6U; i++) {
+        wr32(LCD_DBI_B828 + 4U * i, words[i]);
+    }
+}
+
+static const uint32_t s_b828_default[6] = {
+    0x14830820U,
+    0x14830820U + 1U * 0x18C618C6U,
+    0x14830820U + 2U * 0x18C618C6U,
+    0x14830820U + 3U * 0x18C618C6U,
+    0x14830820U + 4U * 0x18C618C6U,
+    0x000003FEU,
+};
+
+/* Crossbar table from CODE sub_4017C05C(56, 32, a3) byte-swapped variant. */
+static const uint32_t s_b828_gra_rgb565_swap[6] = {
+    1452490189U, 413404918U, 1175203143U, 1591038578U, 2006674232U, 1022U
+};
 
 /* CTRL2 phase bit (bit0): 1 = CMD phase, 0 = DATA phase (docs/LCD.md
  * §5.2/§5.3, helper 0x405A55D8 predecessor writes bits[1:0]). */
@@ -697,10 +726,7 @@ int lcd_dbi_device_init(void) {
      *   - set CTRL2.bit1=1 (R+0x14=1, docs/LCD.md §5.2), clear bits[6:4] & [3:2]
      *   - MODE[1:0] = 2 */
     wr32(LCD_DBI_FLAGS, (rd32(LCD_DBI_FLAGS) >> 1) << 1);
-    for (uint32_t i = 0U; i < 5U; i++) {
-        wr32(LCD_DBI_B828 + 4U * i, 0x14830820U + i * 0x18C618C6U);
-    }
-    wr32(LCD_DBI_B828 + 20U, 0x3FEU);
+    lcd_program_b828(s_b828_default);
     wr32(LCD_DBI_CTRL2, (rd32(LCD_DBI_CTRL2) & ~0x7EU) | 0x02U);
     wr32(LCD_DBI_MODE, ((rd32(LCD_DBI_MODE) >> 2) << 2) | 2U);
     mmio_barrier();
@@ -1092,6 +1118,24 @@ int lcd_write_data8(uint8_t val) {
 
 static uint16_t *s_framebuffer;
 static uint16_t  s_line_buf[LCD_WIDTH];
+static int       s_dma_enabled = 0;
+static int       s_dma_swap = 0;
+
+void lcd_dma_set_enabled(int on) {
+    s_dma_enabled = (on != 0) ? 1 : 0;
+}
+
+int lcd_dma_is_enabled(void) {
+    return s_dma_enabled;
+}
+
+void lcd_dma_set_swap(int swap_bytes) {
+    s_dma_swap = (swap_bytes != 0) ? 1 : 0;
+}
+
+int lcd_dma_get_swap(void) {
+    return s_dma_swap;
+}
 
 void lcd_attach_framebuffer(uint16_t *fb) {
     s_framebuffer = fb;
@@ -1177,6 +1221,124 @@ int lcd_fill(uint16_t rgb565) {
     return lcd_fill_rect(0U, 0U, LCD_WIDTH, LCD_HEIGHT, rgb565);
 }
 
+static int gra_exec_cmd(const uint32_t *words, uint32_t count) {
+    wr32(LCD_DBI_GRA_CTRL, (rd32(LCD_DBI_GRA_CTRL) & ~(1U << 9)) | (1U << 10));
+    mmio_barrier();
+    for (uint32_t i = 0U; i < count; i++) {
+        if (lcd_push32(words[i]) != LCD_OK) {
+            return LCD_ERR_TIMEOUT;
+        }
+    }
+    if (lcd_push32(0x13U) != LCD_OK) { /* GRA commit opcode (sub_4017B860) */
+        return LCD_ERR_TIMEOUT;
+    }
+    wr32(LCD_DBI_GRA_CTRL, rd32(LCD_DBI_GRA_CTRL) | (1U << 9));
+    mmio_barrier();
+
+    int ok = 0;
+    for (uint32_t i = 0U; i < LCD_SPIN_DMA; i++) {
+        if ((rd32(LCD_DBI_GRA_STAT) & (1U << 9)) != 0U) {
+            ok = 1;
+            break;
+        }
+    }
+    wr32(LCD_DBI_GRA_CLR, rd32(LCD_DBI_GRA_CLR) | (1U << 9));
+    mmio_barrier();
+    return ok ? LCD_OK : LCD_ERR_TIMEOUT;
+}
+
+static int gra_write_reg(uint8_t reg_idx, uint32_t value) {
+    uint32_t words[2] = {
+        ((uint32_t)reg_idx << 8) | 0x14U,
+        value
+    };
+    return gra_exec_cmd(words, 2U);
+}
+
+static int lcd_dma_blit_impl(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                             const uint16_t *src_base, uint16_t stride_px,
+                             uint16_t src_x0, uint16_t src_y0) {
+    uintptr_t phys = (uintptr_t)src_base;
+    if (src_base == NULL || (phys & 3U) != 0U || phys < 0x60000000U ||
+        w == 0U || h == 0U || stride_px < (uint16_t)(src_x0 + w) ||
+        (uint32_t)x + (uint32_t)w > LCD_WIDTH ||
+        (uint32_t)y + (uint32_t)h > LCD_HEIGHT) {
+        return LCD_ERR_ARG;
+    }
+
+    /* Clean cached pixel source range before handing SDRAM to GRA AHB DMA. */
+    const uint16_t *dirty_start = src_base + ((uint32_t)src_y0 * stride_px);
+    size_t dirty_bytes = (size_t)stride_px * (size_t)h * sizeof(uint16_t);
+    dcache_clean_range(dirty_start, dirty_bytes);
+
+    int rc = lcd_set_window(x, y, (uint16_t)(x + w - 1U), (uint16_t)(y + h - 1U));
+    if (rc != LCD_OK) {
+        return rc;
+    }
+
+    if (lcd_wait_not_busy(LCD_SPIN_BUSY) != LCD_OK) {
+        return LCD_ERR_TIMEOUT;
+    }
+
+    /* Reconfigure DBI + GRA bridge (CODE sub_40089EC0 case 8 + sub_4017C488(..., 7)). */
+    wr32(LCD_DBI_TIMING, ((rd32(LCD_DBI_TIMING) >> 1) << 1) | 1U);
+    lcd_set_preload_write();
+    wr32(LCD_DBI_FLAGS, 0U);
+    lcd_ctrl2_phase(0U);
+    /* CODE sub_4017BCFC(32, 32) keeps s_b828_default for RGB565->RGB565
+     * (sub_4017C05C(56, 32) is 32-bit->16-bit, which squashes RGB565 2:1). */
+    lcd_program_b828(s_dma_swap ? s_b828_gra_rgb565_swap : s_b828_default);
+
+    rc = lcd_tx_begin();
+    if (rc != LCD_OK) {
+        goto restore_out;
+    }
+    wr32(LCD_DBI_CTRL2, rd32(LCD_DBI_CTRL2) | (1U << 7));
+    wr32(LCD_DBI_IRQ_STATUS2, 0x383FU);
+    wr32(LCD_DBI_IRQ_EN, (rd32(LCD_DBI_IRQ_EN) & ~0x30U) | 0x230U);
+    wr32(LCD_DBI_GRA_CTRL, (rd32(LCD_DBI_GRA_CTRL) & ~0x100U) | 0x100U);
+    mmio_barrier();
+
+    /* GRA regs: 0=(bpp=2<<6 | bit5), 1=src SDRAM phys, 2=stride in pixels. */
+    rc = gra_write_reg(0U, (2U << 6) | (1U << 5));
+    if (rc == LCD_OK) {
+        rc = gra_write_reg(1U, (uint32_t)phys & 0xFFFFFFFCU);
+    }
+    if (rc == LCD_OK) {
+        rc = gra_write_reg(2U, (uint32_t)stride_px & 0x3FFU);
+    }
+    if (rc == LCD_OK) {
+        uint16_t src_x1 = (uint16_t)(src_x0 + w - 1U);
+        uint16_t src_y1 = (uint16_t)(src_y0 + h - 1U);
+        uint32_t sched_cmd[3] = {
+            0x0005FF17U, /* GRA_schedule_update (op 23, a6=0xFF, a7=5) */
+            (((uint32_t)src_x0 & 0x3FFU) << 8) | (((uint32_t)src_y0 & 0x3FFU) << 20),
+            (((uint32_t)src_x1 & 0x3FFU) << 8) | (((uint32_t)src_y1 & 0x3FFU) << 20),
+        };
+        rc = gra_exec_cmd(sched_cmd, 3U);
+    }
+    if (rc == LCD_OK) {
+        rc = lcd_wait_not_busy(LCD_SPIN_DMA);
+    }
+
+restore_out:
+    wr32(LCD_DBI_CTRL2, rd32(LCD_DBI_CTRL2) & ~(1U << 7));
+    wr32(LCD_DBI_GRA_CTRL, rd32(LCD_DBI_GRA_CTRL) & ~((1U << 9) | (1U << 10)));
+    (void)lcd_xfer_end();
+    lcd_program_b828(s_b828_default);
+    wr32(LCD_DBI_IRQ_STATUS2, rd32(LCD_DBI_IRQ_STATUS));
+    mmio_barrier();
+    return rc;
+}
+
+int lcd_dma_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                        const uint16_t *pixels) {
+    if (pixels == s_framebuffer && s_framebuffer != NULL) {
+        return lcd_dma_blit_impl(x, y, w, h, s_framebuffer, LCD_WIDTH, x, y);
+    }
+    return lcd_dma_blit_impl(x, y, w, h, pixels, w, 0U, 0U);
+}
+
 int lcd_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                     const uint16_t *pixels) {
     if (pixels == NULL || w == 0U || h == 0U ||
@@ -1192,6 +1354,20 @@ int lcd_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                 dst[col] = src[col];
             }
         }
+    }
+    if (s_dma_enabled && ((uint32_t)w * (uint32_t)h) >= 240U &&
+        (((uintptr_t)pixels & 3U) == 0U || s_framebuffer != NULL)) {
+        const uint16_t *dma_src = (s_framebuffer != NULL) ? s_framebuffer : pixels;
+        int dma_rc = lcd_dma_blit_rgb565(x, y, w, h, dma_src);
+        if (dma_rc == LCD_OK) {
+            return LCD_OK;
+        }
+        s_dma_enabled = 0;
+        klog_err("[LCD] dma fallback to PIO (rc=%d stat=%x c0=%x irq=%x)\n",
+                 dma_rc,
+                 (unsigned)rd32(LCD_DBI_STATUS),
+                 (unsigned)rd32(LCD_DBI_GRA_STAT),
+                 (unsigned)rd32(LCD_DBI_IRQ_STATUS));
     }
     int rc = lcd_set_window(x, y, (uint16_t)(x + w - 1U), (uint16_t)(y + h - 1U));
     if (rc != LCD_OK) {
@@ -1248,9 +1424,21 @@ int lcd_draw_test_pattern(void) {
                 uint32_t tile = ((x >> 4) ^ (y >> 4)) & 1U;
                 px = tile ? 0xFFFFU : 0x0000U;
             }
-            s_line_buf[x] = px;
+            if (s_framebuffer != NULL) {
+                s_framebuffer[(uint32_t)y * LCD_WIDTH + x] = px;
+            } else {
+                s_line_buf[x] = px;
+            }
         }
-        int rc = lcd_blit_rgb565(0U, y, LCD_WIDTH, 1U, s_line_buf);
+        if (s_framebuffer == NULL) {
+            int rc = lcd_blit_rgb565(0U, y, LCD_WIDTH, 1U, s_line_buf);
+            if (rc != LCD_OK) {
+                return rc;
+            }
+        }
+    }
+    if (s_framebuffer != NULL) {
+        int rc = lcd_present();
         if (rc != LCD_OK) {
             return rc;
         }

@@ -152,6 +152,13 @@ int lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t rgb56
 int lcd_fill(uint16_t rgb565);
 int lcd_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                     const uint16_t *pixels);
+/* Hardware GRA/DCC DMA framebuffer blit (0xE1000000 CMD 0x17, D-cache cleaned). */
+int lcd_dma_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                        const uint16_t *pixels);
+void lcd_dma_set_enabled(int on);
+int lcd_dma_is_enabled(void);
+void lcd_dma_set_swap(int swap_bytes);
+int lcd_dma_get_swap(void);
 int lcd_draw_test_pattern(void);
 int lcd_display_on(int on);
 int lcd_sleep(int sleep);

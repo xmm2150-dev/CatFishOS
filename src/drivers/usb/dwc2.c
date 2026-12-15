@@ -69,9 +69,9 @@
 #define EP_DISABLE_TIMEOUT  10000U
 #define SHELL_RX_RING_BYTES 256U
 
-static uint8_t ep0_setup_buf[8] __attribute__((aligned(4)));
-static uint8_t ep0_data_buf[256] __attribute__((aligned(4)));
-static uint8_t s_rx_dma_buf[512] __attribute__((aligned(4)));
+static uint8_t ep0_setup_buf[32] __attribute__((aligned(32)));
+static uint8_t ep0_data_buf[256] __attribute__((aligned(32)));
+static uint8_t s_rx_dma_buf[512] __attribute__((aligned(32)));
 static uint8_t s_rx_ring[SHELL_RX_RING_BYTES];
 static uint32_t s_rx_head;
 static uint32_t s_rx_tail;
@@ -224,6 +224,7 @@ static void dwc2_rx_arm(void) {
         len = sizeof(s_rx_dma_buf);
     }
     s_rx_armed_len = len;
+    dcache_inval_range(s_rx_dma_buf, sizeof(s_rx_dma_buf));
     wr32(DWC2_DOEPINT(SHELL_OUT_EP), 0xFFFFFFFFU);
     wr32(DWC2_DOEPTSIZ(SHELL_OUT_EP), (1U << 19) | (len & 0x7FFFFU));
     wr32(DWC2_DOEPDMA(SHELL_OUT_EP), (uint32_t)(uintptr_t)s_rx_dma_buf);
@@ -236,6 +237,7 @@ static void dwc2_rx_arm(void) {
 }
 
 static void ep0_arm_setup(void) {
+    dcache_inval_range(ep0_setup_buf, sizeof(ep0_setup_buf));
     wr32(DWC2_DOEPTSIZ(0U), (1U << 29) | (1U << 19) | 8U);
     wr32(DWC2_DOEPDMA(0U), (uint32_t)(uintptr_t)ep0_setup_buf);
     cp15_drain_write_buffer();
@@ -244,6 +246,7 @@ static void ep0_arm_setup(void) {
 }
 
 static void ep0_status_out(void) {
+    dcache_inval_range(ep0_data_buf, 64U);
     wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
     wr32(DWC2_DOEPTSIZ(0U), (1U << 19) | 0U);
     wr32(DWC2_DOEPDMA(0U), (uint32_t)(uintptr_t)ep0_data_buf);
@@ -257,6 +260,7 @@ static void ep0_status_out(void) {
         ep0_timeout();
     }
     wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
+    dcache_inval_range(ep0_data_buf, 64U);
 }
 
 static void ep0_send_data(const void *buf, uint32_t len) {
@@ -269,6 +273,9 @@ static void ep0_send_data(const void *buf, uint32_t len) {
     }
     if (len > 0U && buf != (const void *)ep0_data_buf) {
         safe_memcpy(ep0_data_buf, buf, len);
+    }
+    if (len > 0U) {
+        dcache_clean_range(ep0_data_buf, len);
     }
     uint32_t pktcnt = (len == 0U) ? 1U : ((len + EP0_MPS - 1U) / EP0_MPS);
     wr32(DWC2_DIEPINT(0U), 0xFFFFFFFFU);
@@ -287,6 +294,7 @@ static void ep0_send_data(const void *buf, uint32_t len) {
 }
 
 static void ep0_handle_setup(void) {
+    dcache_inval_range(ep0_setup_buf, sizeof(ep0_setup_buf));
     const volatile uint8_t *s = (const volatile uint8_t *)ep0_setup_buf;
     uint8_t bm_req = s[0];
     uint8_t b_req = s[1];
@@ -506,6 +514,9 @@ int dwc2_bulk_in_start(const void *buf, uint32_t len) {
     uint32_t mps = g_bulk_mps;
     uint32_t pktcnt = (len == 0U) ? 1U : ((len + mps - 1U) >> g_bulk_mps_shift);
 
+    if (len > 0U) {
+        dcache_clean_range(buf, len);
+    }
     wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
     wr32(DWC2_DIEPTSIZ(LOG_IN_EP), (pktcnt << 19) | (len & 0x7FFFFU));
     wr32(DWC2_DIEPDMA(LOG_IN_EP), (uint32_t)(uintptr_t)buf);
@@ -518,13 +529,24 @@ int dwc2_bulk_in_start(const void *buf, uint32_t len) {
 }
 
 void dwc2_bulk_in_abort(void) {
-    /* Force EP1 idle (agent dwc2_ep_force_idle pattern), then re-enable
-     * it with a fresh DATA0 toggle via dwc2_enable_log_ep(). */
+    /* Force EP1 idle safely (open_psi B1/B10 pattern): SNAK + EPDIS, flush TX
+     * FIFO if EPDISBLD does not arrive, then clear flags without touching
+     * SETD0PID so host/device DATA0/DATA1 toggle stays synchronized. */
     uint32_t ctl = rd32(DWC2_DIEPCTL(LOG_IN_EP));
     if ((ctl & DEPCTL_EPENA) != 0U) {
-        wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl | DEPCTL_EPDIS);
+        wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl | DEPCTL_SNAK | DEPCTL_EPDIS);
         for (uint32_t i = 0U; i < 10000U; i++) {
-            if ((rd32(DWC2_DIEPINT(LOG_IN_EP)) & DEPINT_EPDISBLD) != 0U) break;
+            if ((rd32(DWC2_DIEPINT(LOG_IN_EP)) & DEPINT_EPDISBLD) != 0U) {
+                break;
+            }
+        }
+        if ((rd32(DWC2_DIEPINT(LOG_IN_EP)) & DEPINT_EPDISBLD) == 0U) {
+            dwc2_flush_tx_fifo(LOG_IN_EP);
+            for (uint32_t i = 0U; i < 10000U; i++) {
+                if ((rd32(DWC2_DIEPINT(LOG_IN_EP)) & DEPINT_EPDISBLD) != 0U) {
+                    break;
+                }
+            }
         }
     }
     ctl = rd32(DWC2_DIEPCTL(LOG_IN_EP));
@@ -532,7 +554,6 @@ void dwc2_bulk_in_abort(void) {
     ctl |= DEPCTL_CNAK;
     wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl);
     wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
-    dwc2_enable_log_ep();
 }
 
 int dwc2_bulk_in_done(void) {
@@ -566,6 +587,10 @@ int dwc2_poll_rx(void) {
     uint32_t got = (rem <= s_rx_armed_len) ? (s_rx_armed_len - rem) : 0U;
     s_rx_armed = 0;
     s_rx_packets++;
+
+    if (got > 0U) {
+        dcache_inval_range(s_rx_dma_buf, got);
+    }
 
     uint32_t pushed = 0U;
     for (uint32_t i = 0U; i < got; i++) {

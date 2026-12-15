@@ -58,6 +58,10 @@ static inline void mmio_barrier(void) {
     __asm__ volatile ("" ::: "memory");
 }
 
+#define ITCM_VECTOR_BASE 0xFFFF0000U /* High exception vector table in ITCM (enabled by Boot ROM/PSI) */
+#define DCACHE_LINE_BYTES 32U
+
+#ifndef CATFISHOS_HOST_TEST
 /* ARMv6K Wait For Interrupt: halts core until an enabled IRQ/FIQ arrives. */
 static inline void cpu_wfi(void) {
     __asm__ volatile ("wfi" ::: "memory");
@@ -85,13 +89,153 @@ static inline void cp15_inval_icache(void) {
     __asm__ volatile ("mcr p15, 0, %0, c7, c5, 0" : : "r" (zero) : "memory");
 }
 
-#define ITCM_VECTOR_BASE 0xFFFF0000U /* High exception vector table in ITCM (enabled by Boot ROM/PSI) */
-
 /* Flush Prefetch Buffer / IMB (ARMv6: c7,c5,4).  Used after SCTLR.V
  * update; ISB does not exist on ARMv6KZ. */
 static inline void cp15_prefetch_flush(void) {
     uint32_t zero = 0U;
     __asm__ volatile ("mcr p15, 0, %0, c7, c5, 4" : : "r" (zero) : "memory");
 }
+
+static inline uint32_t cp15_read_ctr(void) {
+    uint32_t val;
+    __asm__ volatile ("mrc p15, 0, %0, c0, c0, 1" : "=r" (val));
+    return val;
+}
+
+static inline uint32_t cp15_read_actlr(void) {
+    uint32_t val;
+    __asm__ volatile ("mrc p15, 0, %0, c1, c0, 1" : "=r" (val));
+    return val;
+}
+
+static inline void cp15_write_actlr(uint32_t val) {
+    __asm__ volatile ("mcr p15, 0, %0, c1, c0, 1" : : "r" (val) : "memory");
+}
+
+static inline uint32_t cp15_read_ttbr0(void) {
+    uint32_t val;
+    __asm__ volatile ("mrc p15, 0, %0, c2, c0, 0" : "=r" (val));
+    return val;
+}
+
+static inline void cp15_write_ttbr0(uint32_t val) {
+    __asm__ volatile ("mcr p15, 0, %0, c2, c0, 0" : : "r" (val) : "memory");
+}
+
+static inline void cp15_write_ttbcr(uint32_t val) {
+    __asm__ volatile ("mcr p15, 0, %0, c2, c0, 2" : : "r" (val) : "memory");
+}
+
+static inline uint32_t cp15_read_dacr(void) {
+    uint32_t val;
+    __asm__ volatile ("mrc p15, 0, %0, c3, c0, 0" : "=r" (val));
+    return val;
+}
+
+static inline void cp15_write_dacr(uint32_t val) {
+    __asm__ volatile ("mcr p15, 0, %0, c3, c0, 0" : : "r" (val) : "memory");
+}
+
+static inline uint32_t cp15_read_dfsr(void) {
+    uint32_t val;
+    __asm__ volatile ("mrc p15, 0, %0, c5, c0, 0" : "=r" (val));
+    return val;
+}
+
+static inline uint32_t cp15_read_ifsr(void) {
+    uint32_t val;
+    __asm__ volatile ("mrc p15, 0, %0, c5, c0, 1" : "=r" (val));
+    return val;
+}
+
+static inline void cp15_inval_tlb(void) {
+    uint32_t zero = 0U;
+    __asm__ volatile ("mcr p15, 0, %0, c8, c7, 0" : : "r" (zero) : "memory");
+}
+
+static inline void cp15_inval_btac(void) {
+    uint32_t zero = 0U;
+    __asm__ volatile ("mcr p15, 0, %0, c7, c5, 6" : : "r" (zero) : "memory");
+}
+
+/* Only valid while D-Cache is OFF (SCTLR.C == 0). */
+static inline void cp15_inval_dcache_all(void) {
+    uint32_t zero = 0U;
+    __asm__ volatile ("mcr p15, 0, %0, c7, c6, 0" : : "r" (zero) : "memory");
+}
+
+static inline void dcache_clean_range(const void *addr, uint32_t len) {
+    if (addr == 0 || len == 0U || (cp15_read_c1() & (1U << 2)) == 0U) {
+        mmio_barrier();
+        return;
+    }
+    uintptr_t start = (uintptr_t)addr & ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
+    uintptr_t end = ((uintptr_t)addr + (uintptr_t)len + (DCACHE_LINE_BYTES - 1U)) &
+                    ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
+    for (uintptr_t p = start; p < end; p += DCACHE_LINE_BYTES) {
+        __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1" : : "r" ((uint32_t)p) : "memory");
+    }
+    cp15_drain_write_buffer();
+}
+
+static inline void dcache_inval_range(void *addr, uint32_t len) {
+    if (addr == 0 || len == 0U || (cp15_read_c1() & (1U << 2)) == 0U) {
+        mmio_barrier();
+        return;
+    }
+    uintptr_t start = (uintptr_t)addr;
+    uintptr_t end = start + (uintptr_t)len;
+    uintptr_t ls = start & ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
+    uintptr_t le = (end + (DCACHE_LINE_BYTES - 1U)) & ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
+
+    if ((start & (DCACHE_LINE_BYTES - 1U)) != 0U) {
+        __asm__ volatile ("mcr p15, 0, %0, c7, c14, 1" : : "r" ((uint32_t)ls) : "memory");
+        ls += DCACHE_LINE_BYTES;
+    }
+    if ((end & (DCACHE_LINE_BYTES - 1U)) != 0U && le > ls) {
+        le -= DCACHE_LINE_BYTES;
+        __asm__ volatile ("mcr p15, 0, %0, c7, c14, 1" : : "r" ((uint32_t)le) : "memory");
+    }
+    for (uintptr_t p = ls; p < le; p += DCACHE_LINE_BYTES) {
+        __asm__ volatile ("mcr p15, 0, %0, c7, c6, 1" : : "r" ((uint32_t)p) : "memory");
+    }
+    cp15_drain_write_buffer();
+}
+
+static inline void dcache_flush_range(const void *addr, uint32_t len) {
+    if (addr == 0 || len == 0U || (cp15_read_c1() & (1U << 2)) == 0U) {
+        mmio_barrier();
+        return;
+    }
+    uintptr_t start = (uintptr_t)addr & ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
+    uintptr_t end = ((uintptr_t)addr + (uintptr_t)len + (DCACHE_LINE_BYTES - 1U)) &
+                    ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
+    for (uintptr_t p = start; p < end; p += DCACHE_LINE_BYTES) {
+        __asm__ volatile ("mcr p15, 0, %0, c7, c14, 1" : : "r" ((uint32_t)p) : "memory");
+    }
+    cp15_drain_write_buffer();
+}
+#else
+static inline void cpu_wfi(void) {}
+static inline uint32_t cp15_read_c1(void) { return 0x0045797DU; }
+static inline void cp15_write_c1(uint32_t val) { (void)val; }
+static inline void cp15_drain_write_buffer(void) {}
+static inline void cp15_inval_icache(void) {}
+static inline void cp15_prefetch_flush(void) {}
+static inline uint32_t cp15_read_ctr(void) { return 0U; }
+static inline uint32_t cp15_read_actlr(void) { return 0U; }
+static inline void cp15_write_actlr(uint32_t val) { (void)val; }
+static inline uint32_t cp15_read_ttbr0(void) { return 0U; }
+static inline void cp15_write_ttbr0(uint32_t val) { (void)val; }
+static inline void cp15_write_ttbcr(uint32_t val) { (void)val; }
+static inline uint32_t cp15_read_dacr(void) { return 0U; }
+static inline void cp15_write_dacr(uint32_t val) { (void)val; }
+static inline void cp15_inval_tlb(void) {}
+static inline void cp15_inval_btac(void) {}
+static inline void cp15_inval_dcache_all(void) {}
+static inline void dcache_clean_range(const void *addr, uint32_t len) { (void)addr; (void)len; }
+static inline void dcache_inval_range(void *addr, uint32_t len) { (void)addr; (void)len; }
+static inline void dcache_flush_range(const void *addr, uint32_t len) { (void)addr; (void)len; }
+#endif
 
 #endif /* CATFISHOS_MMIO_H */

@@ -115,7 +115,35 @@ boot is a separate future milestone (see BRINGUP.md).
    fact/hypothesis in `BRINGUP.md` if the driver touches unstudied hardware.
    Build: `make -C ... clean all check`.
 
+## Target architecture: Unix-like protected OS
+
+CatFishOS is designed to evolve into a Unix-like protected operating system. Do
+not add kernel, driver, or application designs that block or contradict this
+migration:
+
+- **Privilege separation (`SVC32` / `USR32`):** the kernel and hardware drivers
+  execute in `SVC32`; application code and unprivileged services execute in
+  `USR32`.
+- **System calls via `SWI`:** `USR32` invokes kernel services strictly through
+  `SWI` (`exc_swi`), with boundary checks on user pointers, lengths, and
+  handles (`copy_from_user` / `copy_to_user`).
+- **Address-space and MMU protection:** kernel memory and all MMIO regions
+  enforce kernel-only `AP` bits in L1/L2 MMU descriptors; user address spaces
+  are isolated and task stacks are bounded by unmapped / no-access MMU stack
+  guard pages.
+- **Security model (`uid`/`gid` + `capabilities`):** each task/process carries
+  `uid`, `gid`, and a capability bitmask enforced on `IPC` operations (port
+  bind, send/RPC, device access) and the future `VFS`.
+- **Prohibited patterns:** never grant application or user-service code direct
+  MMIO access, direct kernel memory access, or raw pointer sharing into
+  another task's buffers bypassing `SWI` syscalls, `IPC` services, and
+  capability checks.
+
 ## Code rules and zero architectural debt
+
+- **Respect the Unix-like protected OS boundary (`AGENTS.md` §7.13):** keep
+  MMIO inside `SVC32` drivers and expose device/service functionality through
+  clean `IPC` / `SWI`-ready boundaries without raw cross-space buffer pointers;
 
 - **Use only the IPC event model (`kernel/ipc.{c,h}`), with no poll loops in `kmain`:**
   do not add `<drv>_poll()` polling loops or manual `time_ticks()` checks in

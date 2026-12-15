@@ -6,6 +6,7 @@
 #include "irq.h"
 #include "mm.h"
 #include "mmio.h"
+#include "thread.h"
 #include "time.h"
 
 #include <stddef.h>
@@ -210,7 +211,13 @@ static int ipc_enqueue(ipc_port_t dst, const struct ipc_msg *msg, uint32_t extra
     if ((extra_flags & IPC_FLAG_FROM_ISR) != 0U) {
         s_stats.isr_sent++;
     }
+    uint8_t is_bound = slot->bound;
     irq_restore(flags);
+
+    sched_wake_ipc_port(dst);
+    if (is_bound != 0U) {
+        sched_wake_thread(THREAD_MAIN_ID);
+    }
     return IPC_OK;
 }
 
@@ -234,18 +241,12 @@ int ipc_reply(const struct ipc_msg *req, const struct ipc_msg *reply) {
     return ipc_enqueue(req->src, &out, 0U);
 }
 
-int ipc_try_recv(ipc_port_t port, struct ipc_msg *out) {
-    if (out == NULL) {
-        return IPC_ERR_ARG;
-    }
-    uint32_t flags = irq_save();
+static int ipc_try_recv_locked(ipc_port_t port, struct ipc_msg *out) {
     if (!port_valid_active(port)) {
-        irq_restore(flags);
         return IPC_ERR_ARG;
     }
     struct ipc_port_slot *slot = &s_ports[port];
     if (slot->head == slot->tail) {
-        irq_restore(flags);
         return IPC_ERR_EMPTY;
     }
     *out = slot->ring[slot->tail & (IPC_PORT_Q_LEN - 1U)];
@@ -253,8 +254,17 @@ int ipc_try_recv(ipc_port_t port, struct ipc_msg *out) {
     if (slot->head == slot->tail) {
         s_ready_mask &= ~(1U << port);
     }
-    irq_restore(flags);
     return IPC_OK;
+}
+
+int ipc_try_recv(ipc_port_t port, struct ipc_msg *out) {
+    if (out == NULL) {
+        return IPC_ERR_ARG;
+    }
+    uint32_t flags = irq_save();
+    int rc = ipc_try_recv_locked(port, out);
+    irq_restore(flags);
+    return rc;
 }
 
 int ipc_recv(ipc_port_t port, struct ipc_msg *out, uint32_t timeout_ms) {
@@ -273,6 +283,29 @@ int ipc_recv(ipc_port_t port, struct ipc_msg *out, uint32_t timeout_ms) {
         wait_ticks = 1U;
     }
     uint32_t start = time_ticks();
+
+    /* Worker threads block directly on the destination port until enqueued or
+     * timed out; only boot/main dispatcher thread pumps bound ports here. */
+    if (sched_is_running() && thread_current_id() != THREAD_MAIN_ID && irq_enabled()) {
+        for (;;) {
+            uint32_t flags = irq_save();
+            int rc = ipc_try_recv_locked(port, out);
+            if (rc == IPC_OK) {
+                irq_restore(flags);
+                return IPC_OK;
+            }
+            if (rc != IPC_ERR_EMPTY) {
+                irq_restore(flags);
+                return rc;
+            }
+            uint32_t elapsed = time_ticks() - start;
+            if (elapsed >= wait_ticks) {
+                irq_restore(flags);
+                return IPC_ERR_TIMEOUT;
+            }
+            sched_commit_block_ipc_locked(port, wait_ticks - elapsed, flags);
+        }
+    }
 
     for (;;) {
         (void)ipc_pump();
@@ -514,6 +547,13 @@ void ipc_step_or_wfi(void) {
         more_work = s_idle_hook(s_idle_ctx);
     }
     if (did == 0U && more_work == 0 && !ipc_has_dispatchable()) {
+        if (sched_is_running()) {
+            (void)thread_reap();
+            if (sched_has_runnable_other()) {
+                thread_sleep_ms(TIME_TICK_MS);
+                return;
+            }
+        }
         s_stats.wfi_sleeps++;
         cpu_wfi();
     }

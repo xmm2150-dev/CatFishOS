@@ -12,6 +12,8 @@
 #include "irq.h"
 #include "mm.h"
 #include "mmio.h"
+#include "thread.h"
+#include "time.h"
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -25,15 +27,17 @@ static uint32_t s_tail;
 static uint32_t s_fb_tail;
 static uint32_t s_dropped_bytes;
 
-static uint8_t s_dma_buf[LOG_DMA_BYTES] __attribute__((aligned(4)));
+static uint8_t s_dma_buf[LOG_DMA_BYTES] __attribute__((aligned(32)));
 static uint32_t s_dma_len;
 static int s_dma_busy;
 static uint32_t s_busy_polls;
+static uint32_t s_busy_start_ms;
 
-/* A bulk-IN transfer that never completes must not wedge the log (and,
- * through flush loops, the boot path) forever: after this many polls
- * the chunk is dropped and the endpoint is force-reset to idle. */
-#define LOG_BUSY_POLL_LIMIT 200000U
+/* With MMU/D-Cache enabled (dc=1), 200k loop polls finish in ~10ms, causing
+ * false EP1 IN aborts before the host completes multi-packet reads. Bound by
+ * real 100 Hz uptime_ms() when IRQs are running, with a large poll cap fallback. */
+#define LOG_BUSY_TIMEOUT_MS 1000U
+#define LOG_BUSY_POLL_LIMIT 2000000U
 
 void log_init(void) {
     s_head = 0U;
@@ -43,6 +47,7 @@ void log_init(void) {
     s_dma_len = 0U;
     s_dma_busy = 0;
     s_busy_polls = 0U;
+    s_busy_start_ms = 0U;
 }
 
 uint32_t log_dropped_lines(void) {
@@ -228,13 +233,16 @@ void log_service_or_wfi(void) {
 
 int log_ipc_idle_step(void *ctx) {
     (void)ctx;
+    sched_preempt_disable();
     log_flush_poll();
     usb_poll_ep0();
     (void)dwc2_poll_rx();
-    return log_has_pending() || (dwc2_rx_available() > 0U);
+    int more = log_has_pending() || (dwc2_rx_available() > 0U);
+    sched_preempt_enable();
+    return more;
 }
 
-void log_flush_poll(void) {
+static void log_flush_poll_locked(void) {
     log_drain_fbcon();
 
     if (s_dma_busy) {
@@ -245,20 +253,25 @@ void log_flush_poll(void) {
             s_dma_busy = 0;
             s_busy_polls = 0U;
             irq_restore(flags);
-        } else if (++s_busy_polls > LOG_BUSY_POLL_LIMIT) {
-            /* Wedged transfer: drop this chunk, reset the endpoint,
-             * keep logging subsequent lines instead of stalling. */
-            uint32_t dropped_len = s_dma_len;
-            dwc2_bulk_in_abort();
-            uint32_t flags = irq_save();
-            s_dropped_bytes += s_dma_len;
-            s_tail += s_dma_len;
-            s_dma_len = 0U;
-            s_dma_busy = 0;
-            s_busy_polls = 0U;
-            irq_restore(flags);
-            klogf("[LOG] wedged chunk dropped len=%u total_dropped=%u\n",
-                  (unsigned)dropped_len, (unsigned)s_dropped_bytes);
+        } else {
+            int timed_out = irq_enabled()
+                ? ((uint32_t)(uptime_ms() - s_busy_start_ms) >= LOG_BUSY_TIMEOUT_MS)
+                : (++s_busy_polls > LOG_BUSY_POLL_LIMIT);
+            if (timed_out) {
+                /* Wedged transfer: drop this chunk, reset the endpoint,
+                 * keep logging subsequent lines instead of stalling. */
+                uint32_t dropped_len = s_dma_len;
+                dwc2_bulk_in_abort();
+                uint32_t flags = irq_save();
+                s_dropped_bytes += s_dma_len;
+                s_tail += s_dma_len;
+                s_dma_len = 0U;
+                s_dma_busy = 0;
+                s_busy_polls = 0U;
+                irq_restore(flags);
+                klogf("[LOG] wedged chunk dropped len=%u total_dropped=%u\n",
+                      (unsigned)dropped_len, (unsigned)s_dropped_bytes);
+            }
         }
         return;
     }
@@ -284,7 +297,15 @@ void log_flush_poll(void) {
 
     if (dwc2_bulk_in_start(s_dma_buf, n) == 0) {
         s_dma_busy = 1;
+        s_busy_polls = 0U;
+        s_busy_start_ms = uptime_ms();
     } else {
         s_dma_len = 0U;
     }
+}
+
+void log_flush_poll(void) {
+    sched_preempt_disable();
+    log_flush_poll_locked();
+    sched_preempt_enable();
 }

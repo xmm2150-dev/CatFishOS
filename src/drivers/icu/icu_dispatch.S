@@ -92,8 +92,33 @@ icu_dispatcher:
     str     r3, [r2]                /* EOI: *0xE0000480 = 1 (CODE tail) */
 .Licu_out:
     ldmfd   sp!, {r2}               /* saved CPSR (SVC stack) */
+    ldr     r0, =sched_need_resched
+    ldr     r1, [r0]
+    cmp     r1, #0
+    bne     .Licu_preempt
     msr     CPSR_c, #0xD2           /* IRQ mode, I+F masked: SP = IRQ stack */
     pop     {r0, r1, r2, r3, r4, lr}
     msr     SPSR_fc, lr
     ldm     sp!, {pc}^
+.Licu_preempt:
+    sub     sp, sp, #4              /* reserve slot [15] for interrupted pc */
+    stmfd   sp!, {r5-r12, lr}       /* save interrupted r5..r12, lr ([6..14]) */
+    sub     sp, sp, #24             /* reserve slots [0..5] for CPSR, r0..r4 */
+    msr     CPSR_c, #0xD2           /* IRQ mode, I+F masked: pop entry frame */
+    pop     {r5, r6, r7, r8, r9, r10} /* r5..r9 = r0..r4, r10 = SPSR_irq */
+    pop     {r11}                   /* r11 = interrupted pc */
+    msr     CPSR_c, #0xD3           /* SVC32 mode, I+F masked: SP = frame base */
+    str     r10, [sp, #0]           /* slot [0] = CPSR */
+    add     r12, sp, #4
+    stmia   r12, {r5-r9}            /* slots [1..5] = r0..r4 */
+    str     r11, [sp, #60]          /* slot [15] = pc */
+    mov     r0, sp                  /* arg0 = interrupted saved_sp */
+    bic     sp, sp, #7              /* ensure 8-byte AAPCS stack alignment */
+    ldr     r1, =sched_preempt_from_irq
+    blx     r1                      /* returns next_sp in r0 */
+    mov     sp, r0
+    ldr     lr, [sp], #4            /* slot [0] = next CPSR */
+    msr     SPSR_fc, lr
+    ldmfd   sp!, {r0-r12, lr}       /* slots [1..14] = next r0..r12, lr */
+    ldmfd   sp!, {pc}^              /* slot [15] -> pc, SPSR_svc -> CPSR */
     .ltorg

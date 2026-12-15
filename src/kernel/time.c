@@ -7,6 +7,7 @@
 #include "ipc.h"
 #include "irq.h"
 #include "log.h"
+#include "thread.h"
 #include "timer.h"
 
 static volatile uint32_t s_ticks;
@@ -20,6 +21,7 @@ static void on_system_tick(uint32_t src) {
     s_ticks++;
     capcom_channel7_service(TIME_CAPCOM_DELTA);
     ipc_on_tick_from_isr(s_ticks);
+    sched_on_tick_from_isr(s_ticks);
 }
 
 int time_init(void) {
@@ -90,6 +92,11 @@ void msleep(uint32_t ms) {
             udelay(chunk * 1000U);
             ms -= chunk;
         }
+        return;
+    }
+
+    if (sched_is_running()) {
+        thread_sleep_ms(ms);
         return;
     }
 

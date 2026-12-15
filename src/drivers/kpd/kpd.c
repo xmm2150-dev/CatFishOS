@@ -108,8 +108,11 @@ static void kpd_emit_event(uint8_t key, uint8_t pressed, uint32_t mask) {
  * consumer 48 runs at a single frequency index 3 = 32768 Hz
  * (sub_400A7290(48,3,3)); the 32768 Hz gate setter sub_40209C44
  * (clock type 0x0F) sets SCU+0x10B4 bit 24. Consumer 49 / domain 11
- * setter sub_4020A27C writes SCU+0x10B8 [21:19]=3, [18:16]=0 (26 MHz
- * pattern); domain 20 setter sub_4020BB6C selects 13 MHz via
+ * setter sub_4020A27C writes SCU+0x10B8 fields per chosen frequency
+ * (26 MHz pattern (3,0) or 52 MHz pattern (1,2), both setters in
+ * stock; (1,2) is currently written here — the (3,0) pattern was
+ * hardware-dead in combination with all gates below); domain 20
+ * setter sub_4020BB6C selects 13 MHz via
  * SCU+0x10C0[14:13]=0. Frequency fields alone are not an enable: the
  * 0x10B4 gate bit is also set here. Hardware status 2026-12-14: with
  * all of the above writes sticking, scan registers still stayed
@@ -126,7 +129,7 @@ static void kpd_clocks_on(void)
     wr32(KPD_SCU_10B4_REG, v | (1U << 24));
     mmio_barrier();
     v = rd32(KPD_SCU_10B8_REG);
-    wr32(KPD_SCU_10B8_REG, (v & ~(7U << 19 | 7U << 16)) | (3U << 19));
+    wr32(KPD_SCU_10B8_REG, (v & ~(7U << 19 | 7U << 16)) | (1U << 19) | (2U << 16));
     mmio_barrier();
     v = rd32(KPD_SCU_CLK_REG);
     wr32(KPD_SCU_CLK_REG, v & ~KPD_SCU_CLK_MASK);

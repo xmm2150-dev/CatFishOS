@@ -23,6 +23,7 @@
 #include "time.h"
 #include "timer.h"
 #include "tsp.h"
+#include "usrtest.h"
 
 #include <stdint.h>
 
@@ -156,6 +157,7 @@ static int cmd_help(void) {
     klogf("  mmu                     - MMU/D-Cache state, TTBR0, CTR, key L1 entries\n");
     klogf("  ipc                     - IPC dispatcher counters\n");
     klogf("  ps [test]               - list threads or run live preempt/IPC/kfree test\n");
+    klogf("  usrtest                 - run USR32 SWI/IPC/fault isolation tests\n");
     klogf("  icu [src]               - ICU global state or source 1..127 details\n");
     klogf("  rtc                     - RTC / OSC32K clock and counters snapshot\n");
     klogf("  kpd                     - KPD matrix, IRQ, and PCL/SCU snapshot\n");
@@ -364,10 +366,11 @@ static int cmd_mmu(void) {
           (unsigned)sctlr,
           (unsigned)mmu_ttbr0(),
           (unsigned)mmu_ctr());
-    klogf("[SHELL] l1 0=%x sysram=%x sdram=%x dma=%x mmio=%x itcm=%x\n",
+    klogf("[SHELL] l1 0=%x sysram=%x sdram=%x kstk=%x dma=%x mmio=%x itcm=%x\n",
           (unsigned)mmu_l1_entry(0x00000000U),
           (unsigned)mmu_l1_entry(0x00080000U),
           (unsigned)mmu_l1_entry(0x60000000U),
+          (unsigned)mmu_l1_entry(MMU_KSTACK_BASE),
           (unsigned)mmu_l1_entry(MMU_DMA_UNCACHED_BASE),
           (unsigned)mmu_l1_entry(0xE0000000U),
           (unsigned)mmu_l1_entry(ITCM_VECTOR_BASE));
@@ -662,8 +665,11 @@ static int cmd_ps(int argc, char *argv[]) {
     klogf("[SHELL] threads (%u active, sched=%d cur=%u):\n",
           (unsigned)n, sched_is_running(), (unsigned)thread_current_id());
     for (uint32_t i = 0U; i < n; i++) {
-        klogf("  tid=%u prio=%u state=%s sw=%u stk=%u name=%s\n",
+        klogf("  tid=%u %s uid=%u caps=%x prio=%u state=%s sw=%u stk=%u name=%s\n",
               (unsigned)list[i].id,
+              list[i].is_user ? "USR" : "SVC",
+              (unsigned)list[i].uid,
+              (unsigned)list[i].caps,
               (unsigned)list[i].prio,
               thread_state_name(list[i].state),
               (unsigned)list[i].switches,
@@ -764,6 +770,9 @@ int shell_exec_line(const char *line) {
     }
     if (str_eq(argv[0], "ps")) {
         return cmd_ps(argc, argv);
+    }
+    if (str_eq(argv[0], "usrtest")) {
+        return (argc == 1) ? usrtest_run() : (klogf("[SHELL] err: usage: usrtest\n"), -1);
     }
 
     klogf("[SHELL] unknown command '%s' (try 'help')\n", argv[0]);

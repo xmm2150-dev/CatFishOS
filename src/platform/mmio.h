@@ -30,6 +30,18 @@
                                      * (vendor key.c 0x4008F128, ID +0x08=0x4600) */
 #define RTC_BASE        0xE4300000U /* Real-Time Clock & OSC32K ctrl (CODE sub_401FC38C/FC000) */
 
+#ifdef CATFISHOS_HOST_MMIO_HOOK
+uint32_t host_mmio_rd32(uint32_t addr);
+void     host_mmio_wr32(uint32_t addr, uint32_t val);
+
+static inline uint32_t rd32(uint32_t addr) {
+    return host_mmio_rd32(addr);
+}
+
+static inline void wr32(uint32_t addr, uint32_t val) {
+    host_mmio_wr32(addr, val);
+}
+#else
 static inline uint32_t rd32(uint32_t addr) {
     return *(volatile uint32_t *)(uintptr_t)addr;
 }
@@ -37,6 +49,7 @@ static inline uint32_t rd32(uint32_t addr) {
 static inline void wr32(uint32_t addr, uint32_t val) {
     *(volatile uint32_t *)(uintptr_t)addr = val;
 }
+#endif
 
 static inline uint16_t rd16(uint32_t addr) {
     return *(volatile uint16_t *)(uintptr_t)addr;

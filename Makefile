@@ -23,15 +23,18 @@ INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel -Isrc/ui \
              -Isrc/drivers/i2c -Isrc/drivers/tsp -Isrc/drivers/pmu
 # Verbose debug logs & bring-up diagnostics (0=clean kernel logs, 1=verbose)
 DEBUG ?= 0
+OPT_FLAG ?= -O2
 # LCD bring-up staging: 0=probe only, 1=+CGU/DBI_CLC, 2=+DBI device_init,
 # 3=+LCD_RST, 4=+panel read probe, 5=+seq A, 6=+window/test pattern (default),
 # 9=diagnostic DBI_CLC + low-reg dump + 7-reg write-scan.
 LCD_BRINGUP_STEP ?= 6
 LCD_PANEL_BOE ?= 0
 LCD_SKIP_BACKLIGHT ?= 0
-CFLAGS    := $(CPUFLAGS) -O2 -Wall -Wextra -Werror -ffreestanding -fno-builtin \
+CFLAGS    := $(CPUFLAGS) $(OPT_FLAG) -Wall -Wextra -Werror -ffreestanding -fno-builtin \
              -nostdlib -fno-stack-protector -ffunction-sections -fdata-sections \
              -DCATFISHOS_DEBUG=$(DEBUG) \
+             -DCATFISHOS_COMPILER=\"$(notdir $(CC))\" \
+             -DCATFISHOS_OPT=\"$(OPT_FLAG)\" \
              -DLCD_BRINGUP_STEP=$(LCD_BRINGUP_STEP) \
              -DLCD_PANEL_BOE_DEFAULT=$(LCD_PANEL_BOE) \
              -DLCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT) \
@@ -40,7 +43,7 @@ ASFLAGS   := $(CPUFLAGS) $(INCDIRS) -MMD -MP
 LDFLAGS   := -T linker.ld -nostdlib --gc-sections --no-warn-rwx-segments
 
 BUILD_DIR := build
-BUILD_CFG := DEBUG=$(DEBUG) LCD_BRINGUP_STEP=$(LCD_BRINGUP_STEP) \
+BUILD_CFG := DEBUG=$(DEBUG) OPT_FLAG=$(OPT_FLAG) LCD_BRINGUP_STEP=$(LCD_BRINGUP_STEP) \
              LCD_PANEL_BOE=$(LCD_PANEL_BOE) LCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT)
 CFG_STAMP := $(BUILD_DIR)/config.stamp
 _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
@@ -50,7 +53,7 @@ _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
 
 # Layered sources (docs/ARCHITECTURE.md): arch -> platform -> drivers -> kernel.
 # Flat objects in build/ (basenames unique across layers); VPATH finds sources.
-VPATH := src/arch/arm1176 src/kernel src/ui src/ui/sys src/ui/apps src/drivers/usb src/drivers/icu \
+VPATH := src/arch/arm1176 src/platform src/kernel src/ui src/ui/sys src/ui/apps src/drivers/usb src/drivers/icu \
          src/drivers/timer src/drivers/lcd src/drivers/rtc src/drivers/kpd \
          src/drivers/i2c src/drivers/tsp src/drivers/pmu
 SRCS_S := src/arch/arm1176/start.S \
@@ -66,7 +69,8 @@ SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_widgets.c src/ui/ui_kit.c \
            src/ui/apps/app_settings.c src/ui/apps/app_clock.c \
            src/ui/apps/app_sysmon.c src/ui/apps/app_console.c \
            src/ui/apps/app_calc.c src/ui/apps/app_touch.c
-SRCS_C := src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
+SRCS_C := src/platform/build_info.c \
+          src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
           src/kernel/thread.c src/kernel/time.c src/kernel/pm.c src/kernel/mm.c src/kernel/mmu.c \
           src/kernel/panic.c src/kernel/shell.c src/kernel/syscall.c src/kernel/usrtest.c \
           $(SRCS_UI) \
@@ -81,6 +85,7 @@ SRCS_C := src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
           src/drivers/tsp/tsp.c \
           src/drivers/pmu/pmu.c
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
+        $(BUILD_DIR)/build_info.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
         $(BUILD_DIR)/mm.o $(BUILD_DIR)/mmu.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/shell.o \
         $(BUILD_DIR)/syscall.o $(BUILD_DIR)/usrtest.o \
@@ -108,6 +113,10 @@ $(BUILD_DIR)/%.o: %.S | $(BUILD_DIR)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%.o: %.c $(CFG_STAMP) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# Re-stamp compile date/time whenever any object is rebuilt for this image.
+$(BUILD_DIR)/build_info.o: src/platform/build_info.c $(filter-out $(BUILD_DIR)/build_info.o,$(OBJS)) $(CFG_STAMP) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/CatFishOS.elf: $(OBJS) linker.ld
@@ -144,7 +153,9 @@ dis: $(BUILD_DIR)/CatFishOS.elf
 
 HOST_CC     ?= gcc
 HOST_CFLAGS := -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-               -DCATFISHOS_HOST_TEST $(INCDIRS)
+               -DCATFISHOS_HOST_TEST -DCATFISHOS_DEBUG=$(DEBUG) \
+               -DCATFISHOS_COMPILER=\"$(notdir $(HOST_CC))\" -DCATFISHOS_OPT=\"-O2\" \
+               $(INCDIRS)
 
 test: | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_mm.c src/kernel/mm.c -o $(BUILD_DIR)/test_mm
@@ -152,12 +163,14 @@ test: | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_irq_storm.c src/drivers/usb/dwc2.c src/drivers/tsp/tsp.c src/drivers/i2c/i2c.c src/kernel/ipc.c src/kernel/mm.c -o $(BUILD_DIR)/test_irq_storm
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_pmu.c src/drivers/pmu/pmu.c -o $(BUILD_DIR)/test_pmu
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_pm.c src/kernel/pm.c -o $(BUILD_DIR)/test_pm
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c $(SRCS_UI) -o $(BUILD_DIR)/test_ui_host
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c -o $(BUILD_DIR)/test_rtc
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/build_info.c $(SRCS_UI) -o $(BUILD_DIR)/test_ui_host
 	./$(BUILD_DIR)/test_mm
 	./$(BUILD_DIR)/test_mmu
 	./$(BUILD_DIR)/test_irq_storm
 	./$(BUILD_DIR)/test_pmu
 	./$(BUILD_DIR)/test_pm
+	./$(BUILD_DIR)/test_rtc
 	cd . && ./$(BUILD_DIR)/test_ui_host
 
 clean:

@@ -77,7 +77,7 @@ static uint16_t settings_sub_rows(enum settings_page p) {
     case SET_INPUT:    return 3U;
     case SET_MEMORY:   return 4U;
     case SET_DATETIME: return 5U;
-    case SET_ABOUT:    return 6U;
+    case SET_ABOUT:    return 10U;
     case SET_LICENSES: return 4U;
     default:           return 7U;
     }
@@ -454,6 +454,8 @@ static int dt_editor_input(const struct ipc_msg *msg) {
                 }
                 if (ui_srv_set_datetime(s_ed_year, s_ed_mon, s_ed_day, s_ed_hh, s_ed_mm, s_ed_ss) == 0) {
                     ui_show_toast((s_dt_edit == 1U) ? "Time updated" : "Date updated");
+                } else {
+                    ui_show_toast("RTC sync failed");
                 }
                 s_dt_edit = 0U;
             } else if (s_dt_edit == 1U) {
@@ -824,6 +826,8 @@ static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, i
     } else if (page == SET_ABOUT) {
         struct ui_thread_snap th[UI_THREAD_MAX_SNAP];
         uint32_t nth = ui_srv_get_threads(th, UI_THREAD_MAX_SNAP);
+        struct ui_build_info bi;
+        ui_srv_get_build_info(&bi);
         char cpu_line[40];
         pos = 0U;
         ui_fmt_str(cpu_line, sizeof(cpu_line), &pos, "ARM1176JZF-S (");
@@ -843,6 +847,14 @@ static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, i
         ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Kernel Scheduler", l0, NULL, 0, UI_ROW_PLAIN, 0);
         ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Open Source Licenses",
                          "GPLv3 & Apache 2.0", ">", 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "Build Type",
+                         bi.build_type, NULL, 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 7U, "Build Timestamp",
+                         bi.build_datetime, NULL, 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 8U, "Compiler",
+                         bi.compiler, NULL, 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 9U, "Optimization Flags",
+                         bi.opt_flags, NULL, 0, UI_ROW_PLAIN, 0);
     } else {
         ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "CatFishOS Kernel & Drivers",
                          "GNU GPLv3", NULL, 1, UI_ROW_PLAIN, 0);

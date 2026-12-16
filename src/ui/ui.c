@@ -14,6 +14,7 @@
 #include "ui_shade.h"
 #include "ui_widgets.h"
 
+#include "build_info.h"
 #include "dwc2.h"
 #include "icu.h"
 #include "kpd.h"
@@ -633,6 +634,17 @@ void ui_srv_set_auto_sleep_ms(uint32_t ms) {
 void ui_srv_set_charging(int enable) {
     (void)pmu_set_user_charge(enable);
     ui_request_render();
+}
+
+void ui_srv_get_build_info(struct ui_build_info *out) {
+    if (out == NULL) {
+        return;
+    }
+    const struct catfish_build_info *bi = catfish_get_build_info();
+    out->build_type = bi->build_type;
+    out->build_datetime = bi->build_datetime;
+    out->compiler = bi->compiler;
+    out->opt_flags = bi->opt_flags;
 }
 
 uint32_t ui_srv_get_threads(struct ui_thread_snap *out, uint32_t max) {

@@ -206,6 +206,13 @@ struct ui_bat_hist_meta {
     uint8_t  charging_now;
 };
 
+struct ui_build_info {
+    const char *build_type;
+    const char *build_datetime;
+    const char *compiler;
+    const char *opt_flags;
+};
+
 #define UI_NOTIF_MAX      8U
 #define UI_NOTIF_ONGOING  0x01U
 
@@ -225,6 +232,7 @@ struct ui_notification {
 
 /* OS System Services */
 void     ui_srv_get_stats(struct ui_sys_stats *out);
+void     ui_srv_get_build_info(struct ui_build_info *out);
 void     ui_srv_set_charging(int enable);
 void     ui_srv_set_auto_dim_ms(uint32_t ms);
 void     ui_srv_set_auto_sleep_ms(uint32_t ms);

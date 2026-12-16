@@ -540,16 +540,20 @@ static int cmd_rtc(int argc, char *argv[]) {
         klogf("[SHELL] err: usage: rtc\n");
         return -1;
     }
-    uint32_t sub = 0U, sec = 0U, hh = 0U, mm = 0U, ss = 0U;
+    uint32_t sub = 0U, sec = 0U;
+    uint16_t yr = 0U;
+    uint8_t mo = 0U, dy = 0U, wd = 0U, hh = 0U, mm = 0U, ss = 0U;
     rtc_read_counters(&sub, &sec);
-    rtc_get_hms(&hh, &mm, &ss);
-    klogf("[SHELL] rtc clc=%x ctrl=%x stat=%x sub=%x sec=%u hms=%u:%u:%u raw28=%x\n",
+    rtc_get_datetime(&yr, &mo, &dy, &wd, &hh, &mm, &ss);
+    klogf("[SHELL] rtc clc=%x ctrl=%x stat=%x sub=%x sec=%u date=%u-%u-%u hms=%u:%u:%u raw28=%x raw2c=%x\n",
           (unsigned)shell_mmio_rd32(RTC_BASE + 0x00U),
           (unsigned)shell_mmio_rd32(RTC_BASE + 0x10U),
           (unsigned)shell_mmio_rd32(RTC_BASE + 0x14U),
           (unsigned)sub, (unsigned)sec,
+          (unsigned)yr, (unsigned)mo, (unsigned)dy,
           (unsigned)hh, (unsigned)mm, (unsigned)ss,
-          (unsigned)shell_mmio_rd32(RTC_BASE + 0x28U));
+          (unsigned)shell_mmio_rd32(RTC_BASE + 0x28U),
+          (unsigned)shell_mmio_rd32(RTC_BASE + 0x2CU));
     return 0;
 }
 

@@ -22,6 +22,7 @@
  */
 
 #include "rtc.h"
+#include "build_info.h"
 #include "log.h"
 #include "mmio.h"
 
@@ -125,6 +126,16 @@ static void rtc_wait_ms(uint32_t ms) {
     rtc_wait_us(ms * 1000U);
 }
 
+static int rtc_wait_sync_set(void) {
+    for (uint32_t i = 0U; i < RTC_SYNC_WAIT_ITERS; i++) {
+        if ((rd32(RTC_STAT) & RTC_STAT_BUSY) != 0U) {
+            return 0;
+        }
+        rtc_wait_us(10U);
+    }
+    return -1;
+}
+
 static int rtc_wait_sync_clear(void) {
     for (uint32_t i = 0U; i < RTC_SYNC_WAIT_ITERS; i++) {
         if ((rd32(RTC_STAT) & RTC_STAT_BUSY) == 0U) {
@@ -133,6 +144,69 @@ static int rtc_wait_sync_clear(void) {
         rtc_wait_us(10U);
     }
     return -1;
+}
+
+/* Enter config mode (CODE sub_401FAF14): ensure CLC=0x100, clear CTRL bit 4
+ * (RTC_CTRL_SYNC=0), then wait until STAT bit 15 rises to 1 so the 32.768 kHz
+ * domain unlocks +0x20..+0x34 for coherent updates. */
+static int rtc_enter_config(uint32_t *out_ctrl) {
+    wr32(SCU_RTC_UNLOCK, 0xAAU);
+    mmio_barrier();
+
+    if ((rd32(RTC_CLC) & 0xFFFFU) != 0x0100U) {
+        wr32(RTC_CLC, 0x0100U);
+        mmio_barrier();
+    }
+    for (uint32_t i = 0U; i < RTC_SYNC_WAIT_ITERS; i++) {
+        if ((rd32(RTC_CLC) & 0x3U) != 2U) {
+            break;
+        }
+        rtc_wait_us(10U);
+    }
+
+    uint32_t ctrl = rd32(RTC_CTRL);
+    if (out_ctrl != NULL) {
+        *out_ctrl = ctrl;
+    }
+    wr32(RTC_CTRL, ctrl & ~RTC_CTRL_SYNC);
+    mmio_barrier();
+    if (rtc_wait_sync_set() != 0) {
+        wr32(RTC_CTRL, ctrl | RTC_CTRL_SYNC | RTC_CTRL_RUN);
+        mmio_barrier();
+        return RTC_ERR_TIMEOUT;
+    }
+    return RTC_OK;
+}
+
+/* Exit config mode (CODE sub_401FB58C): set CTRL bit 4 (RTC_CTRL_SYNC=1) and
+ * RUN=1, wait until STAT bit 15 clears to 0 (32.768 kHz domain accepted values). */
+static int rtc_exit_config(uint32_t ctrl) {
+    wr32(RTC_CTRL, ctrl | RTC_CTRL_SYNC | RTC_CTRL_RUN);
+    mmio_barrier();
+    int rc = rtc_wait_sync_clear();
+    wr32(SCU_RTC_UNLOCK, 0U);
+    mmio_barrier();
+    return (rc == 0) ? RTC_OK : RTC_ERR_TIMEOUT;
+}
+
+static void rtc_write_datetime_regs(uint16_t year, uint8_t month, uint8_t day,
+                                    uint8_t hh, uint8_t mm, uint8_t ss) {
+    uint32_t sec_word = ((RTC_HR_BASE + hh) << 16) |
+                        ((RTC_MIN_BASE + mm) << 10) |
+                        (RTC_SEC_BASE + ss);
+    uint16_t doy = ymd_to_doy(year, month, day);
+    uint32_t day_base = is_leap_year(year) ? (65536U - 366U) : (65536U - 365U);
+
+    s_rtc_year = year;
+    s_rtc_days_base = day_base;
+    s_rtc_last_doy = doy;
+
+    wr32(RTC_SUBSEC, 0x8000U);
+    wr32(RTC_SEC, (rd32(RTC_SEC) & 0xFFC00000U) | sec_word);
+    wr32(RTC_DAYS, (rd32(RTC_DAYS) & 0xFFFF0000U) | ((day_base + doy) & 0xFFFFU));
+    wr32(RTC_SEC_INIT, (rd32(RTC_SEC_INIT) & 0xFFC00000U) | RTC_TIME_INIT_WORD);
+    wr32(RTC_DAYS_INIT, (rd32(RTC_DAYS_INIT) & 0xFFFF0000U) | (day_base & 0xFFFFU));
+    mmio_barrier();
 }
 
 static int rtc_is_ticking(void) {
@@ -157,13 +231,15 @@ static int rtc_time_bases_ok(void) {
 }
 
 int rtc_init(void) {
+    const struct catfish_build_info *bi = catfish_get_build_info();
     wr32(SCU_RTC_UNLOCK, 0xAAU);
     mmio_barrier();
 
     int warm_osc = rtc_is_ticking();
     if (warm_osc && rtc_time_bases_ok()) {
-        klog_info("[RTC] ready (warm osc32k sub=%x sec=%u)\n",
-                  (unsigned)rd32(RTC_SUBSEC), (unsigned)rtc_seconds());
+        (void)rtc_set_datetime(bi->year, bi->month, bi->day, bi->hh, bi->mm, bi->ss);
+        klog_info("[RTC] ready (warm osc32k sub=%x build=%s)\n",
+                  (unsigned)rd32(RTC_SUBSEC), bi->build_datetime);
         return RTC_OK;
     }
 
@@ -201,33 +277,23 @@ int rtc_init(void) {
     }
 
     /* Configure subsecond + time bitfield reloads & start counting (CODE sub_401FC000). */
-    wr32(RTC_SYNC_TRIG, 1U);
-    mmio_barrier();
-    ctrl &= ~RTC_CTRL_SYNC;
+    ctrl &= ~(RTC_CTRL_SYNC | RTC_CTRL_RUN);
     wr32(RTC_CTRL, ctrl);
     mmio_barrier();
+    if (rtc_wait_sync_set() != 0) {
+        klog_err("[RTC] enter config timeout (stat=%x sub=%x)\n",
+                 (unsigned)rd32(RTC_STAT), (unsigned)rd32(RTC_SUBSEC));
+        return RTC_ERR_TIMEOUT;
+    }
 
-    uint32_t init_doy = ymd_to_doy(2026U, 12U, 16U);
-    s_rtc_year = 2026U;
-    s_rtc_days_base = RTC_DAYS_INIT_WORD;
-    s_rtc_last_doy = init_doy;
-
-    wr32(RTC_SUBSEC, 0x8000U);
     wr32(RTC_SUBSEC_RELOAD, 0x8000U);
-    wr32(RTC_SEC, RTC_TIME_INIT_WORD);
-    wr32(RTC_DAYS, s_rtc_days_base + init_doy);
-    wr32(RTC_SEC_INIT, RTC_TIME_INIT_WORD);
-    wr32(RTC_DAYS_INIT, RTC_DAYS_INIT_WORD);
+    rtc_write_datetime_regs(bi->year, bi->month, bi->day, bi->hh, bi->mm, bi->ss);
     wr32(RTC_TRIM_A, 0x0555U);
     wr32(RTC_TRIM_B, 0U);
     mmio_barrier();
 
-    uint32_t run_ctrl = RTC_CTRL_OSC_ALL | 0x0C00U | 0x0100U | 0x00C0U |
-                        RTC_CTRL_SYNC | RTC_CTRL_RUN;
-    wr32(RTC_CTRL, run_ctrl);
-    mmio_barrier();
-
-    if (rtc_wait_sync_clear() != 0) {
+    uint32_t run_ctrl = RTC_CTRL_OSC_ALL | 0x0C00U | 0x0100U | 0x00C0U;
+    if (rtc_exit_config(run_ctrl) != RTC_OK) {
         klog_err("[RTC] sync timeout (stat=%x sub=%x)\n",
                  (unsigned)rd32(RTC_STAT), (unsigned)rd32(RTC_SUBSEC));
         return RTC_ERR_TIMEOUT;
@@ -242,9 +308,9 @@ int rtc_init(void) {
         return RTC_ERR_TIMEOUT;
     }
 
-    klog_info("[RTC] ready (%s osc32k sub=%x->%x sec=%u)\n",
+    klog_info("[RTC] ready (%s osc32k sub=%x->%x build=%s)\n",
               warm_osc ? "rebased" : "started",
-              (unsigned)s0, (unsigned)s1, (unsigned)rtc_seconds());
+              (unsigned)s0, (unsigned)s1, bi->build_datetime);
     return RTC_OK;
 }
 
@@ -333,35 +399,18 @@ int rtc_set_datetime(uint16_t year, uint8_t month, uint8_t day,
         return -1;
     }
 
-    wr32(SCU_RTC_UNLOCK, 0xAAU);
-    mmio_barrier();
+    uint32_t ctrl = 0U;
+    if (rtc_enter_config(&ctrl) != RTC_OK) {
+        klog_err("[RTC] set_datetime enter timeout (stat=%x ctrl=%x)\n",
+                 (unsigned)rd32(RTC_STAT), (unsigned)rd32(RTC_CTRL));
+        return RTC_ERR_TIMEOUT;
+    }
 
-    uint32_t ctrl = rd32(RTC_CTRL);
-    wr32(RTC_SYNC_TRIG, 1U);
-    mmio_barrier();
-    wr32(RTC_CTRL, ctrl & ~RTC_CTRL_SYNC);
-    mmio_barrier();
+    rtc_write_datetime_regs(year, month, day, hh, mm, ss);
 
-    uint32_t sec_word = ((RTC_HR_BASE + hh) << 16) |
-                        ((RTC_MIN_BASE + mm) << 10) |
-                        (RTC_SEC_BASE + ss);
-    uint16_t doy = ymd_to_doy(year, month, day);
-    uint32_t day_base = is_leap_year(year) ? (65536U - 366U) : (65536U - 365U);
-
-    s_rtc_year = year;
-    s_rtc_days_base = day_base;
-    s_rtc_last_doy = doy;
-
-    wr32(RTC_SUBSEC, 0x8000U);
-    wr32(RTC_SEC, sec_word);
-    wr32(RTC_DAYS, day_base + doy);
-    wr32(RTC_SEC_INIT, RTC_TIME_INIT_WORD);
-    wr32(RTC_DAYS_INIT, RTC_DAYS_INIT_WORD);
-    mmio_barrier();
-
-    wr32(RTC_CTRL, ctrl | RTC_CTRL_SYNC | RTC_CTRL_RUN);
-    mmio_barrier();
-    if (rtc_wait_sync_clear() != 0) {
+    if (rtc_exit_config(ctrl) != RTC_OK) {
+        klog_err("[RTC] set_datetime exit timeout (stat=%x ctrl=%x)\n",
+                 (unsigned)rd32(RTC_STAT), (unsigned)rd32(RTC_CTRL));
         return RTC_ERR_TIMEOUT;
     }
     return RTC_OK;

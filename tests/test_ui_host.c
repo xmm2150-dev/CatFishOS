@@ -586,9 +586,22 @@ int main(void) {
     ui_srv_get_stats(&pmu_st);
     assert(pmu_st.chg_user_off == 0U && pmu_st.charging == 1U);
 
-    /* Verify Settings -> About -> Open Source Licenses & End-Call full close */
+    /* Verify Settings -> About -> Open Source Licenses, Build Info & End-Call full close */
+    struct ui_build_info bi;
+    ui_srv_get_build_info(&bi);
+    assert(bi.build_type != NULL && bi.build_datetime != NULL &&
+           bi.compiler != NULL && bi.opt_flags != NULL);
     ui_settings_jump(7); /* SET_ABOUT */
     step_time(220U);
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 260);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 80);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 80);
+    step_time(40U);
+    save_ppm("build/ui_about_build.ppm");
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 80);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 260);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 260);
+    step_time(40U);
     tap(120, 308); /* Row 5: Open Source Licenses */
     step_time(220U);
     save_ppm("build/ui_licenses.ppm");

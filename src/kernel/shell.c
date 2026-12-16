@@ -541,10 +541,11 @@ static int cmd_lcd(int argc, char *argv[]) {
         if (argc == 3) {
             if (str_eq(argv[2], "test")) {
                 uint32_t t0 = timer_poll_read_full();
-                int rc = lcd_present();
+                int rc = lcd_present_full();
                 uint32_t dt_us = (timer_poll_read_full() - t0) / 26U;
-                klogf("[SHELL] lcd dma test: rc=%d dt=%uus stat=%x c0=%x b4=%x\n",
-                      rc, (unsigned)dt_us,
+                uint32_t fps = (dt_us > 0U) ? (1000000U / dt_us) : 0U;
+                klogf("[SHELL] lcd dma test: rc=%d dt=%uus (%ufps) stat=%x c0=%x b4=%x\n",
+                      rc, (unsigned)dt_us, (unsigned)fps,
                       (unsigned)shell_mmio_rd32(0xE1000038U),
                       (unsigned)shell_mmio_rd32(0xE10000C0U),
                       (unsigned)shell_mmio_rd32(0xE10000B4U));

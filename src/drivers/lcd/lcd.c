@@ -63,9 +63,15 @@
 #define LCD_DBI_CLC_RMC_MASK (0xFFU << 8)
 #define LCD_DBI_CLC_RMC1     (1U << 8)
 
-/* SCU DBI/display clock gate (sub_4020A798: 0xE49010B4 bit 6 = 0x40). */
+/* SCU DBI/display clock gate (0xE49010B4 bit 6 = 0x40, fallback if DISS=1)
+ * and PLL5 enable (0xE49010A0 bits 2|10 = 0x404 -> SCU+0x10C0[12:11]=2, 78 MHz).
+ * Hardware note (2026-12-15): 0xE49010AC already holds 0x11210A0D from open_psi;
+ * writing bit2 without bit10 (0x71b1f) or touching 0xE49010AC live hangs the bus,
+ * whereas setting (0x404U) in one atomic RMW raises DBI from 26 MHz to 78 MHz (3x). */
 #define LCD_SCU_CLK_GATE_REG 0xE49010B4U
 #define LCD_SCU_CLK_DBI_EN   (1U << 6)
+#define LCD_SCU_PLL_CTRL     0xE49010A0U
+#define LCD_SCU_PLL5_EN_BITS ((1U << 2) | (1U << 10))
 
 #define LCD_DBI_STATUS_BUSY (1U << 31)
 
@@ -1119,15 +1125,104 @@ int lcd_write_data8(uint8_t val) {
 
 /* ---- Windowing, pixel streaming and framebuffer -------------------- */
 
+#define LCD_MAX_DIRTY_BANDS 3U
+#define LCD_DIRTY_MERGE_GAP 16U
+#define LCD_DIRTY_FULL_ROWS 208U /* collapse >=65% dirty rows to 1 full blit */
+
+struct lcd_dirty_band {
+    uint16_t y0;
+    uint16_t y1;
+};
+
+/* Hardware-verified datasheet-safe DMA pixel preload at 78 MHz:
+ * 0x00010500 / 0x02010401 yields 12.0 ms full frame (83 FPS, ~78.3 ns/byte
+ * > ILI9341 tWC >= 66 ns, and R[13]=2 = 25.6 ns > tWRL/tWRH >= 15 ns), while
+ * command/init PIO sequences keep conservative WRITE0/1. */
+#define LCD_DBI_PRELOAD_DMA0 0x00010500U
+#define LCD_DBI_PRELOAD_DMA1 0x02010401U
+
 static uint16_t *s_framebuffer;
 static uint16_t  s_line_buf[LCD_WIDTH] __attribute__((aligned(32)));
+static struct lcd_dirty_band s_dirty_bands[LCD_MAX_DIRTY_BANDS];
+static uint8_t   s_dirty_count;
 
 void lcd_attach_framebuffer(uint16_t *fb) {
     s_framebuffer = fb;
+    s_dirty_count = 0U;
 }
 
 uint16_t *lcd_framebuffer(void) {
     return s_framebuffer;
+}
+
+void lcd_mark_dirty(uint16_t y0, uint16_t y1) {
+    if (y1 > LCD_HEIGHT) {
+        y1 = LCD_HEIGHT;
+    }
+    if (y0 >= y1) {
+        return;
+    }
+
+    uint8_t keep = 0U;
+    for (uint8_t i = 0U; i < s_dirty_count; i++) {
+        struct lcd_dirty_band b = s_dirty_bands[i];
+        if ((uint32_t)y0 <= (uint32_t)b.y1 + LCD_DIRTY_MERGE_GAP &&
+            (uint32_t)b.y0 <= (uint32_t)y1 + LCD_DIRTY_MERGE_GAP) {
+            if (b.y0 < y0) {
+                y0 = b.y0;
+            }
+            if (b.y1 > y1) {
+                y1 = b.y1;
+            }
+        } else {
+            s_dirty_bands[keep++] = b;
+        }
+    }
+
+    struct lcd_dirty_band tmp[LCD_MAX_DIRTY_BANDS + 1U];
+    uint8_t n = 0U;
+    int inserted = 0;
+    for (uint8_t i = 0U; i < keep; i++) {
+        if (!inserted && y0 < s_dirty_bands[i].y0) {
+            tmp[n++] = (struct lcd_dirty_band){ y0, y1 };
+            inserted = 1;
+        }
+        tmp[n++] = s_dirty_bands[i];
+    }
+    if (!inserted) {
+        tmp[n++] = (struct lcd_dirty_band){ y0, y1 };
+    }
+
+    while (n > LCD_MAX_DIRTY_BANDS) {
+        uint8_t best = 0U;
+        uint16_t best_gap = (uint16_t)(tmp[1].y0 - tmp[0].y1);
+        for (uint8_t i = 1U; (uint8_t)(i + 1U) < n; i++) {
+            uint16_t gap = (uint16_t)(tmp[i + 1U].y0 - tmp[i].y1);
+            if (gap < best_gap) {
+                best_gap = gap;
+                best = i;
+            }
+        }
+        tmp[best].y1 = tmp[best + 1U].y1;
+        for (uint8_t i = (uint8_t)(best + 1U); (uint8_t)(i + 1U) < n; i++) {
+            tmp[i] = tmp[i + 1U];
+        }
+        n--;
+    }
+
+    uint32_t rows = 0U;
+    for (uint8_t i = 0U; i < n; i++) {
+        rows += (uint32_t)(tmp[i].y1 - tmp[i].y0);
+    }
+    if (rows >= LCD_DIRTY_FULL_ROWS) {
+        s_dirty_bands[0] = (struct lcd_dirty_band){ 0U, LCD_HEIGHT };
+        s_dirty_count = 1U;
+        return;
+    }
+    for (uint8_t i = 0U; i < n; i++) {
+        s_dirty_bands[i] = tmp[i];
+    }
+    s_dirty_count = n;
 }
 
 int lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
@@ -1254,6 +1349,8 @@ static int lcd_dma_blit_impl(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
      * CTRL2[6:4] = 3 (2 bytes/word) and programs B828 to pack 24->16 into [15:0]. */
     wr32(LCD_DBI_TIMING, ((rd32(LCD_DBI_TIMING) >> 1) << 1) | 1U);
     lcd_set_preload_write();
+    wr32(LCD_DBI_PRELOAD0, LCD_DBI_PRELOAD_DMA0);
+    wr32(LCD_DBI_PRELOAD1, LCD_DBI_PRELOAD_DMA1);
     wr32(LCD_DBI_FLAGS, 0U);
     wr32(LCD_DBI_CTRL2, (rd32(LCD_DBI_CTRL2) & ~0x71U) | (3U << 4));
     lcd_program_b828(s_b828_gra_56_32);
@@ -1291,6 +1388,7 @@ static int lcd_dma_blit_impl(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
     }
 
 restore_out:
+    wr32(LCD_DBI_FLAGS, 0U);
     wr32(LCD_DBI_CTRL2, rd32(LCD_DBI_CTRL2) & ~((1U << 7) | (7U << 4)));
     wr32(LCD_DBI_GRA_CTRL, rd32(LCD_DBI_GRA_CTRL) & ~((1U << 9) | (1U << 10)));
     (void)lcd_xfer_end();
@@ -1339,62 +1437,30 @@ int lcd_present(void) {
     if (s_framebuffer == NULL) {
         return LCD_ERR_NOMEM;
     }
-    return lcd_blit_rgb565(0U, 0U, LCD_WIDTH, LCD_HEIGHT, s_framebuffer);
-}
-
-int lcd_draw_test_pattern(void) {
-    static const uint16_t bars[8] = {
-        0xFFFFU, /* white   */
-        0xFFE0U, /* yellow  */
-        0x07FFU, /* cyan    */
-        0x07E0U, /* green   */
-        0xF81FU, /* magenta */
-        0xF800U, /* red     */
-        0x001FU, /* blue    */
-        0x0000U, /* black   */
-    };
-    klog_dbg("[LCD] step6 draw test pattern: begin\n");
-    log_flush_sync(200000U);
-
-    for (uint16_t y = 0U; y < LCD_HEIGHT; y++) {
-        for (uint16_t x = 0U; x < LCD_WIDTH; x++) {
-            uint16_t px;
-            if (x < 2U || x >= (LCD_WIDTH - 2U) || y < 2U || y >= (LCD_HEIGHT - 2U)) {
-                px = 0xFFFFU;
-            } else if (y < 240U) {
-                uint32_t bar = ((uint32_t)x * 8U) / LCD_WIDTH;
-                px = bars[bar & 7U];
-            } else if (y < 280U) {
-                uint16_t r = (uint16_t)((((uint32_t)x * 31U) / LCD_WIDTH) << 11);
-                uint16_t g = (uint16_t)((((uint32_t)(y - 240U) * 63U) / 40U) << 5);
-                uint16_t b = (uint16_t)(31U - (((uint32_t)x * 31U) / LCD_WIDTH));
-                px = (uint16_t)(r | g | b);
-            } else {
-                uint32_t tile = ((x >> 4) ^ (y >> 4)) & 1U;
-                px = tile ? 0xFFFFU : 0x0000U;
-            }
-            if (s_framebuffer != NULL) {
-                s_framebuffer[(uint32_t)y * LCD_WIDTH + x] = px;
-            } else {
-                s_line_buf[x] = px;
-            }
-        }
-        if (s_framebuffer == NULL) {
-            int rc = lcd_blit_rgb565(0U, y, LCD_WIDTH, 1U, s_line_buf);
-            if (rc != LCD_OK) {
-                return rc;
-            }
-        }
+    if (s_dirty_count == 0U) {
+        return LCD_OK;
     }
-    if (s_framebuffer != NULL) {
-        int rc = lcd_present();
+    struct lcd_dirty_band bands[LCD_MAX_DIRTY_BANDS];
+    uint8_t count = s_dirty_count;
+    for (uint8_t i = 0U; i < count; i++) {
+        bands[i] = s_dirty_bands[i];
+    }
+    s_dirty_count = 0U;
+    for (uint8_t i = 0U; i < count; i++) {
+        uint16_t y0 = bands[i].y0;
+        uint16_t h = (uint16_t)(bands[i].y1 - y0);
+        int rc = lcd_dma_blit_impl(0U, y0, LCD_WIDTH, h,
+                                   s_framebuffer, LCD_WIDTH, 0U, y0);
         if (rc != LCD_OK) {
             return rc;
         }
     }
-    klog_dbg("[LCD] step6 draw test pattern: done\n");
-    log_flush_sync(200000U);
     return LCD_OK;
+}
+
+int lcd_present_full(void) {
+    lcd_mark_dirty(0U, LCD_HEIGHT);
+    return lcd_present();
 }
 
 int lcd_display_on(int on) {
@@ -1582,6 +1648,14 @@ int lcd_init_panel(enum lcd_panel_variant variant) {
     }
     (void)id;
 
+#if LCD_BRINGUP_STEP >= 6
+    int clr_rc = lcd_fill(0x0000U);
+    if (clr_rc != LCD_OK) {
+        klog_err("[LCD] step6 clear failed rc=%d\n", clr_rc);
+        return clr_rc;
+    }
+#endif
+
     uint32_t bl_pct = 0U;
 #if LCD_SKIP_BACKLIGHT
     klog_info("[LCD] backlight skipped (LCD_SKIP_BACKLIGHT=1)\n");
@@ -1596,11 +1670,10 @@ int lcd_init_panel(enum lcd_panel_variant variant) {
     (void)panel_name;
     return LCD_OK;
 #else
-    int pat_rc = lcd_draw_test_pattern();
-    if (pat_rc != LCD_OK) {
-        klog_err("[LCD] step6 test pattern failed rc=%d\n", pat_rc);
-        return pat_rc;
-    }
+    /* Enable 78 MHz PLL5 (SCU+0x10C0[12:11]=2) only after DBI/GRA/CGU init and
+     * initial GRAM clear at 26 MHz; enabling it before mode0/GRA wedges dbi_c0=0. */
+    wr32(LCD_SCU_PLL_CTRL, rd32(LCD_SCU_PLL_CTRL) | LCD_SCU_PLL5_EN_BITS);
+    mmio_barrier();
     klog_info("[LCD] ready (%s, bl=%u%%)\n", panel_name, (unsigned)bl_pct);
     return LCD_OK;
 #endif

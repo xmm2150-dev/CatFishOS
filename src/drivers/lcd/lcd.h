@@ -153,7 +153,6 @@ int lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t rgb56
 int lcd_fill(uint16_t rgb565);
 int lcd_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                     const uint16_t *pixels);
-int lcd_draw_test_pattern(void);
 int lcd_display_on(int on);
 int lcd_sleep(int sleep);
 /* Battery presence via PCL 0x90 (0xE4800148 bit 9: 0=present, 1=absent). */
@@ -170,7 +169,9 @@ int lcd_set_backlight(uint8_t percent);
  * no framebuffer is attached, and mirror into the framebuffer when attached. */
 void lcd_attach_framebuffer(uint16_t *fb);
 uint16_t *lcd_framebuffer(void);
+void lcd_mark_dirty(uint16_t y0, uint16_t y1);
 int lcd_present(void);
+int lcd_present_full(void);
 
 /* Diagnostic probe: enables DBI_CLC, dumps +0x00..+0x0C, and write-scans
  * 7 DBI control registers (LCD_BRINGUP_STEP=9). */

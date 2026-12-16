@@ -117,18 +117,7 @@ static uint16_t  s_fg;
 static uint16_t  s_bg;
 static uint16_t  s_col;
 static uint16_t  s_row;
-static uint16_t  s_dirty_y0;
-static uint16_t  s_dirty_y1;
 static int       s_ready;
-
-static void fbcon_mark_dirty(uint16_t y0, uint16_t y1) {
-    if (y0 < s_dirty_y0) {
-        s_dirty_y0 = y0;
-    }
-    if (y1 > s_dirty_y1) {
-        s_dirty_y1 = y1;
-    }
-}
 
 static void fbcon_fill_band(uint16_t y0, uint16_t h, uint16_t rgb565) {
     uint32_t off = (uint32_t)y0 * LCD_WIDTH;
@@ -145,7 +134,7 @@ static void fbcon_scroll_up(void) {
         s_fb[i] = s_fb[i + row_px];
     }
     fbcon_fill_band(LCD_HEIGHT - FBCON_FONT_H, FBCON_FONT_H, s_bg);
-    fbcon_mark_dirty(0U, LCD_HEIGHT);
+    lcd_mark_dirty(0U, LCD_HEIGHT);
 }
 
 static void fbcon_newline(void) {
@@ -172,7 +161,7 @@ static void fbcon_draw_glyph(uint16_t col, uint16_t row, uint8_t ch) {
             s_fb[base + dx] = px;
         }
     }
-    fbcon_mark_dirty(y0, (uint16_t)(y0 + FBCON_FONT_H));
+    lcd_mark_dirty(y0, (uint16_t)(y0 + FBCON_FONT_H));
 }
 
 int fbcon_init(uint16_t fg_rgb565, uint16_t bg_rgb565) {
@@ -201,8 +190,7 @@ void fbcon_clear(void) {
     fbcon_fill_band(0U, LCD_HEIGHT, s_bg);
     s_col = 0U;
     s_row = 0U;
-    s_dirty_y0 = 0U;
-    s_dirty_y1 = LCD_HEIGHT;
+    lcd_mark_dirty(0U, LCD_HEIGHT);
 }
 
 void fbcon_putc(char c) {
@@ -247,12 +235,8 @@ void fbcon_puts(const char *s) {
 }
 
 void fbcon_flush(void) {
-    if (!s_ready || s_dirty_y0 >= s_dirty_y1) {
+    if (!s_ready) {
         return;
     }
-    uint16_t y0 = s_dirty_y0;
-    uint16_t h = (uint16_t)(s_dirty_y1 - y0);
-    s_dirty_y0 = LCD_HEIGHT;
-    s_dirty_y1 = 0U;
-    (void)lcd_blit_rgb565(0U, y0, LCD_WIDTH, h, &s_fb[(uint32_t)y0 * LCD_WIDTH]);
+    (void)lcd_present();
 }

@@ -10,10 +10,10 @@ in root `AGENTS.md` (sections 1 and 7 apply here without exceptions).
 `ipc_run()`)**, exception vectors and `icu_dispatcher` run from **ITCM
 `0xFFFF0000` (`SCTLR.V=1`)**, MMU + WB D-Cache + preemptive threads + `kfree`/DMA
 pool are active (`mmu=1, dc=1, sched=on`), and all brought-up peripherals are
-**hardware-verified on GT-S5222 (`ram-boot`)**: CAPCOM 100 Hz tick, USB log +
-interactive shell, GRA RGB565 LCD DMA + `fbcon`, `RTC` / `OSC32K` (`32.768 kHz`),
+**hardware-verified on GT-S5222 (`ram-boot`)**: CAPCOM tick IRQ (`TIME_HZ = 250U`,
+`4 ms`), USB log + interactive shell, GRA RGB565 LCD DMA + `fbcon`, `RTC` / `OSC32K` (`32.768 kHz`),
 pure-IRQ 4-key `KPD` (`ICU 71`), and pure-IRQ `TSP` (`ICU 30`). The CAPCOM
-period in absolute timer ticks is confirmed (`CAPCOM_TICK_DELTA = 4063`); the
+period in absolute timer ticks is confirmed (`406.25 kHz`, `TIME_CAPCOM_DELTA = 1625`); the
 divider source is marked `TODO` in `timer.c`.
 
 ## Tree and layers
@@ -55,13 +55,27 @@ CatFishOS/
       thread.{c,h}    # preemptive SVC32/USR32 threads, guarded kstacks, TTBR0 switching
       syscall.{c,h}   # ARM EABI SWI trap dispatcher, copy_{from,to}_user, USR32 abort hook
       usrtest.{c,h}   # .user USR32 isolation, SWI IPC, and fault-containment self-test
-      shell.{c,h}     # interactive shell (help/info/ps/usrtest/mmu/ipc/icu/rtc/kpd/i2c/tsp/rd/wr/lcd/fb)
+      shell.{c,h}     # interactive shell (help/info/ps/usrtest/mmu/ipc/icu/rtc/kpd/i2c/tsp/rd/wr/lcd/fb/ui)
       log.{c,h}       # ring log + klog_{err,info,dbg} levels + USB/fbcon idle hook
-      time.{c,h}      # 100 Hz system tick (+ IPC tick hook), uptime_ms, msleep, udelay
+      time.{c,h}      # 250 Hz system tick (+ IPC tick hook), uptime_ms, msleep, udelay
       mm.{c,h}        # coalescing kfree allocator (60 MiB cached heap + 1 MiB uncached DMA pool)
       mmu.{c,h}       # ARMv5 AP=01/10/11 MMU, guarded kstacks, per-task USR32 TTBR0, D-Cache + BP
       irq.h           # critical sections CPSR.I (irq_save/irq_restore; CATFISHOS_HOST_TEST stubs)
       panic.{c,h}     # panic() + KASSERT(): USB dump and CPU halt
+    ui/
+      gfx.{c,h}       # clipped RGB565 + A4 2D primitives, dirty_bands tracking
+      ui_assets.{c,h} # generated AOSP Apache 2.0 Roboto A4 fonts (11..22px) + icons
+      ui_priv.h       # compositor/theme/screen vtable & ui_srv_* facade declarations
+      ui_widgets.{c,h}# ActionBar, TabBar, Switch/Radio/SeekBar, AnalogClock, kinetic ListView
+      ui_kit.{c,h}    # unified App Toolkit (ui_page gesture/scroll controller, tiles, keys)
+      ui_shade.{c,h}  # AOSP 4.2 Quick Settings pull-down shade + live brightness SeekBar
+      ui_apps.c       # launcher app & screen ops dispatch table
+      ui.{c,h}        # SVC32 compositor core, back stack, Toast timer, ui_srv_* facade, 0 FPS idle
+      apps/app_*.c    # modular screens (home, drawer, settings, clock, sysmon, console, calc, touch, recents, lock)
+  tests/
+    test_mm.c         # host ASan/UBSan coalescing allocator & DMA pool tests
+    test_mmu.c        # host ASan/UBSan ARMv5 MMU descriptor & user-range tests
+    test_ui_host.c    # host UI compositor tests + PPM screenshot generator
 ```
 
 **Dependency direction (downward only):**
@@ -167,6 +181,14 @@ migration:
   `A4`/`RGB565+A4`), hardware bezel button navigation (no on-screen navbar),
   and event-driven `0 FPS` idle rendering inside the `SVC32` compositor via
   `dirty_bands`;
+- **Hardware-aware `ARM1176JZF-S` (`ARMv6KZ`) hot-path discipline (`AGENTS.md` §7.16):**
+  keep animations, scrolling physics, and 2D rendering strictly integer /
+  fixed-point (`Q8`/`Q12`/`Q16`) with zero `float`/`double`, hoist any
+  reciprocal division outside pixel/tick loops (no `SDIV`/`UDIV` on
+  `ARMv6KZ`), use 32-bit aligned `RGB565` SDRAM fills where contiguous, keep
+  `TIME_HZ = 250U` (`TIME_TICK_MS = 4 ms` exact shift-friendly tick) for
+  jitter-free `>= 60 FPS` (`16 ms`) bursts, and audit hot `.o` files with
+  `objdump` for `__aeabi_f*`/`__aeabi_*div`;
 
 - **Use only the IPC event model (`kernel/ipc.{c,h}`), with no poll loops in `kmain`:**
   do not add `<drv>_poll()` polling loops or manual `time_ticks()` checks in
@@ -182,8 +204,8 @@ migration:
   ARMv6T2/ARMv7 instructions (objdump over the ELF);
 - do not enable D-cache/MMU blindly; drain the write buffer before DMA
   (`c7,c10,4`, DSB does not exist on ARMv6KZ);
-- driver buffers (framebuffers, DMA) come from `kmalloc_aligned()` in
-  `kernel/mm` (`0x60100000..0x63E00000`, no free);
+- driver buffers (framebuffers, DMA) come from `kmalloc_aligned()` / `kmalloc_dma()`
+  in `kernel/mm` (`0x60100000..0x63CFFFFF` cached heap + `0x63E00000` DMA pool, with `kfree`/coalescing);
 - ISRs print and allocate nothing: only counter/ack in hardware; log output
   and heavy work happen in thread context;
 - hardware fact = address/doc reference in a comment; guess =

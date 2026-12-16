@@ -17,10 +17,10 @@ OBJDUMP := $(CROSS_COMPILE)objdump
 # Same flags as open_psi, plus -Werror (clean-build rule for this tree).
 ARCH_FLAGS := -mcpu=arm1176jzf-s -marm -march=armv6zk
 CPUFLAGS  := $(ARCH_FLAGS) -mfloat-abi=soft
-INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel \
+INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel -Isrc/ui \
              -Isrc/drivers/usb -Isrc/drivers/icu -Isrc/drivers/timer \
              -Isrc/drivers/lcd -Isrc/drivers/rtc -Isrc/drivers/kpd \
-             -Isrc/drivers/i2c -Isrc/drivers/tsp
+             -Isrc/drivers/i2c -Isrc/drivers/tsp -Isrc/drivers/pmu
 # Verbose debug logs & bring-up diagnostics (0=clean kernel logs, 1=verbose)
 DEBUG ?= 0
 # LCD bring-up staging: 0=probe only, 1=+CGU/DBI_CLC, 2=+DBI device_init,
@@ -50,17 +50,25 @@ _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
 
 # Layered sources (docs/ARCHITECTURE.md): arch -> platform -> drivers -> kernel.
 # Flat objects in build/ (basenames unique across layers); VPATH finds sources.
-VPATH := src/arch/arm1176 src/kernel src/drivers/usb src/drivers/icu \
+VPATH := src/arch/arm1176 src/kernel src/ui src/ui/sys src/ui/apps src/drivers/usb src/drivers/icu \
          src/drivers/timer src/drivers/lcd src/drivers/rtc src/drivers/kpd \
-         src/drivers/i2c src/drivers/tsp
+         src/drivers/i2c src/drivers/tsp src/drivers/pmu
 SRCS_S := src/arch/arm1176/start.S \
           src/arch/arm1176/ctx_switch.S \
           src/arch/arm1176/aeabi_div.S \
           src/arch/arm1176/exc_handlers.S \
           src/drivers/icu/icu_dispatch.S
+SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_widgets.c src/ui/ui_kit.c \
+           src/ui/ui_shade.c src/ui/ui_apps.c src/ui/ui.c \
+           src/ui/sys/sys_home.c src/ui/sys/sys_drawer.c \
+           src/ui/sys/sys_recents.c src/ui/sys/sys_lock.c \
+           src/ui/apps/app_settings.c src/ui/apps/app_clock.c \
+           src/ui/apps/app_sysmon.c src/ui/apps/app_console.c \
+           src/ui/apps/app_calc.c src/ui/apps/app_touch.c
 SRCS_C := src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
-          src/kernel/thread.c src/kernel/time.c src/kernel/mm.c src/kernel/mmu.c \
+          src/kernel/thread.c src/kernel/time.c src/kernel/pm.c src/kernel/mm.c src/kernel/mmu.c \
           src/kernel/panic.c src/kernel/shell.c src/kernel/syscall.c src/kernel/usrtest.c \
+          $(SRCS_UI) \
           src/drivers/usb/dwc2.c \
           src/drivers/icu/icu.c \
           src/drivers/timer/timer.c \
@@ -69,14 +77,21 @@ SRCS_C := src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
           src/drivers/rtc/rtc.c \
           src/drivers/kpd/kpd.c \
           src/drivers/i2c/i2c.c \
-          src/drivers/tsp/tsp.c
+          src/drivers/tsp/tsp.c \
+          src/drivers/pmu/pmu.c
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
-        $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o \
+        $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
         $(BUILD_DIR)/mm.o $(BUILD_DIR)/mmu.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/shell.o \
         $(BUILD_DIR)/syscall.o $(BUILD_DIR)/usrtest.o \
+        $(BUILD_DIR)/gfx.o $(BUILD_DIR)/ui_assets.o $(BUILD_DIR)/ui_widgets.o $(BUILD_DIR)/ui_kit.o \
+        $(BUILD_DIR)/ui_shade.o $(BUILD_DIR)/ui_apps.o $(BUILD_DIR)/ui.o \
+        $(BUILD_DIR)/sys_home.o $(BUILD_DIR)/sys_drawer.o \
+        $(BUILD_DIR)/sys_recents.o $(BUILD_DIR)/sys_lock.o \
+        $(BUILD_DIR)/app_settings.o $(BUILD_DIR)/app_clock.o $(BUILD_DIR)/app_sysmon.o \
+        $(BUILD_DIR)/app_console.o $(BUILD_DIR)/app_calc.o $(BUILD_DIR)/app_touch.o \
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
         $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o \
-        $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o
+        $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o $(BUILD_DIR)/pmu.o
 
 all: $(BUILD_DIR)/CatFishOS.bin
 
@@ -125,10 +140,26 @@ check: $(BUILD_DIR)/CatFishOS.elf
 dis: $(BUILD_DIR)/CatFishOS.elf
 	$(OBJDUMP) -d $<
 
+HOST_CC     ?= gcc
+HOST_CFLAGS := -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+               -DCATFISHOS_HOST_TEST $(INCDIRS)
+
+test: | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_mm.c src/kernel/mm.c -o $(BUILD_DIR)/test_mm
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_mmu.c src/kernel/mmu.c src/kernel/mm.c -o $(BUILD_DIR)/test_mmu
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_irq_storm.c src/drivers/usb/dwc2.c src/drivers/tsp/tsp.c src/drivers/i2c/i2c.c src/kernel/ipc.c src/kernel/mm.c -o $(BUILD_DIR)/test_irq_storm
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_pmu.c src/drivers/pmu/pmu.c -o $(BUILD_DIR)/test_pmu
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c $(SRCS_UI) -o $(BUILD_DIR)/test_ui_host
+	./$(BUILD_DIR)/test_mm
+	./$(BUILD_DIR)/test_mmu
+	./$(BUILD_DIR)/test_irq_storm
+	./$(BUILD_DIR)/test_pmu
+	cd . && ./$(BUILD_DIR)/test_ui_host
+
 clean:
 	rm -rf $(BUILD_DIR)
 
 DEPS := $(shell find $(BUILD_DIR) -name '*.d' 2>/dev/null)
 -include $(DEPS)
 
-.PHONY: all check dis clean step
+.PHONY: all check dis test clean step

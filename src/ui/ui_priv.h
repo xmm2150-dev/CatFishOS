@@ -1,0 +1,88 @@
+/*
+ * ui_priv.h - Internal OS compositor & SystemUI interfaces (NOT for apps).
+ *
+ * Included only by ui.c, ui_apps.c, ui_shade.c, and src/ui/sys/sys_*.c.
+ */
+#ifndef CATFISHOS_UI_PRIV_H
+#define CATFISHOS_UI_PRIV_H
+
+#include "ui_app_sdk.h"
+
+#define UI_FB_BYTES       ((size_t)UI_W * (size_t)UI_H * sizeof(uint16_t))
+#define UI_DOCK_H         48
+#define UI_DOCK_Y0        ((int16_t)(UI_H - UI_DOCK_H)) /* 272 */
+
+#define UI_CLOCK_CX       120
+#define UI_CLOCK_CY       122
+#define UI_CLOCK_R        46
+#define UI_BIG_CLK_CX     120
+#define UI_BIG_CLK_CY     146
+#define UI_BIG_CLK_R      64
+
+#define UI_ANIM_STEP_MS   16U   /* 62.5 FPS (4 ticks at TIME_HZ=250) */
+#define UI_TOAST_MS       1800U
+#define UI_TOAST_FADE_MS  200U
+#define UI_HOME_LONG_MS   500U
+#define UI_RECENTS_MAX    4U
+#define UI_THUMB_W        116U
+#define UI_THUMB_H        84U
+
+enum ui_screen {
+    UI_SCR_HOME = 0,
+    UI_SCR_DRAWER,
+    UI_SCR_SETTINGS,
+    UI_SCR_CLOCK,
+    UI_SCR_SYSMON,
+    UI_SCR_CONSOLE,
+    UI_SCR_CALC,
+    UI_SCR_TOUCH,
+    UI_SCR_RECENTS,
+    UI_SCR_LOCK,
+    UI_SCR_COUNT
+};
+
+/* Modular App Registry (manifest-driven; implemented in ui_apps.c) */
+uint32_t                      ui_app_count(void);
+const struct ui_app_manifest *ui_app_manifest_at(uint32_t idx);
+const struct ui_app_manifest *ui_app_find_by_id(const char *id);
+const struct ui_app_manifest *ui_app_for_screen(enum ui_screen scr);
+enum ui_screen                ui_app_screen(const struct ui_app_manifest *app);
+const struct ui_app_manifest *ui_dock_manifest_at(uint32_t slot);
+
+void ui_launch_app(uint8_t idx);
+void ui_launch_app_manifest(const struct ui_app_manifest *app);
+void ui_launch_app_id(const char *id);
+
+/* SystemUI screen descriptors */
+extern const struct ui_screen_ops g_ui_scr_home;
+extern const struct ui_screen_ops g_ui_scr_drawer;
+extern const struct ui_screen_ops g_ui_scr_recents;
+extern const struct ui_screen_ops g_ui_scr_lock;
+
+/* Standalone modular app manifests */
+extern const struct ui_app_manifest g_app_settings;
+extern const struct ui_app_manifest g_app_clock;
+extern const struct ui_app_manifest g_app_sysmon;
+extern const struct ui_app_manifest g_app_console;
+extern const struct ui_app_manifest g_app_calc;
+extern const struct ui_app_manifest g_app_touch;
+
+const struct ui_screen_ops *ui_get_screen_ops(enum ui_screen scr);
+
+/* Internal OS Compositor / SystemUI services */
+struct gfx_ctx *ui_ctx(void);
+void            ui_draw_wallpaper_band(int16_t y0, int16_t y1);
+void            ui_push_screen(enum ui_screen target);
+void            ui_go_home(void);
+void            ui_close_to_home(void);
+void            ui_open_lockscreen(void);
+void            ui_step_backlight(int delta);
+void            ui_settings_jump(int page_id);
+void            ui_srv_sleep_display(void);
+
+uint32_t                      ui_recent_count(void);
+enum ui_screen                ui_recent_get(uint32_t idx);
+const uint16_t               *ui_recent_thumb(uint32_t idx);
+void                          ui_recent_remove(uint32_t idx);
+
+#endif /* CATFISHOS_UI_PRIV_H */

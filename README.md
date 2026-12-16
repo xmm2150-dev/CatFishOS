@@ -21,6 +21,7 @@ Repository-wide hardware constraints: `AGENTS.md` in the repository root
 make -C dwdtoolsrc/CatFishOS            # build (quiet logs), artifact build/CatFishOS.bin
 make -C dwdtoolsrc/CatFishOS DEBUG=1    # build with verbose logs (klog_dbg + heartbeat)
 make -C dwdtoolsrc/CatFishOS check      # + forbidden-instruction scan (AGENTS §1/§7)
+make -C dwdtoolsrc/CatFishOS test       # host ASan/UBSan unit tests (mm, mmu, ui + PPMs)
 
 # terminal 1 (log, or -i for the interactive shell): waits for 058b:0041
 python3 dwdtoolsrc/CatFishOS/host/usb_log_reader.py -i
@@ -52,6 +53,8 @@ src/drivers/kpd/    kpd.{c,h} — keypad 0xE4200000 (2x2 matrix, pure ICU 71 -> 
 src/drivers/i2c/    i2c.{c,h} — GPIO bit-bang I2C master (TSP PCL 4/5, PMU PCL 8/44)
 src/drivers/tsp/    tsp.{c,h} — touchscreen (I2C 0x20, PMU VTOUCH_2.9V 0x25, EINT9/ICU 30 -> IPC_PORT_INPUT)
 src/kernel/         main.c, ipc.{c,h}, shell.{c,h}, log.{c,h}, time.{c,h}, mm.{c,h}, irq.h, panic.{c,h}
+src/ui/             gfx.{c,h}, ui_assets.{c,h}, ui_widgets.{c,h}, ui_apps.c, ui.{c,h}, ui_priv.h
+tests/              test_mm.c, test_mmu.c, test_ui_host.c (host ASan/UBSan + PPM render)
 host/               usb_log_reader.py — host log reader (EP 0x81) and shell client (-i, EP 0x02)
 ```
 
@@ -66,7 +69,7 @@ drivers do not depend on each other, interaction goes through
   the `.itcm` section (`VMA 0xFFFF0000`, `LMA` in SDRAM) holds the 64-byte
   `vector_table`, `icu_dispatcher` (`0xFFFF0040..0xFFFF0140`), and reserves
   `.itcm.text*` for latency-critical code; boot (`vec=ffff0000`), CAPCOM
-  100 Hz IRQ in `msleep()`, LCD/`fbcon`, and IPC worked on a live phone.
+  tick IRQ in `msleep()`, LCD/`fbcon`, and IPC worked on a live phone.
 - **ICU (`0xE0000000`) is clean and delivers real IRQs:** `0xE0000000..+0x14`
   is the SW trigger; enabling/disabling uses only the priority register
   `0xE0000050 + src*4`; EOI is `*0xE0000480 = 1`. CAPCOM0 channels `0..7`
@@ -74,9 +77,8 @@ drivers do not depend on each other, interaction goes through
 - **CAPCOM (`0xE4000000`) is calibrated on hardware:** in internal mode
   (`T0M=0`, `T0I=7`) counter `+0x40` advances at exactly `1/64` of the
   polling timer (`poll/cap40 = 64.0000`, which is `406.25 kHz` at 26 MHz);
-  at `delta=254` the measured value is exactly `dcap40 = 254.00/tick`
-  (`dpoll = 16256.00/tick`, `~1.6 kHz`). `CAPCOM_TICK_DELTA = 4063` is set
-  (`~100.0 Hz`, `10 ms` system tick).
+  initially calibrated at `100 Hz` (`delta=4063`), currently set to
+  `TIME_HZ = 250U` (`CAPCOM_TICK_DELTA = 1625`, `4.0 ms` exact tick).
 - **LCD + `fbcon` console (hardware-verified 2026-12-12):** DBI TX
   (`0xE1000000`) and `SMD` image output, 1-wire backlight `PCL 0x84`,
   battery sensor `PCL 0x90` (without a battery the backlight is blocked),

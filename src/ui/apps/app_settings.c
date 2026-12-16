@@ -1,0 +1,592 @@
+/*
+ * app_settings.c - AOSP Holo PreferenceActivity hierarchical Settings app.
+ *
+ * Uses `struct ui_page` so list scrolling, touch slop, ActionBar buttons,
+ * and slider drags run through the single shared ui_kit input engine.
+ */
+
+#include "ui_kit.h"
+
+#include <stddef.h>
+
+enum settings_page {
+    SET_MAIN = 0,
+    SET_DISPLAY,
+    SET_BATTERY,
+    SET_USB,
+    SET_INPUT,
+    SET_MEMORY,
+    SET_DATETIME,
+    SET_ABOUT,
+    SET_LICENSES
+};
+
+struct settings_cat {
+    enum settings_page        page;
+    const char               *title;
+    const struct gfx_icon_a4 *icon;
+};
+
+static const struct settings_cat s_set_cats[7] = {
+    { SET_DISPLAY,  "Display",            &g_ic_set_display },
+    { SET_BATTERY,  "Battery",            &g_ic_set_battery },
+    { SET_USB,      "USB & Connectivity", &g_ic_set_usb },
+    { SET_INPUT,    "Input & Touch",      &g_ic_set_input },
+    { SET_MEMORY,   "Storage & Memory",   &g_ic_set_storage },
+    { SET_DATETIME, "Date & Time",        &g_ic_set_time },
+    { SET_ABOUT,    "About CatFishOS",    &g_ic_set_about }
+};
+
+#define SET_HDR_H       22
+#define SET_CAT_H       44
+#define SET_MAIN_TOT_H  (SET_HDR_H + 4 * SET_CAT_H + SET_HDR_H + 3 * SET_CAT_H)
+
+static struct ui_page      s_set_pg;
+static uint8_t             s_set_init;
+static enum settings_page  s_set_page = SET_MAIN;
+static int16_t             s_set_main_scroll;
+static uint8_t             s_set_trans_active;
+static uint8_t             s_set_trans_closing;
+static enum settings_page  s_set_trans_bg = SET_MAIN;
+static enum settings_page  s_set_trans_sub = SET_MAIN;
+static uint32_t            s_set_trans_start_ms;
+static int16_t             s_set_trans_ox;
+
+static int16_t set_cat_rel_y(int idx) {
+    if (idx < 4) {
+        return (int16_t)(SET_HDR_H + idx * SET_CAT_H);
+    }
+    return (int16_t)(SET_HDR_H + 4 * SET_CAT_H + SET_HDR_H + (idx - 4) * SET_CAT_H);
+}
+
+static uint16_t settings_sub_rows(enum settings_page p) {
+    switch (p) {
+    case SET_DISPLAY:  return 7U;
+    case SET_BATTERY:  return 5U;
+    case SET_USB:      return 3U;
+    case SET_INPUT:    return 3U;
+    case SET_MEMORY:   return 4U;
+    case SET_DATETIME: return 4U;
+    case SET_ABOUT:    return 6U;
+    case SET_LICENSES: return 4U;
+    default:           return 7U;
+    }
+}
+
+static const char *settings_page_title(enum settings_page p) {
+    if (p == SET_MAIN) {
+        return "Settings";
+    }
+    if (p == SET_LICENSES) {
+        return "Open Source Licenses";
+    }
+    for (size_t i = 0U; i < 7U; i++) {
+        if (s_set_cats[i].page == p) {
+            return s_set_cats[i].title;
+        }
+    }
+    return "Settings";
+}
+
+static int settings_row_at(void *user, int16_t y) {
+    (void)user;
+    if (y < UI_CONTENT_Y0 || y >= UI_H) {
+        return -1;
+    }
+    if (s_set_page != SET_MAIN) {
+        return ui_list_row_at(&s_set_pg.list, y);
+    }
+    int32_t ry = (int32_t)(y - UI_CONTENT_Y0) + s_set_pg.list.scroll_y;
+    for (int i = 0; i < 7; i++) {
+        int16_t cy = set_cat_rel_y(i);
+        if (ry >= cy && ry < cy + SET_CAT_H) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void settings_init_list(enum settings_page p, int16_t restore_scroll) {
+    int16_t vh = (int16_t)(UI_H - UI_CONTENT_Y0);
+    if (p == SET_MAIN) {
+        ui_page_set_list(&s_set_pg, UI_CONTENT_Y0, vh, SET_CAT_H, 7U);
+        ui_list_set_max_scroll(&s_set_pg.list, (int16_t)(SET_MAIN_TOT_H - vh));
+        s_set_pg.slider_row = -1;
+    } else {
+        ui_page_set_list(&s_set_pg, UI_CONTENT_Y0, vh, UI_ROW_H, settings_sub_rows(p));
+        s_set_pg.slider_row = (p == SET_DISPLAY) ? 2 : -1;
+        s_set_pg.slider_x0 = 12;
+        s_set_pg.slider_w = 160;
+    }
+    if (restore_scroll > s_set_pg.list.max_scroll) {
+        restore_scroll = s_set_pg.list.max_scroll;
+    }
+    if (restore_scroll < 0) {
+        restore_scroll = 0;
+    }
+    s_set_pg.list.scroll_y = restore_scroll;
+}
+
+static void settings_open_page(enum settings_page p, int animate) {
+    enum settings_page prev = s_set_page;
+    if (prev == SET_MAIN && p != SET_MAIN) {
+        s_set_main_scroll = s_set_pg.list.scroll_y;
+    }
+    s_set_page = p;
+    s_set_pg.title = settings_page_title(p);
+    ui_page_reset_hot(&s_set_pg);
+    settings_init_list(p, (p == SET_MAIN) ? s_set_main_scroll : 0);
+
+    if (animate && prev != p) {
+        int closing = (p == SET_MAIN || (prev == SET_LICENSES && p == SET_ABOUT)) ? 1 : 0;
+        s_set_trans_active = 1U;
+        s_set_trans_closing = (uint8_t)closing;
+        s_set_trans_bg = closing ? p : prev;
+        s_set_trans_sub = closing ? prev : p;
+        s_set_trans_start_ms = ui_srv_uptime_ms();
+        s_set_trans_ox = s_set_trans_closing ? 0 : UI_W;
+        ui_request_anim();
+    } else {
+        s_set_trans_active = 0U;
+        s_set_trans_ox = 0;
+    }
+    ui_request_render();
+}
+
+static void settings_on_row_tap(void *user, int row) {
+    (void)user;
+    if (s_set_page == SET_MAIN) {
+        if (row >= 0 && row < 7) {
+            settings_open_page(s_set_cats[row].page, 1);
+        }
+        return;
+    }
+    if (s_set_page == SET_DISPLAY) {
+        if (row == 0) {
+            ui_set_theme(UI_THEME_GINGERBREAD);
+        } else if (row == 1) {
+            ui_set_theme(UI_THEME_HOLO);
+        } else if (row == 3) {
+            struct ui_sys_stats st;
+            ui_srv_get_stats(&st);
+            static const uint32_t k_dim_opts[5] = { 10000U, 15000U, 20000U, 30000U, 0U };
+            uint32_t next_dim = 0U;
+            int found = -1;
+            for (int i = 0; i < 5; i++) {
+                if (st.auto_dim_ms == k_dim_opts[i]) {
+                    found = i;
+                    break;
+                }
+            }
+            for (int step = 1; step <= 5; step++) {
+                uint32_t cand = k_dim_opts[(found + step) % 5];
+                if (cand == 0U || st.auto_sleep_ms == 0U || cand < st.auto_sleep_ms) {
+                    next_dim = cand;
+                    break;
+                }
+            }
+            ui_srv_set_auto_dim_ms(next_dim);
+        } else if (row == 4) {
+            struct ui_sys_stats st;
+            ui_srv_get_stats(&st);
+            uint32_t next_ms = (st.auto_sleep_ms == 15000U) ? 30000U
+                             : ((st.auto_sleep_ms == 30000U) ? 60000U
+                             : ((st.auto_sleep_ms == 60000U) ? 0U : 15000U));
+            ui_srv_set_auto_sleep_ms(next_ms);
+        }
+    } else if (s_set_page == SET_BATTERY && row == 2) {
+        struct ui_sys_stats st;
+        ui_srv_get_stats(&st);
+        ui_srv_set_charging(st.chg_user_off ? 1 : 0);
+    } else if (s_set_page == SET_ABOUT && row == 5) {
+        settings_open_page(SET_LICENSES, 1);
+        return;
+    }
+    ui_request_render();
+}
+
+static void settings_on_act(void *user, int hit_id) {
+    (void)user;
+    if (hit_id == UI_ACT_HIT_1) {
+        ui_request_render();
+    }
+}
+
+static int settings_on_back_cb(void *user) {
+    (void)user;
+    if (s_set_page == SET_LICENSES) {
+        settings_open_page(SET_ABOUT, 1);
+        return 1;
+    }
+    if (s_set_page != SET_MAIN) {
+        settings_open_page(SET_MAIN, 1);
+        return 1;
+    }
+    return 0;
+}
+
+static void settings_on_slider(void *user, int row, uint8_t pct, int commit) {
+    (void)user;
+    (void)row;
+    ui_set_backlight_live(pct, commit);
+}
+
+static void settings_on_reset(void) {
+    s_set_init = 0U;
+    s_set_main_scroll = 0;
+    s_set_trans_active = 0U;
+    s_set_trans_ox = 0;
+    s_set_page = SET_MAIN;
+    ui_page_init(&s_set_pg, "Settings", 1, NULL, &g_ic_menu_refresh);
+    s_set_pg.icon = &g_ic_app_settings;
+    s_set_pg.on_row_at = settings_row_at;
+    s_set_pg.on_row_tap = settings_on_row_tap;
+    s_set_pg.on_act = settings_on_act;
+    s_set_pg.on_back = settings_on_back_cb;
+    s_set_pg.on_slider = settings_on_slider;
+    settings_init_list(SET_MAIN, 0);
+}
+
+static void settings_on_enter(void) {
+    if (!s_set_init) {
+        s_set_init = 1U;
+        s_set_main_scroll = 0;
+        settings_open_page(SET_MAIN, 0);
+    } else {
+        s_set_trans_active = 0U;
+        s_set_trans_ox = 0;
+        ui_page_reset_hot(&s_set_pg);
+    }
+}
+
+static void settings_on_command(int cmd, int arg) {
+    if (cmd == UI_CMD_SETTINGS_JUMP &&
+        arg >= (int)SET_MAIN && arg <= (int)SET_LICENSES) {
+        s_set_init = 1U;
+        settings_open_page((enum settings_page)arg, 0);
+    }
+}
+
+static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll_y) {
+    struct ui_sys_stats st;
+    ui_srv_get_stats(&st);
+    uint32_t hh = 0U, mm = 0U, ss = 0U;
+    ui_srv_get_hms(&hh, &mm, &ss, NULL);
+
+    int16_t ybase = (int16_t)(UI_CONTENT_Y0 - scroll_y);
+    ui_draw_section_header(ctx, ox, ybase, "DEVICE");
+
+    char sub[40];
+    size_t pos;
+    for (int i = 0; i < 7; i++) {
+        if (i == 4) {
+            ui_draw_section_header(ctx, ox, (int16_t)(ybase + 198), "SYSTEM");
+        }
+        int16_t ry = (int16_t)(ybase + set_cat_rel_y(i));
+        if (ry + SET_CAT_H <= UI_CONTENT_Y0 || ry >= UI_H) {
+            continue;
+        }
+        pos = 0U;
+        if (i == 0) {
+            ui_fmt_str(sub, sizeof(sub), &pos,
+                       (ui_theme_id_cur() == UI_THEME_HOLO) ? "Holo Dark, " : "Gingerbread, ");
+            ui_fmt_u32(sub, sizeof(sub), &pos, ui_get_backlight());
+            ui_fmt_ch(sub, sizeof(sub), &pos, '%');
+        } else if (i == 1) {
+            if (st.battery_valid) {
+                ui_fmt_u32(sub, sizeof(sub), &pos, st.battery_pct);
+                ui_fmt_str(sub, sizeof(sub), &pos, "% | ");
+                ui_fmt_u32(sub, sizeof(sub), &pos, st.battery_mv);
+                ui_fmt_str(sub, sizeof(sub), &pos, " mV");
+                if (st.charging) {
+                    ui_fmt_str(sub, sizeof(sub), &pos, " | Charging");
+                }
+            } else {
+                ui_fmt_str(sub, sizeof(sub), &pos,
+                           st.battery_ok ? "Battery --%" : "No battery");
+            }
+        } else if (i == 2) {
+            ui_fmt_str(sub, sizeof(sub), &pos,
+                       st.usb_cfg ? "USB connected" : "Disconnected");
+        } else if (i == 3) {
+            ui_fmt_str(sub, sizeof(sub), &pos, "Touchscreen & keys");
+        } else if (i == 4) {
+            ui_fmt_u32(sub, sizeof(sub), &pos, st.mm_free_bytes >> 20);
+            ui_fmt_str(sub, sizeof(sub), &pos, " MiB RAM free");
+        } else if (i == 5) {
+            ui_fmt_2d(sub, sizeof(sub), &pos, hh);
+            ui_fmt_ch(sub, sizeof(sub), &pos, ':');
+            ui_fmt_2d(sub, sizeof(sub), &pos, mm);
+            ui_fmt_ch(sub, sizeof(sub), &pos, ':');
+            ui_fmt_2d(sub, sizeof(sub), &pos, ss);
+        } else {
+            ui_fmt_str(sub, sizeof(sub), &pos, "CatFishOS 0.2 | GT-S5222");
+        }
+        ui_draw_icon_row(ctx, ox, ry, SET_CAT_H, s_set_cats[i].icon,
+                         s_set_cats[i].title, sub, s_set_pg.list.hot_row == i, 1);
+    }
+}
+
+static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, int16_t ox) {
+    const struct ui_theme *t = ui_theme_cur();
+    gfx_set_clip(ctx, ox, UI_STATUSBAR_H, UI_W, UI_H);
+    ui_draw_actionbar(ctx, ox, 0, settings_page_title(page),
+                      (page == SET_MAIN) ? &g_ic_app_settings : NULL,
+                      1, NULL, &g_ic_menu_refresh,
+                      (page == s_set_page) ? s_set_pg.act_hot : UI_ACT_HIT_NONE);
+
+    gfx_set_clip(ctx, ox, UI_CONTENT_Y0, UI_W, UI_H);
+    gfx_fill_rect(ctx, ox, UI_CONTENT_Y0, UI_W, (int16_t)(UI_H - UI_CONTENT_Y0), t->bg);
+
+    struct ui_sys_stats st;
+    ui_srv_get_stats(&st);
+    char l0[48], r0[16];
+    size_t pos;
+    uint8_t bl = ui_get_backlight();
+    enum ui_theme_id tid = ui_theme_id_cur();
+
+    if (page == SET_MAIN) {
+        int16_t sy = (s_set_page == SET_MAIN) ? s_set_pg.list.scroll_y : s_set_main_scroll;
+        settings_render_main(ctx, ox, sy);
+    } else if (page == SET_DISPLAY) {
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Gingerbread",
+                         "Android 2.3 green accent", NULL,
+                         tid == UI_THEME_GINGERBREAD, UI_ROW_RADIO, tid == UI_THEME_GINGERBREAD);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Holo Dark",
+                         "Android 4.x cyan accent", NULL,
+                         tid == UI_THEME_HOLO, UI_ROW_RADIO, tid == UI_THEME_HOLO);
+        pos = 0U;
+        ui_fmt_u32(r0, sizeof(r0), &pos, bl);
+        ui_fmt_ch(r0, sizeof(r0), &pos, '%');
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Brightness", NULL, r0, 0, UI_ROW_SLIDER, bl);
+
+        pos = 0U;
+        if (st.auto_dim_ms == 0U) {
+            ui_fmt_str(r0, sizeof(r0), &pos, "OFF");
+        } else {
+            ui_fmt_u32(r0, sizeof(r0), &pos, st.auto_dim_ms / 1000U);
+            ui_fmt_ch(r0, sizeof(r0), &pos, 's');
+        }
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Screen Dim Timeout",
+                         "Dim backlight before sleep", r0, st.auto_dim_ms > 0U, UI_ROW_PLAIN, 0);
+
+        pos = 0U;
+        if (st.auto_sleep_ms == 0U) {
+            ui_fmt_str(r0, sizeof(r0), &pos, "OFF");
+        } else {
+            ui_fmt_u32(r0, sizeof(r0), &pos, st.auto_sleep_ms / 1000U);
+            ui_fmt_ch(r0, sizeof(r0), &pos, 's');
+        }
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Screen Sleep Timeout",
+                         "Auto-sleep on inactivity", r0, st.auto_sleep_ms > 0U, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Wallpaper",
+                         (tid == UI_THEME_HOLO) ? "Holo Bokeh" : "Nexus Stripes",
+                         NULL, 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "Display Panel",
+                         "240x320 QVGA LCD", NULL, 0, UI_ROW_PLAIN, 0);
+    } else if (page == SET_BATTERY) {
+        if (st.battery_valid) {
+            pos = 0U;
+            ui_fmt_u32(l0, sizeof(l0), &pos, st.battery_mv);
+            ui_fmt_str(l0, sizeof(l0), &pos, " mV");
+            pos = 0U;
+            ui_fmt_u32(r0, sizeof(r0), &pos, st.battery_pct);
+            ui_fmt_ch(r0, sizeof(r0), &pos, '%');
+            ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Battery Level",
+                             l0, r0, st.battery_ok, UI_ROW_PROGRESS, (int)st.battery_pct);
+        } else {
+            ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Battery Level",
+                             st.battery_ok ? "Measuring voltage..." : "No battery",
+                             st.battery_ok ? "--%" : "NONE",
+                             st.battery_ok, UI_ROW_PLAIN, 0);
+        }
+
+        const char *chg_src = "Not connected";
+        if (st.charger_type == 1U) {
+            chg_src = "USB";
+        } else if (st.charger_type == 2U) {
+            chg_src = "AC Adapter";
+        } else if (st.charger_type == 3U) {
+            chg_src = "Accessory";
+        } else if (st.charger_type == 4U) {
+            chg_src = "Car Kit";
+        }
+        const char *chg_badge = st.charge_full ? "FULL" : (st.charging ? "CHG" : "OFF");
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Charger Status",
+                         chg_src, chg_badge,
+                         (st.charging || st.charge_full) ? 1 : 0, UI_ROW_PLAIN, 0);
+
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "USB Charging",
+                         st.chg_user_off ? "Paused by user" : "Charging enabled",
+                         NULL, st.charging, UI_ROW_TOGGLE, st.chg_user_off ? 0 : 1);
+
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Battery Health",
+                         st.battery_ok ? "Good (Li-Ion)" : "No battery detected",
+                         st.battery_ok ? "GOOD" : "NONE",
+                         st.battery_ok, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Power Management",
+                         st.pmu_present ? "MAX8985 PMIC" : "Not detected",
+                         st.pmu_present ? "ON" : "OFF",
+                         st.pmu_present, UI_ROW_PLAIN, 0);
+    } else if (page == SET_USB) {
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "USB Connection",
+                         st.usb_cfg ? "USB cable connected" : "Disconnected",
+                         st.usb_cfg ? "ON" : "OFF", st.usb_cfg, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "USB Role",
+                         st.usb_cfg ? "Data & Charging" : "Standby",
+                         st.usb_cfg ? "ACTIVE" : "IDLE", st.usb_cfg, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "USB Controller",
+                         "USB 2.0 OTG",
+                         st.dwc2_irq_on ? "ON" : "OFF", st.dwc2_irq_on, UI_ROW_PLAIN, 0);
+    } else if (page == SET_INPUT) {
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Touchscreen",
+                         st.tsp_present ? "Capacitive multi-touch" : "Unavailable",
+                         st.tsp_present ? "ON" : "OFF", st.tsp_present, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Hardware Keys",
+                         "Home, Power, Volume Up/Down", "ON", 1, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Touch Keys",
+                         "Menu (Left), Back (Right)", "ON", 1, UI_ROW_PLAIN, 0);
+    } else if (page == SET_MEMORY) {
+        uint32_t tot_k = st.mm_total_bytes >> 10;
+        int ram_pct = (tot_k > 0U)
+                    ? (int)(((st.mm_used_bytes >> 10) * 100U) / tot_k) : 0;
+        pos = 0U;
+        ui_fmt_u32(r0, sizeof(r0), &pos, st.mm_free_bytes >> 20);
+        ui_fmt_str(r0, sizeof(r0), &pos, " MiB");
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Heap RAM Free", NULL, r0, 0,
+                         UI_ROW_PROGRESS, ram_pct);
+
+        int dma_pct = (st.dma_total_bytes > 0U)
+                    ? (int)((st.dma_used_bytes * 100U) / st.dma_total_bytes) : 0;
+        pos = 0U;
+        ui_fmt_u32(r0, sizeof(r0), &pos, st.dma_free_bytes >> 10);
+        ui_fmt_str(r0, sizeof(r0), &pos, " KiB");
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "DMA Pool Free", NULL, r0, 0,
+                         UI_ROW_PROGRESS, dma_pct);
+
+        pos = 0U;
+        ui_fmt_u32(l0, sizeof(l0), &pos, st.mm_allocs);
+        ui_fmt_str(l0, sizeof(l0), &pos, " live allocations");
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Kernel Memory",
+                         l0, "OK", 1, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "NVRAM Protection",
+                         "Calibration & IMEI locked", "LOCKED", 1, UI_ROW_PLAIN, 0);
+    } else if (page == SET_DATETIME) {
+        uint32_t hh = 0U, mm = 0U, ss = 0U, sub = 0U;
+        ui_srv_get_hms(&hh, &mm, &ss, &sub);
+        pos = 0U;
+        ui_fmt_2d(l0, sizeof(l0), &pos, hh);
+        ui_fmt_ch(l0, sizeof(l0), &pos, ':');
+        ui_fmt_2d(l0, sizeof(l0), &pos, mm);
+        ui_fmt_ch(l0, sizeof(l0), &pos, ':');
+        ui_fmt_2d(l0, sizeof(l0), &pos, ss);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "System Time", l0, NULL, 1, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Clock Source", "32.768 kHz RTC",
+                         NULL, 0, UI_ROW_PLAIN, 0);
+        pos = 0U;
+        ui_fmt_u32(l0, sizeof(l0), &pos, st.uptime_ms / 1000U);
+        ui_fmt_str(l0, sizeof(l0), &pos, " s");
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "System Uptime", l0, NULL, 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "System Tick", "250 Hz (4 ms)",
+                         NULL, 0, UI_ROW_PLAIN, 0);
+    } else if (page == SET_ABOUT) {
+        struct ui_thread_snap th[UI_THREAD_MAX_SNAP];
+        uint32_t nth = ui_srv_get_threads(th, UI_THREAD_MAX_SNAP);
+        char cpu_line[40];
+        pos = 0U;
+        ui_fmt_str(cpu_line, sizeof(cpu_line), &pos, "ARM1176JZF-S (");
+        ui_fmt_u32(cpu_line, sizeof(cpu_line), &pos, st.cpu_mhz);
+        ui_fmt_str(cpu_line, sizeof(cpu_line), &pos, " MHz)");
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "OS Version",
+                         "CatFishOS 0.2", NULL, 1, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Model",
+                         "Samsung GT-S5222", NULL, 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Processor",
+                         cpu_line, NULL, 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Memory Protection",
+                         "MMU SVC32 / USR32", NULL, 0, UI_ROW_PLAIN, 0);
+        pos = 0U;
+        ui_fmt_u32(l0, sizeof(l0), &pos, nth);
+        ui_fmt_str(l0, sizeof(l0), &pos, " active threads");
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Kernel Scheduler", l0, NULL, 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Open Source Licenses",
+                         "GPLv3 & Apache 2.0", ">", 0, UI_ROW_PLAIN, 0);
+    } else {
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "CatFishOS Kernel & Drivers",
+                         "GNU GPLv3", NULL, 1, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "System Apps & UI Toolkit",
+                         "GNU GPLv3", NULL, 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "AOSP Icons & Drawables",
+                         "Apache License 2.0 (AOSP)", NULL, 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Roboto Font Family",
+                         "Apache License 2.0 (AOSP)", NULL, 0, UI_ROW_PLAIN, 0);
+    }
+
+    if (page == s_set_page) {
+        ui_list_draw_chrome(ctx, ox, &s_set_pg.list);
+    }
+    gfx_reset_clip(ctx);
+}
+
+static void settings_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
+    (void)oy;
+    if (s_set_trans_active) {
+        if (s_set_trans_ox > 0) {
+            settings_render_page(ctx, s_set_trans_bg, ox);
+        }
+        settings_render_page(ctx, s_set_trans_sub, (int16_t)(ox + s_set_trans_ox));
+    } else {
+        settings_render_page(ctx, s_set_page, ox);
+    }
+}
+
+static int settings_on_input(const struct ipc_msg *msg) {
+    return ui_page_handle_input(&s_set_pg, msg);
+}
+
+static int settings_on_back(void) {
+    return settings_on_back_cb(NULL);
+}
+
+static int settings_on_anim(uint32_t now_ms) {
+    int more = ui_page_anim(&s_set_pg);
+    if (s_set_trans_active) {
+        uint32_t el = now_ms - s_set_trans_start_ms;
+        uint32_t p = (el >= UI_TRANS_MS) ? 256U : ((el * 328U) >> 8);
+        if (p > 256U) {
+            p = 256U;
+        }
+        uint32_t eq = ui_ease_out_q8(p);
+        s_set_trans_ox = s_set_trans_closing
+                       ? (int16_t)((UI_W * (int32_t)eq) >> 8)
+                       : (int16_t)(UI_W - ((UI_W * (int32_t)eq) >> 8));
+        if (p >= 256U) {
+            s_set_trans_active = 0U;
+            s_set_trans_ox = 0;
+        } else {
+            more = 1;
+        }
+        ui_request_render();
+    }
+    return more;
+}
+
+static void settings_on_tick_1s(void) {
+    if (s_set_page == SET_MAIN || s_set_page == SET_BATTERY ||
+        s_set_page == SET_USB || s_set_page == SET_INPUT ||
+        s_set_page == SET_DATETIME || s_set_page == SET_MEMORY ||
+        s_set_page == SET_ABOUT) {
+        ui_request_render();
+    }
+}
+
+static const struct ui_screen_ops s_settings_ops = {
+    "Settings", settings_on_enter, settings_on_reset, settings_on_render,
+    settings_on_input, settings_on_back, settings_on_anim, settings_on_tick_1s,
+    settings_on_command
+};
+
+const struct ui_app_manifest g_app_settings = {
+    "org.catfishos.settings", "Settings", UI_APP_CAT_SYSTEM, &g_ic_app_settings,
+    &s_settings_ops
+};

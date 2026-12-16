@@ -1,0 +1,665 @@
+/*
+ * test_ui_host.c - Host UI compositor test suite & PPM screenshot generator.
+ */
+#include "ui.h"
+#include "ui_priv.h"
+#include "ui_shade.h"
+#include "dwc2.h"
+#include "ipc.h"
+#include "kpd.h"
+#include "lcd.h"
+#include "log.h"
+#include "mm.h"
+#include "pmu.h"
+#include "rtc.h"
+#include "thread.h"
+#include "time.h"
+#include "tsp.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------- Minimal Host Stubs for Kernel & Drivers ---------- */
+
+static uint16_t g_fb[LCD_WIDTH * LCD_HEIGHT];
+static uint32_t g_now_ms = 1000U;
+static uint8_t  g_bl_hw = 100U;
+static uint32_t g_bl_calls;
+static uint32_t g_present_calls;
+static int      g_lcd_sleeping;
+static int      g_lcd_on = 1;
+
+struct sim_timer {
+    int           used;
+    ipc_port_t    port;
+    uint32_t      period_ms;
+    uint32_t      next_ms;
+    int           periodic;
+    uint32_t      cookie;
+    uint32_t      id;
+};
+
+static struct sim_timer g_timers[16];
+static ipc_handler_t    g_timer_cb;
+static void            *g_timer_ctx;
+static uint32_t         g_next_tid = 1U;
+
+uint16_t *lcd_framebuffer(void) { return g_fb; }
+void lcd_mark_dirty(uint16_t y0, uint16_t y1) { (void)y0; (void)y1; }
+int lcd_present(void) { g_present_calls++; return 0; }
+int lcd_battery_present(void) { return 1; }
+int lcd_set_backlight(uint8_t pct) { g_bl_hw = pct; g_bl_calls++; return 0; }
+int lcd_sleep(int enter) { g_lcd_sleeping = enter; return 0; }
+int lcd_display_on(int on) { g_lcd_on = on; return 0; }
+void lcd_get_dma_stats(uint32_t *irq_cnt, uint32_t *wfi_cnt, int *irq_enabled) {
+    if (irq_cnt) *irq_cnt = 42U;
+    if (wfi_cnt) *wfi_cnt = 42U;
+    if (irq_enabled) *irq_enabled = 1;
+}
+
+int usb_is_configured(void) { return 1; }
+int dwc2_irq_is_enabled(void) { return 1; }
+uint32_t dwc2_irq_count(void) { return 88U; }
+uint32_t kpd_irq_count(void) { return 4U; }
+uint32_t icu_total_irqs(void) { return 512U; }
+uint8_t  time_cpu_load_pct(void) { return 14U; }
+uint32_t time_cpu_khz(void) { return 208000U; }
+uint32_t rtc_subsec(void) { return 0x4000U; }
+void rtc_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss) {
+    if (hh) *hh = 14U;
+    if (mm) *mm = 35U;
+    if (ss) *ss = (g_now_ms / 1000U) % 60U;
+}
+uint32_t uptime_ms(void) { return g_now_ms; }
+
+void *kmalloc_aligned(size_t size, size_t align) {
+    (void)align;
+    return malloc(size);
+}
+size_t mm_free_bytes(void) { return 60U * 1024U * 1024U; }
+size_t mm_total_bytes(void) { return 62U * 1024U * 1024U; }
+size_t mm_used_bytes(void) { return 2U * 1024U * 1024U; }
+uint32_t mm_alloc_count(void) { return 12U; }
+size_t mm_dma_free_bytes(void) { return 900U * 1024U; }
+size_t mm_dma_total_bytes(void) { return 1024U * 1024U; }
+size_t mm_dma_used_bytes(void) { return 124U * 1024U; }
+
+static int      g_tsp_irq_en = 1;
+static uint8_t  g_pmu_user_off = 0U;
+
+void tsp_irq_enable(int on) { g_tsp_irq_en = on ? 1 : 0; }
+
+void pmu_get_state(struct pmu_state *out) {
+    memset(out, 0, sizeof(*out));
+    out->present = 1U;
+    out->dev_id = 0x88U;
+    out->chip_id = 0x88U;
+    out->battery_ok = 1U;
+    out->charger_type = (uint8_t)PMU_CHG_USB;
+    out->charging = g_pmu_user_off ? 0U : 1U;
+    out->user_disabled = g_pmu_user_off;
+    out->vbat_valid = 1U;
+    out->vbat_mv = 3920U;
+    out->battery_pct = 78U;
+}
+
+int pmu_set_user_charge(int enable) {
+    g_pmu_user_off = enable ? 0U : 1U;
+    return PMU_OK;
+}
+
+void tsp_get_state(struct tsp_state *out) {
+    memset(out, 0, sizeof(*out));
+    out->present = 1U;
+    out->powered = 1U;
+    out->x = 120U;
+    out->y = 160U;
+    out->samples = 77U;
+}
+
+uint32_t thread_list(struct thread_info *out, uint32_t max_entries) {
+    if (out == NULL || max_entries < 2U) return 0U;
+    memset(out, 0, sizeof(*out) * 2U);
+    out[0].id = 1U; out[0].state = THREAD_RUNNING; out[0].prio = 1U;
+    snprintf(out[0].name, sizeof(out[0].name), "main");
+    out[0].switches = 123U;
+    out[1].id = 2U; out[1].state = THREAD_READY; out[1].prio = 3U; out[1].is_user = 1U;
+    snprintf(out[1].name, sizeof(out[1].name), "usr_app");
+    out[1].switches = 17U;
+    return 2U;
+}
+
+const char *thread_state_name(uint8_t state) {
+    switch (state) {
+    case THREAD_RUNNING: return "RUN";
+    case THREAD_READY:   return "RDY";
+    default:             return "BLK";
+    }
+}
+
+void ipc_get_stats(struct ipc_stats *out) {
+    memset(out, 0, sizeof(*out));
+    out->sent = 321U;
+    out->dispatched = 320U;
+    out->wfi_sleeps = 190U;
+}
+
+int ipc_port_alloc(const char *name, ipc_port_t *out_port) {
+    (void)name;
+    *out_port = 10U;
+    return IPC_OK;
+}
+int ipc_port_bind(ipc_port_t port, ipc_handler_t handler, void *ctx) {
+    (void)port;
+    g_timer_cb = handler;
+    g_timer_ctx = ctx;
+    return IPC_OK;
+}
+int ipc_timer_add(ipc_port_t dst, uint32_t delay_ms, int periodic,
+                  uint32_t cookie, uint32_t *out_id) {
+    for (size_t i = 0U; i < 16U; i++) {
+        if (!g_timers[i].used) {
+            g_timers[i].used = 1;
+            g_timers[i].port = dst;
+            g_timers[i].period_ms = delay_ms;
+            g_timers[i].next_ms = g_now_ms + delay_ms;
+            g_timers[i].periodic = periodic;
+            g_timers[i].cookie = cookie;
+            g_timers[i].id = g_next_tid++;
+            if (out_id) *out_id = g_timers[i].id;
+            return IPC_OK;
+        }
+    }
+    return IPC_ERR_FULL;
+}
+int ipc_timer_cancel(uint32_t timer_id) {
+    for (size_t i = 0U; i < 16U; i++) {
+        if (g_timers[i].used && g_timers[i].id == timer_id) {
+            g_timers[i].used = 0;
+            return IPC_OK;
+        }
+    }
+    return IPC_OK;
+}
+
+static uint32_t g_log_seq = 1U;
+
+uint32_t log_write_seq(void) { return g_log_seq; }
+
+uint32_t log_copy_tail(char *dst, uint32_t cap) {
+    static const char sample1[] =
+        "[BOOT] CatFishOS ready (vec=ffff0000, mmu=1, dc=1)\n"
+        "[LCD] GRA RGB565 DMA 240x320 (83 FPS, ICU 99)\n"
+        "[RTC] ready (osc32k 32.768 kHz)\n"
+        "[KPD] ICU 71 ready (4 buttons)\n"
+        "[TSP] fw=9 EINT9/ICU 30 + bezel 0xA0\n"
+        "[UI] Modular Gingerbread/Holo compositor active\n";
+    static const char sample2[] =
+        "[BOOT] CatFishOS ready (vec=ffff0000, mmu=1, dc=1)\n"
+        "[LCD] GRA RGB565 DMA 240x320 (83 FPS, ICU 99)\n"
+        "[RTC] ready (osc32k 32.768 kHz)\n"
+        "[KPD] ICU 71 ready (4 buttons)\n"
+        "[TSP] fw=9 EINT9/ICU 30 + bezel 0xA0\n"
+        "[UI] Modular Gingerbread/Holo compositor active\n"
+        "[USB] cable disconnected (SUSP)\n";
+    const char *s = (g_log_seq > 1U) ? sample2 : sample1;
+    uint32_t len = (uint32_t)strlen(s);
+    if (len >= cap) len = cap - 1U;
+    memcpy(dst, s, len);
+    dst[len] = '\0';
+    return len;
+}
+
+void klogf(const char *fmt, ...) { (void)fmt; }
+
+/* ---------- Test Helpers ---------- */
+
+static void step_time(uint32_t delta_ms) {
+    uint32_t target = g_now_ms + delta_ms;
+    while (g_now_ms < target) {
+        g_now_ms += 4U;
+        for (size_t i = 0U; i < 16U; i++) {
+            if (g_timers[i].used && (int32_t)(g_now_ms - g_timers[i].next_ms) >= 0) {
+                struct ipc_msg m;
+                memset(&m, 0, sizeof(m));
+                m.type = IPC_MSG_TIMER_ALARM;
+                m.arg[0] = g_timers[i].id;
+                m.arg[1] = g_timers[i].cookie;
+                if (g_timers[i].periodic) {
+                    g_timers[i].next_ms += g_timers[i].period_ms;
+                } else {
+                    g_timers[i].used = 0;
+                }
+                if (g_timer_cb != NULL) {
+                    g_timer_cb(&m, g_timer_ctx);
+                }
+            }
+        }
+    }
+}
+
+static void send_touch(uint32_t type, int16_t x, int16_t y) {
+    struct ipc_msg m;
+    memset(&m, 0, sizeof(m));
+    m.type = type;
+    m.arg[0] = (uint32_t)(uint16_t)x;
+    m.arg[1] = (uint32_t)(uint16_t)y;
+    ui_handle_input(&m);
+}
+
+static void tap(int16_t x, int16_t y) {
+    send_touch(IPC_MSG_TOUCH_DOWN, x, y);
+    send_touch(IPC_MSG_TOUCH_UP, x, y);
+}
+
+static void send_key(uint32_t type, uint32_t key) {
+    struct ipc_msg m;
+    memset(&m, 0, sizeof(m));
+    m.type = type;
+    m.arg[0] = key;
+    ui_handle_input(&m);
+}
+
+static void save_ppm(const char *path) {
+    FILE *f = fopen(path, "wb");
+    assert(f != NULL);
+    fprintf(f, "P6\n%u %u\n255\n", LCD_WIDTH, LCD_HEIGHT);
+    uint32_t non_black = 0U;
+    for (uint32_t i = 0U; i < LCD_WIDTH * LCD_HEIGHT; i++) {
+        uint16_t c = g_fb[i];
+        if (c != 0U) non_black++;
+        uint8_t r = (uint8_t)(((c >> 11) & 0x1FU) * 255U / 31U);
+        uint8_t g = (uint8_t)(((c >> 5) & 0x3FU) * 255U / 63U);
+        uint8_t b = (uint8_t)((c & 0x1FU) * 255U / 31U);
+        fputc(r, f);
+        fputc(g, f);
+        fputc(b, f);
+    }
+    fclose(f);
+    assert(non_black > 5000U);
+}
+
+static int active_anim_timer_exists(void) {
+    for (size_t i = 0U; i < 16U; i++) {
+        if (g_timers[i].used && g_timers[i].cookie == 0x55490002U) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int main(void) {
+    assert(ui_init() == 0);
+    assert(ui_is_active() == 1);
+    save_ppm("build/ui_home_gb.ppm");
+
+    ui_set_theme(UI_THEME_HOLO);
+    save_ppm("build/ui_home_holo.ppm");
+
+    extern int ui_home_is_on_p0(void);
+
+    /* 0. Symmetric Home Page 0 <-> Page 1 50px swipe */
+    assert(ui_home_is_on_p0() == 1);
+    send_touch(IPC_MSG_TOUCH_DOWN, 180, 140);
+    send_touch(IPC_MSG_TOUCH_MOVE, 130, 140);
+    send_touch(IPC_MSG_TOUCH_UP, 130, 140); /* -50 px */
+    step_time(260U);
+    assert(ui_home_is_on_p0() == 0);
+    send_touch(IPC_MSG_TOUCH_DOWN, 60, 140);
+    send_touch(IPC_MSG_TOUCH_MOVE, 110, 140);
+    send_touch(IPC_MSG_TOUCH_UP, 110, 140); /* +50 px back to Page 0 */
+    step_time(260U);
+    assert(ui_home_is_on_p0() == 1);
+
+    /* 1. Back-stack + AOSP Hierarchical Settings:
+     * Home -> Drawer -> Settings (main) -> Display -> Back -> Settings (main) -> Back -> Drawer */
+    tap(120, 296); /* center dock All Apps */
+    step_time(220U);
+    save_ppm("build/ui_drawer.ppm");
+
+    tap(44, 118); /* first app in drawer: Settings */
+    step_time(220U);
+    save_ppm("build/ui_settings.ppm");
+
+    /* Open Display sub-screen (row 0 below DEVICE header: y=58+22+20=100) */
+    tap(100, 100);
+    step_time(220U);
+    save_ppm("build/ui_settings_display.ppm");
+
+    /* Short-press HOME steps back 1 level (Display -> Settings main) with animation */
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_HOME);
+    step_time(40U);
+    send_key(IPC_MSG_KEY_UP, KPD_KEY_HOME);
+    assert(active_anim_timer_exists() == 1);
+    step_time(220U);
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_VOL_DN); /* scroll SET_MAIN */
+    step_time(40U);
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_VOL_UP); /* scroll back up */
+    step_time(40U);
+
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_HOME); /* Short HOME: Back -> Drawer */
+    step_time(40U);
+    send_key(IPC_MSG_KEY_UP, KPD_KEY_HOME);
+    step_time(220U);
+    /* Verify we returned to Drawer (tapping Calc in Drawer opens Calc, not Home) */
+    tap(120, 202); /* row 1 col 1 = Calc */
+    step_time(220U);
+
+    /* 2. Calculator: 12 + 34 = 46 */
+    tap(36, 240); /* 1 */
+    tap(92, 240); /* 2 */
+    tap(204, 288); /* + */
+    tap(148, 240); /* 3 */
+    tap(36, 192); /* 4 */
+    tap(148, 288); /* = */
+    save_ppm("build/ui_calc.ppm");
+
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_HOME); /* Back -> Drawer */
+    step_time(40U);
+    send_key(IPC_MSG_KEY_UP, KPD_KEY_HOME);
+    step_time(220U);
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_HOME); /* Back -> Home */
+    step_time(40U);
+    send_key(IPC_MSG_KEY_UP, KPD_KEY_HOME);
+    step_time(220U);
+    assert(active_anim_timer_exists() == 0);
+
+    /* 3. Two-stage responsive Notification + Quick Settings Shade */
+    uint32_t bl_before = g_bl_calls;
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 10);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 50); /* effortless 40 px pull opens Stage 1 */
+    send_touch(IPC_MSG_TOUCH_UP, 120, 50);
+    step_time(240U);
+    assert(ui_shade_is_open() == 1);
+    save_ppm("build/ui_shade_notif.ppm");
+
+    tap(217, 38); /* Header toggle switches Stage 1 Notifications -> Stage 2 Quick Settings */
+    step_time(40U);
+    save_ppm("build/ui_shade.ppm");
+
+    /* Drag brightness slider smoothly while AOSP 4.2 Quick Settings shade is open */
+    send_touch(IPC_MSG_TOUCH_DOWN, 190, 284);
+    step_time(60U);
+    send_touch(IPC_MSG_TOUCH_MOVE, 60, 284);
+    step_time(60U);
+    send_touch(IPC_MSG_TOUCH_MOVE, 130, 284);
+    send_touch(IPC_MSG_TOUCH_UP, 130, 284);
+    assert(g_bl_calls > bl_before);
+    assert(g_bl_hw >= 20U && g_bl_hw <= 100U);
+
+    /* Drag bottom handle up 40 px to close shade cleanly */
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 305);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 265);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 265);
+    step_time(240U);
+    assert(ui_shade_is_open() == 0);
+
+    /* 4. Toast fade-out timer lifecycle & 0 FPS idle return */
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_VOL_DN);
+    step_time(160U); /* slide-in finishes, anim timer turns off during static hold */
+    assert(active_anim_timer_exists() == 0);
+    step_time(1800U); /* fade-out timer fires at 1600ms, animates fade, then clears & stops */
+    assert(active_anim_timer_exists() == 0);
+
+    /* 5. SysMon, Console, Clock, Touch Test */
+    tap(24, 296); /* dock slot 0: SysMon */
+    step_time(220U);
+    save_ppm("build/ui_sysmon.ppm");
+
+    send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT);
+    step_time(220U);
+    tap(72, 296); /* dock slot 1: Console */
+    step_time(220U);
+    uint32_t pres_before = g_present_calls;
+    g_log_seq++;
+    step_time(1050U);
+    assert(g_present_calls > pres_before);
+    save_ppm("build/ui_console.ppm");
+
+    /* 6. HOME long-press -> Recent Apps (AOSP ICS stackFromBottom + RAM resume + swipe reset) */
+    /* Enter Settings -> Display so we verify RAM state survives Recents */
+    ui_push_screen(UI_SCR_SETTINGS);
+    step_time(220U);
+    tap(100, 100); /* Display */
+    step_time(220U);
+
+    /* Open Recents via long-press HOME while Display sub-page is active */
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_HOME);
+    step_time(550U);
+    send_key(IPC_MSG_KEY_UP, KPD_KEY_HOME);
+    step_time(220U);
+    uint32_t rec_cnt = ui_recent_count();
+    assert(rec_cnt >= 3U);
+    assert(ui_recent_get(0) == UI_SCR_SETTINGS);
+    assert(ui_recent_thumb(0) != NULL);
+    save_ppm("build/ui_recents.ppm");
+
+    /* Resume most-recent app (bottom-most card in stackFromBottom at y=264) */
+    ui_set_backlight_live(100U, 1);
+    tap(150, 264);
+    step_time(220U);
+    /* Must still be on Display sub-page: tapping Brightness slider lowers backlight to 20% */
+    tap(12, 184);
+    assert(g_bl_hw == 20U);
+    ui_set_backlight_live(100U, 1);
+
+    /* Re-open Recents and swipe most-recent Settings card (y=264) left by 80px to dismiss */
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_HOME);
+    step_time(550U);
+    send_key(IPC_MSG_KEY_UP, KPD_KEY_HOME);
+    step_time(220U);
+    send_touch(IPC_MSG_TOUCH_DOWN, 160, 264);
+    send_touch(IPC_MSG_TOUCH_MOVE, 70, 264);
+    send_touch(IPC_MSG_TOUCH_UP, 70, 264);
+    step_time(40U);
+    assert(ui_recent_count() == rec_cnt - 1U);
+
+    /* Dismissing from Recents called on_reset(): opening Settings now starts at SET_MAIN */
+    ui_push_screen(UI_SCR_SETTINGS);
+    step_time(220U);
+    tap(12, 184); /* Not on Display slider -> backlight stays 100 */
+    assert(g_bl_hw == 100U);
+
+    /* 7. Clock + Stopwatch */
+    ui_push_screen(UI_SCR_CLOCK);
+    step_time(220U);
+    tap(180, 72); /* STOPWATCH tab */
+    step_time(220U);
+    tap(64, 186); /* START */
+    step_time(320U);
+    tap(176, 186); /* LAP */
+    tap(64, 186); /* STOP */
+    step_time(40U);
+    save_ppm("build/ui_clock.ppm");
+
+    /* 8. Touch Test */
+    ui_push_screen(UI_SCR_TOUCH);
+    step_time(220U);
+    send_touch(IPC_MSG_TOUCH_DOWN, 40, 120);
+    send_touch(IPC_MSG_TOUCH_MOVE, 180, 220);
+    send_touch(IPC_MSG_TOUCH_MOVE, 60, 260);
+    send_touch(IPC_MSG_TOUCH_UP, 60, 260);
+    save_ppm("build/ui_touch.ppm");
+
+    /* 9. Power sleep -> wake -> Lockscreen slide-to-unlock */
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_POWER);
+    assert(g_lcd_sleeping == 1 && g_lcd_on == 0 && g_tsp_irq_en == 0);
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_POWER);
+    assert(g_lcd_sleeping == 0 && g_lcd_on == 1 && g_tsp_irq_en == 1);
+    save_ppm("build/ui_lock.ppm");
+
+    /* Early release springs back, full drag unlocks */
+    send_touch(IPC_MSG_TOUCH_DOWN, 40, 265);
+    send_touch(IPC_MSG_TOUCH_MOVE, 90, 265);
+    send_touch(IPC_MSG_TOUCH_UP, 90, 265);
+    step_time(200U);
+
+    send_touch(IPC_MSG_TOUCH_DOWN, 40, 265);
+    send_touch(IPC_MSG_TOUCH_MOVE, 190, 265);
+    send_touch(IPC_MSG_TOUCH_UP, 190, 265);
+    step_time(240U);
+    assert(active_anim_timer_exists() == 0);
+
+    /* Verify Settings -> Battery toggle and live PMU/CPU/IRQ stats propagation */
+    struct ui_sys_stats pmu_st;
+    ui_srv_get_stats(&pmu_st);
+    assert(pmu_st.battery_valid == 1U && pmu_st.battery_mv == 3920U &&
+           pmu_st.battery_pct == 78U && pmu_st.charging == 1U);
+    assert(pmu_st.cpu_mhz == 208U && pmu_st.cpu_load_pct == 14U &&
+           pmu_st.irq_total == 512U && pmu_st.lcd_dma_irqs == 42U &&
+           pmu_st.ctx_switches == 140U);
+    ui_settings_jump(2); /* SET_BATTERY */
+    step_time(220U);
+    tap(120, 173); /* Row 2: USB Charging toggle (y0=58 + 2*46 + 23) */
+    step_time(40U);
+    ui_srv_get_stats(&pmu_st);
+    assert(pmu_st.chg_user_off == 1U && pmu_st.charging == 0U);
+    tap(120, 173); /* Re-enable USB Charging */
+    step_time(40U);
+    ui_srv_get_stats(&pmu_st);
+    assert(pmu_st.chg_user_off == 0U && pmu_st.charging == 1U);
+
+    /* Verify Settings -> About -> Open Source Licenses & End-Call full close */
+    ui_settings_jump(7); /* SET_ABOUT */
+    step_time(220U);
+    tap(120, 308); /* Row 5: Open Source Licenses */
+    step_time(220U);
+    save_ppm("build/ui_licenses.ppm");
+
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_HOME); /* Short HOME: Back to SET_ABOUT */
+    step_time(40U);
+    send_key(IPC_MSG_KEY_UP, KPD_KEY_HOME);
+    step_time(220U);
+
+    tap(120, 308); /* Re-enter SET_LICENSES */
+    step_time(220U);
+    send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT); /* End Call -> full close to Home */
+    step_time(240U);
+    assert(active_anim_timer_exists() == 0);
+    ui_push_screen(UI_SCR_SETTINGS); /* Closed via End Call -> starts back at SET_MAIN */
+    step_time(220U);
+
+    /* 10. Regression tests for UI fixes:
+     * (a) ActionBar top edge (y=24) must NOT be stolen by shade */
+    tap(18, 24);
+    step_time(220U);
+    assert(ui_shade_is_open() == 0);
+
+    /* (b) Drawer full APPS tab (x=50, y=38) goes Back, and top-right Drawer header has no Settings sun */
+    tap(120, 296); /* Home -> Drawer */
+    step_time(220U);
+    tap(220, 38); /* Dead zone (sun icon removed) stays in Drawer */
+    step_time(40U);
+    tap(44, 118); /* Tap Settings app icon directly in Drawer grid -> opens Settings */
+    step_time(220U);
+    tap(16, 38); /* Back (Settings -> Drawer) */
+    step_time(220U);
+    tap(50, 38); /* Full APPS tab Back (Drawer -> Home) */
+    step_time(220U);
+
+    /* (c) Home Page 1 shortcut hit-test (y=200) launches SysMon */
+    send_touch(IPC_MSG_TOUCH_DOWN, 180, 140);
+    send_touch(IPC_MSG_TOUCH_MOVE, 130, 140);
+    send_touch(IPC_MSG_TOUCH_UP, 130, 140);
+    step_time(260U);
+    assert(ui_home_is_on_p0() == 0);
+    tap(64, 200); /* SysMon shortcut on Page 1 */
+    step_time(220U);
+    send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT);
+    step_time(220U);
+
+    /* (d) Clock Stopwatch runs at <= 10 FPS (not 62.5 FPS) */
+    ui_push_screen(UI_SCR_CLOCK);
+    step_time(220U);
+    tap(180, 72); /* STOPWATCH tab */
+    step_time(220U);
+    uint32_t sw_pres0 = g_present_calls;
+    tap(64, 186); /* START */
+    step_time(500U);
+    uint32_t sw_pres_delta = g_present_calls - sw_pres0;
+    assert(sw_pres_delta >= 4U && sw_pres_delta <= 8U);
+    tap(64, 186); /* STOP */
+    send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT);
+    step_time(220U);
+
+    /* (e) Calculator overflow safety & digit recovery after Err */
+    ui_push_screen(UI_SCR_CALC);
+    step_time(220U);
+    for (int i = 0; i < 8; i++) {
+        tap(148, 144); /* 9 */
+    }
+    tap(204, 192); /* * */
+    for (int i = 0; i < 8; i++) {
+        tap(148, 144); /* 9 */
+    }
+    tap(148, 288); /* = -> Err without UBSan overflow */
+    tap(36, 144); /* 7 -> recovers from Err */
+    send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT);
+    step_time(220U);
+
+    /* (f) ui_settings_jump while already in Settings closes open shade */
+    ui_push_screen(UI_SCR_SETTINGS);
+    step_time(220U);
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 10);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 50);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 50);
+    step_time(240U);
+    assert(ui_shade_is_open() == 1);
+    ui_settings_jump(1); /* SET_DISPLAY */
+    assert(ui_shade_is_open() == 0);
+
+    /* (g) Settings -> Display Screen Dim Timeout (row 3) & Sleep Timeout (row 4) + clamp */
+    ui_srv_get_stats(&pmu_st);
+    assert(pmu_st.auto_dim_ms == 20000U && pmu_st.auto_sleep_ms == 30000U);
+    tap(120, 219); /* Row 3: Screen Dim Timeout (20s -> OFF -> ...; note 30s skipped when sleep=30s) */
+    step_time(40U);
+    ui_srv_get_stats(&pmu_st);
+    assert(pmu_st.auto_dim_ms == 0U);
+    tap(120, 219); /* OFF -> 10s */
+    tap(120, 219); /* 10s -> 15s */
+    tap(120, 219); /* 15s -> 20s */
+    ui_srv_get_stats(&pmu_st);
+    assert(pmu_st.auto_dim_ms == 20000U);
+    tap(120, 265); /* Row 4: Screen Sleep Timeout 30s -> 60s -> OFF -> 15s */
+    tap(120, 265);
+    tap(120, 265);
+    ui_srv_get_stats(&pmu_st);
+    assert(pmu_st.auto_sleep_ms == 15000U && pmu_st.auto_dim_ms == 10000U);
+
+    /* (h) ui_on_pm_dim / ui_on_pm_undim preserves configured slider level */
+    uint8_t dim_bl = 0U, undim_bl = 0U;
+    ui_on_pm_dim(&dim_bl);
+    assert(dim_bl == 10U && ui_get_backlight() == 100U);
+    ui_on_pm_undim(&undim_bl);
+    assert(undim_bl == 100U && ui_get_backlight() == 100U);
+
+    /* (i) Quick Settings 2x4 tiles: former top-right tile no longer opens Settings; tile 1 cycles BL */
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 10);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 50);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 50);
+    step_time(240U);
+    tap(217, 38); /* Keep clock-row Quick Settings toggle working */
+    step_time(40U);
+    ui_set_backlight_live(40U, 1);
+    tap(180, 85); /* Tile 1 (col 1, row 0) = Brightness cycle 40 -> 70 */
+    assert(ui_get_backlight() == 70U);
+    ui_set_backlight_live(100U, 1);
+
+    /* (j) Shade translucent on Home (not opaque), opaque inside apps */
+    assert(ui_shade_is_open() == 1);
+    assert(ui_shade_is_opaque(1) == 0);
+    assert(ui_shade_is_opaque(0) == 1);
+    ui_shade_close(0);
+
+    /* (k) Manifest-driven app registry */
+    assert(ui_app_count() == 6U);
+    assert(ui_app_find_by_id("org.catfishos.calc") != NULL);
+    assert(ui_app_find_by_id("org.catfishos.missing") == NULL);
+
+    printf("[PASS] test_ui_host (presents=%u, sw_500ms_presents=%u, bl_hw_updates=%u, recents=%u)\n",
+           (unsigned)g_present_calls, (unsigned)sw_pres_delta,
+           (unsigned)g_bl_calls, (unsigned)ui_recent_count());
+    return 0;
+}

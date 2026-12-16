@@ -1,0 +1,178 @@
+/*
+ * ui_app_sdk.h - Public CatFishOS Application SDK & Manifest ABI.
+ *
+ * Modular applications (src/ui/apps/app_*.c) include ui_kit.h -> ui_app_sdk.h
+ * and must NEVER include ui_priv.h, ui_shade.h, or any kernel/driver header.
+ */
+#ifndef CATFISHOS_UI_APP_SDK_H
+#define CATFISHOS_UI_APP_SDK_H
+
+#include "gfx.h"
+#include "ipc.h"
+#include "ui.h"
+#include "ui_assets.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define UI_W              240
+#define UI_H              320
+#define UI_STATUSBAR_H    20
+#define UI_ACTIONBAR_H    36
+#define UI_ACCENT_BAR_H   2
+#define UI_TABBAR_H       28
+#define UI_CONTENT_Y0     (UI_STATUSBAR_H + UI_ACTIONBAR_H + UI_ACCENT_BAR_H) /* 58 */
+#define UI_ROWS_Y0        (UI_CONTENT_Y0 + UI_TABBAR_H)                       /* 86 */
+#define UI_ROW_H          46
+
+#define UI_DRAG_SLOP      8
+#define UI_TRANS_MS       200U  /* 12 frames @ 62.5 FPS */
+#define UI_BEZEL_MENU     1U
+#define UI_BEZEL_BACK     2U
+
+/* UI-level physical key codes (decoupled from kpd.h; verified in ui.c). */
+#define UI_KEY_HOME       1U
+#define UI_KEY_POWER      2U
+#define UI_KEY_VOL_UP     3U
+#define UI_KEY_VOL_DN     4U
+
+enum ui_app_category {
+    UI_APP_CAT_SYSTEM = 0,
+    UI_APP_CAT_UTILITY,
+    UI_APP_CAT_DIAGNOSTIC
+};
+
+enum ui_screen_cmd {
+    UI_CMD_HOME_RESET_PAGE = 1,
+    UI_CMD_SETTINGS_JUMP   = 2
+};
+
+struct ui_theme {
+    const char *name;
+    uint16_t    accent;
+    uint16_t    accent_dark;
+    uint16_t    status_bg;
+    uint16_t    act_top;
+    uint16_t    act_bot;
+    uint16_t    tab_bg;
+    uint16_t    bg;
+    uint16_t    card_bg;
+    uint16_t    divider;
+    uint16_t    text_pri;
+    uint16_t    text_sec;
+    uint16_t    sel_top;
+    uint16_t    sel_bot;
+};
+
+struct ui_screen_ops {
+    const char *title;
+    void (*on_enter)(void);
+    void (*on_reset)(void);
+    void (*on_render)(struct gfx_ctx *ctx, int16_t ox, int16_t oy);
+    int  (*on_input)(const struct ipc_msg *msg);
+    int  (*on_back)(void);
+    int  (*on_anim)(uint32_t now_ms);
+    void (*on_tick_1s)(void);
+    void (*on_command)(int cmd, int arg);
+};
+
+struct ui_app_manifest {
+    const char                   *id;
+    const char                   *label;
+    enum ui_app_category          category;
+    const struct gfx_icon_rgb565 *icon;
+    const struct ui_screen_ops   *ops;
+};
+
+/* Read-only kernel/driver service snapshot exposed to apps */
+#define UI_THREAD_MAX_SNAP 16U
+
+struct ui_thread_snap {
+    uint32_t id;
+    uint32_t switches;
+    uint8_t  mode;  /* 0=USR32, 1=SVC32 */
+    uint8_t  state; /* 0=RDY, 1=RUN, 2=BLK */
+    uint8_t  prio;
+    char     name[16];
+};
+
+struct ui_sys_stats {
+    uint32_t mm_free_bytes;
+    uint32_t mm_total_bytes;
+    uint32_t mm_used_bytes;
+    uint32_t mm_allocs;
+    uint32_t dma_free_bytes;
+    uint32_t dma_total_bytes;
+    uint32_t dma_used_bytes;
+    uint32_t uptime_ms;
+    uint32_t ipc_sent;
+    uint32_t ipc_dropped;
+    uint32_t ipc_timers;
+    uint32_t wfi_idle;
+    uint32_t irq_total;
+    uint32_t ctx_switches;
+    uint32_t lcd_dma_irqs;
+    uint32_t lcd_dma_wfis;
+    uint32_t dwc2_irqs;
+    uint32_t tsp_irq_hits;
+    uint32_t tsp_samples;
+    uint32_t kpd_irq_hits;
+    int16_t  tsp_x;
+    int16_t  tsp_y;
+    uint16_t cpu_mhz;
+    uint8_t  cpu_load_pct;
+    uint8_t  lcd_dma_on;
+    uint8_t  tsp_fw_ver;
+    uint8_t  tsp_present;
+    uint8_t  battery_ok;
+    uint16_t battery_mv;
+    uint8_t  battery_pct;
+    uint8_t  battery_valid;
+    uint8_t  charging;
+    uint8_t  charge_full;
+    uint8_t  charger_type;
+    uint8_t  pmu_present;
+    uint8_t  chg_user_off;
+    uint8_t  usb_cfg;
+    uint8_t  dwc2_irq_on;
+    uint8_t  deep_idle;
+    uint32_t auto_dim_ms;
+    uint32_t auto_sleep_ms;
+    uint32_t sleep_count;
+    uint32_t total_sleep_ms;
+};
+
+/* OS System Services */
+void     ui_srv_get_stats(struct ui_sys_stats *out);
+void     ui_srv_set_charging(int enable);
+void     ui_srv_set_auto_dim_ms(uint32_t ms);
+void     ui_srv_set_auto_sleep_ms(uint32_t ms);
+uint32_t ui_srv_get_threads(struct ui_thread_snap *out, uint32_t max);
+void     ui_srv_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss, uint32_t *sub);
+uint32_t ui_srv_uptime_ms(void);
+uint32_t ui_srv_log_seq(void);
+size_t   ui_srv_log_tail(char *dst, size_t cap, uint32_t *out_seq);
+
+/* Application Lifecycle & Compositor Services */
+const struct ui_theme *ui_theme_cur(void);
+enum ui_theme_id       ui_theme_id_cur(void);
+void                   ui_go_back(void);
+void                   ui_show_toast(const char *msg);
+uint8_t                ui_get_backlight(void);
+void                   ui_set_backlight_live(uint8_t pct, int commit);
+void                   ui_request_render(void);
+void                   ui_request_anim(void);
+
+/* Formatting & Fixed-Point Helpers */
+void     ui_fmt_ch(char *dst, size_t cap, size_t *pos, char c);
+void     ui_fmt_str(char *dst, size_t cap, size_t *pos, const char *s);
+void     ui_fmt_u32(char *dst, size_t cap, size_t *pos, uint32_t v);
+void     ui_fmt_i32(char *dst, size_t cap, size_t *pos, int32_t v);
+void     ui_fmt_2d(char *dst, size_t cap, size_t *pos, uint32_t v);
+int16_t  ui_abs16(int16_t v);
+int16_t  ui_spring_step(int16_t cur, int16_t tgt, int16_t snap_dist);
+uint32_t ui_ease_out_q8(uint32_t p_q8);
+void     ui_step_vec_q8(uint32_t step60, int16_t *dx, int16_t *dy);
+int16_t  ui_scale_q8(int16_t len, int16_t q8);
+
+#endif /* CATFISHOS_UI_APP_SDK_H */

@@ -18,7 +18,8 @@ enum settings_page {
     SET_MEMORY,
     SET_DATETIME,
     SET_ABOUT,
-    SET_LICENSES
+    SET_LICENSES,
+    SET_SOUND
 };
 
 struct settings_cat {
@@ -27,8 +28,12 @@ struct settings_cat {
     const struct gfx_icon_a4 *icon;
 };
 
-static const struct settings_cat s_set_cats[7] = {
+#define SET_MAIN_CAT_CNT 8
+#define SET_DEV_CAT_CNT  5
+
+static const struct settings_cat s_set_cats[SET_MAIN_CAT_CNT] = {
     { SET_DISPLAY,  "Display",            &g_ic_set_display },
+    { SET_SOUND,    "Sound & Mic",        &g_ic_lock_sound },
     { SET_BATTERY,  "Battery",            &g_ic_set_battery },
     { SET_USB,      "USB & Connectivity", &g_ic_set_usb },
     { SET_INPUT,    "Input & Touch",      &g_ic_set_input },
@@ -39,7 +44,8 @@ static const struct settings_cat s_set_cats[7] = {
 
 #define SET_HDR_H       22
 #define SET_CAT_H       44
-#define SET_MAIN_TOT_H  (SET_HDR_H + 4 * SET_CAT_H + SET_HDR_H + 3 * SET_CAT_H)
+#define SET_MAIN_TOT_H  (SET_HDR_H + SET_DEV_CAT_CNT * SET_CAT_H + \
+                         SET_HDR_H + (SET_MAIN_CAT_CNT - SET_DEV_CAT_CNT) * SET_CAT_H)
 
 static struct ui_page      s_set_pg;
 static uint8_t             s_set_init;
@@ -63,15 +69,17 @@ static uint8_t             s_ed_mm = 0U;
 static uint8_t             s_ed_ss = 0U;
 
 static int16_t set_cat_rel_y(int idx) {
-    if (idx < 4) {
+    if (idx < SET_DEV_CAT_CNT) {
         return (int16_t)(SET_HDR_H + idx * SET_CAT_H);
     }
-    return (int16_t)(SET_HDR_H + 4 * SET_CAT_H + SET_HDR_H + (idx - 4) * SET_CAT_H);
+    return (int16_t)(SET_HDR_H + SET_DEV_CAT_CNT * SET_CAT_H +
+                     SET_HDR_H + (idx - SET_DEV_CAT_CNT) * SET_CAT_H);
 }
 
 static uint16_t settings_sub_rows(enum settings_page p) {
     switch (p) {
     case SET_DISPLAY:  return 8U;
+    case SET_SOUND:    return 7U;
     case SET_BATTERY:  return 5U;
     case SET_USB:      return 3U;
     case SET_INPUT:    return 3U;
@@ -79,7 +87,7 @@ static uint16_t settings_sub_rows(enum settings_page p) {
     case SET_DATETIME: return 5U;
     case SET_ABOUT:    return 10U;
     case SET_LICENSES: return 4U;
-    default:           return 7U;
+    default:           return (uint16_t)SET_MAIN_CAT_CNT;
     }
 }
 
@@ -90,7 +98,7 @@ static const char *settings_page_title(enum settings_page p) {
     if (p == SET_LICENSES) {
         return "Open Source Licenses";
     }
-    for (size_t i = 0U; i < 7U; i++) {
+    for (size_t i = 0U; i < (size_t)SET_MAIN_CAT_CNT; i++) {
         if (s_set_cats[i].page == p) {
             return s_set_cats[i].title;
         }
@@ -107,7 +115,7 @@ static int settings_row_at(void *user, int16_t y) {
         return ui_list_row_at(&s_set_pg.list, y);
     }
     int32_t ry = (int32_t)(y - UI_CONTENT_Y0) + s_set_pg.list.scroll_y;
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < SET_MAIN_CAT_CNT; i++) {
         int16_t cy = set_cat_rel_y(i);
         if (ry >= cy && ry < cy + SET_CAT_H) {
             return i;
@@ -122,7 +130,7 @@ static int settings_row_at(void *user, int16_t y) {
 static void settings_init_list(enum settings_page p, int16_t restore_scroll) {
     int16_t vh = (int16_t)(UI_H - UI_CONTENT_Y0);
     if (p == SET_MAIN) {
-        ui_page_set_list(&s_set_pg, UI_CONTENT_Y0, vh, SET_CAT_H, 7U);
+        ui_page_set_list(&s_set_pg, UI_CONTENT_Y0, vh, SET_CAT_H, (uint16_t)SET_MAIN_CAT_CNT);
         ui_list_set_max_scroll(&s_set_pg.list, (int16_t)(SET_MAIN_TOT_H - vh));
         s_set_pg.slider_row = -1;
     } else if (p == SET_BATTERY) {
@@ -131,7 +139,7 @@ static void settings_init_list(enum settings_page p, int16_t restore_scroll) {
         s_set_pg.slider_row = -1;
     } else {
         ui_page_set_list(&s_set_pg, UI_CONTENT_Y0, vh, UI_ROW_H, settings_sub_rows(p));
-        s_set_pg.slider_row = (p == SET_DISPLAY) ? 2 : -1;
+        s_set_pg.slider_row = (p == SET_DISPLAY) ? 2 : ((p == SET_SOUND) ? 0 : -1);
         s_set_pg.slider_x0 = 12;
         s_set_pg.slider_w = 160;
     }
@@ -174,9 +182,35 @@ static void settings_open_page(enum settings_page p, int animate) {
 static void settings_on_row_tap(void *user, int row) {
     (void)user;
     if (s_set_page == SET_MAIN) {
-        if (row >= 0 && row < 7) {
+        if (row >= 0 && row < SET_MAIN_CAT_CNT) {
             settings_open_page(s_set_cats[row].page, 1);
         }
+        return;
+    }
+    if (s_set_page == SET_SOUND) {
+        struct ui_audio_stats aud;
+        ui_srv_audio_get(&aud);
+        if (row == 1) {
+            (void)ui_srv_audio_set_mute(aud.muted ? 0 : 1);
+        } else if (row == 2) {
+            uint8_t next_r = (aud.route == 1U) ? 2U : ((aud.route == 2U) ? 3U : 1U);
+            (void)ui_srv_audio_set_route(next_r);
+        } else if (row == 3) {
+            int rc = ui_srv_audio_beep();
+            ui_show_toast((rc == 0) ? "Playing test tone" : "DSP not booted");
+        } else if (row == 4) {
+            uint8_t next_m = (!aud.pcm_rx_active) ? 1U : ((aud.mic == 1U) ? 2U : 0U);
+            int rc = ui_srv_audio_mic_toggle(next_m);
+            if (rc != 0 && next_m != 0U) {
+                ui_show_toast("DSP not booted");
+            }
+        } else if (row == 5) {
+            int rc = ui_srv_audio_set_loopback(aud.loopback ? 0 : 1);
+            if (rc != 0 && !aud.loopback) {
+                ui_show_toast("DSP not booted");
+            }
+        }
+        ui_request_render();
         return;
     }
     if (s_set_page == SET_DISPLAY) {
@@ -264,6 +298,11 @@ static int settings_on_back_cb(void *user) {
 static void settings_on_slider(void *user, int row, uint8_t pct, int commit) {
     (void)user;
     (void)row;
+    if (s_set_page == SET_SOUND) {
+        (void)ui_srv_audio_set_volume(pct);
+        ui_request_render();
+        return;
+    }
     ui_set_backlight_live(pct, commit);
 }
 
@@ -298,15 +337,26 @@ static void settings_on_enter(void) {
 
 static void settings_on_command(int cmd, int arg) {
     if (cmd == UI_CMD_SETTINGS_JUMP &&
-        arg >= (int)SET_MAIN && arg <= (int)SET_LICENSES) {
+        arg >= (int)SET_MAIN && arg <= (int)SET_SOUND) {
         s_set_init = 1U;
         settings_open_page((enum settings_page)arg, 0);
+    }
+}
+
+static const char *settings_audio_route_lbl(uint8_t r) {
+    switch (r) {
+    case 1U:  return "Speaker";
+    case 2U:  return "Earpiece";
+    case 3U:  return "Headset";
+    default:  return "Off";
     }
 }
 
 static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll_y) {
     struct ui_sys_stats st;
     ui_srv_get_stats(&st);
+    struct ui_audio_stats aud;
+    ui_srv_audio_get(&aud);
     uint32_t hh = 0U, mm = 0U, ss = 0U;
     ui_srv_get_hms(&hh, &mm, &ss, NULL);
 
@@ -315,9 +365,11 @@ static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll
 
     char sub[40];
     size_t pos;
-    for (int i = 0; i < 7; i++) {
-        if (i == 4) {
-            ui_draw_section_header(ctx, ox, (int16_t)(ybase + 198), "SYSTEM");
+    for (int i = 0; i < SET_MAIN_CAT_CNT; i++) {
+        if (i == SET_DEV_CAT_CNT) {
+            ui_draw_section_header(ctx, ox,
+                                   (int16_t)(ybase + SET_HDR_H + SET_DEV_CAT_CNT * SET_CAT_H),
+                                   "SYSTEM");
         }
         int16_t ry = (int16_t)(ybase + set_cat_rel_y(i));
         if (ry + SET_CAT_H <= UI_CONTENT_Y0 || ry >= UI_H) {
@@ -330,6 +382,16 @@ static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll
             ui_fmt_u32(sub, sizeof(sub), &pos, ui_get_backlight());
             ui_fmt_ch(sub, sizeof(sub), &pos, '%');
         } else if (i == 1) {
+            if (aud.muted) {
+                ui_fmt_str(sub, sizeof(sub), &pos, "Muted | ");
+            } else {
+                ui_fmt_str(sub, sizeof(sub), &pos, settings_audio_route_lbl(aud.route));
+                ui_fmt_str(sub, sizeof(sub), &pos, ", ");
+                ui_fmt_u32(sub, sizeof(sub), &pos, aud.volume);
+                ui_fmt_str(sub, sizeof(sub), &pos, "% | ");
+            }
+            ui_fmt_str(sub, sizeof(sub), &pos, aud.dsp_booted ? "DSP ON" : "DSP OFF");
+        } else if (i == 2) {
             if (st.battery_valid) {
                 ui_fmt_u32(sub, sizeof(sub), &pos, st.battery_pct);
                 ui_fmt_str(sub, sizeof(sub), &pos, "% | ");
@@ -342,15 +404,15 @@ static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll
                 ui_fmt_str(sub, sizeof(sub), &pos,
                            st.battery_ok ? "Battery --%" : "No battery");
             }
-        } else if (i == 2) {
+        } else if (i == 3) {
             ui_fmt_str(sub, sizeof(sub), &pos,
                        st.usb_cfg ? "USB connected" : "Disconnected");
-        } else if (i == 3) {
-            ui_fmt_str(sub, sizeof(sub), &pos, "Touchscreen & keys");
         } else if (i == 4) {
+            ui_fmt_str(sub, sizeof(sub), &pos, "Touchscreen & keys");
+        } else if (i == 5) {
             ui_fmt_u32(sub, sizeof(sub), &pos, st.mm_free_bytes >> 20);
             ui_fmt_str(sub, sizeof(sub), &pos, " MiB RAM free");
-        } else if (i == 5) {
+        } else if (i == 6) {
             ui_fmt_2d(sub, sizeof(sub), &pos, hh);
             ui_fmt_ch(sub, sizeof(sub), &pos, ':');
             ui_fmt_2d(sub, sizeof(sub), &pos, mm);
@@ -717,6 +779,57 @@ static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, i
                          st.dvfs_sched ? "AUTO" : "MAX", st.dvfs_sched, UI_ROW_TOGGLE, st.dvfs_sched);
         ui_draw_list_row(ctx, &s_set_pg.list, ox, 7U, "Display Panel",
                          "240x320 QVGA LCD", NULL, 0, UI_ROW_PLAIN, 0);
+    } else if (page == SET_SOUND) {
+        struct ui_audio_stats aud;
+        ui_srv_audio_get(&aud);
+        pos = 0U;
+        ui_fmt_u32(r0, sizeof(r0), &pos, aud.volume);
+        ui_fmt_ch(r0, sizeof(r0), &pos, '%');
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Master Volume", NULL, r0,
+                         0, UI_ROW_SLIDER, aud.volume);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Mute Audio",
+                         aud.muted ? "Output silenced" : "Audio active", NULL,
+                         aud.muted, UI_ROW_TOGGLE, aud.muted);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Output Path",
+                         "Tap to switch SPK / RCV / HS",
+                         settings_audio_route_lbl(aud.route), 1, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Test Sound",
+                         "Play 8 kHz Q15 PCM chime",
+                         aud.pcm_tx_active ? "PLAY" : "BEEP",
+                         aud.pcm_tx_active || aud.tone_active, UI_ROW_PLAIN, 0);
+
+        const char *mic_lbl = aud.pcm_rx_active
+                            ? ((aud.mic == 2U) ? "Headset MIC2" : "Main MIC1")
+                            : "Mic off (tap to capture)";
+        pos = 0U;
+        if (aud.pcm_rx_active) {
+            ui_fmt_str(l0, sizeof(l0), &pos, mic_lbl);
+            ui_fmt_str(l0, sizeof(l0), &pos, " | RMS ");
+            ui_fmt_u32(l0, sizeof(l0), &pos, aud.mic_rms_pct);
+            ui_fmt_str(l0, sizeof(l0), &pos, "% PK ");
+            ui_fmt_u32(l0, sizeof(l0), &pos, aud.mic_peak_pct);
+            ui_fmt_ch(l0, sizeof(l0), &pos, '%');
+            pos = 0U;
+            ui_fmt_u32(r0, sizeof(r0), &pos, aud.mic_rms_pct);
+            ui_fmt_ch(r0, sizeof(r0), &pos, '%');
+        } else {
+            ui_fmt_str(l0, sizeof(l0), &pos, mic_lbl);
+            pos = 0U;
+            ui_fmt_str(r0, sizeof(r0), &pos, "OFF");
+        }
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Microphone Capture", l0, r0,
+                         aud.pcm_rx_active, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Mic Loopback",
+                         "Route mic live to output", NULL,
+                         aud.loopback, UI_ROW_TOGGLE, aud.loopback);
+        pos = 0U;
+        ui_fmt_str(l0, sizeof(l0), &pos,
+                   aud.dsp_booted ? "TeakLite DSP online" : "Waiting for part_3 FW");
+        ui_fmt_str(l0, sizeof(l0), &pos, " (irqs ");
+        ui_fmt_u32(l0, sizeof(l0), &pos, aud.dsp_irqs);
+        ui_fmt_ch(l0, sizeof(l0), &pos, ')');
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "Audio DSP", l0,
+                         aud.dsp_booted ? "ON" : "OFF", aud.dsp_booted, UI_ROW_PLAIN, 0);
     } else if (page == SET_BATTERY) {
         const char *chg_src = "Not connected";
         if (st.charger_type == 1U) {
@@ -919,10 +1032,10 @@ static int settings_on_anim(uint32_t now_ms) {
 }
 
 static void settings_on_tick_1s(void) {
-    if (s_set_page == SET_MAIN || s_set_page == SET_BATTERY ||
-        s_set_page == SET_USB || s_set_page == SET_INPUT ||
-        s_set_page == SET_DATETIME || s_set_page == SET_MEMORY ||
-        s_set_page == SET_ABOUT) {
+    if (s_set_page == SET_MAIN || s_set_page == SET_SOUND ||
+        s_set_page == SET_BATTERY || s_set_page == SET_USB ||
+        s_set_page == SET_INPUT || s_set_page == SET_DATETIME ||
+        s_set_page == SET_MEMORY || s_set_page == SET_ABOUT) {
         ui_request_render();
     }
 }

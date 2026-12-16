@@ -14,6 +14,7 @@
 #include "ui_shade.h"
 #include "ui_widgets.h"
 
+#include "audio.h"
 #include "build_info.h"
 #include "dwc2.h"
 #include "icu.h"
@@ -752,6 +753,65 @@ size_t ui_srv_log_tail(char *dst, size_t cap, uint32_t *out_seq) {
         *out_seq = log_write_seq();
     }
     return (size_t)n;
+}
+
+static uint8_t q15_to_pct(uint16_t v) {
+    uint32_t pct = ((uint32_t)v * 100U + 16384U) >> 15;
+    return (uint8_t)((pct > 100U) ? 100U : pct);
+}
+
+void ui_srv_audio_get(struct ui_audio_stats *out) {
+    if (out == NULL) {
+        return;
+    }
+    struct audio_state st;
+    audio_get_state(&st);
+    out->dsp_booted = st.dsp_booted;
+    out->fw_loaded = st.fw_loaded;
+    out->route = st.route;
+    out->mic = st.mic;
+    out->volume = st.volume;
+    out->mic_gain = st.mic_gain;
+    out->muted = st.muted;
+    out->tone_active = st.tone_active;
+    out->pcm_tx_active = st.pcm_tx_active;
+    out->pcm_rx_active = st.pcm_rx_active;
+    out->loopback = st.loopback;
+    out->mic_peak_pct = q15_to_pct(st.mic_peak_q15);
+    out->mic_rms_pct = q15_to_pct(st.mic_rms_q15);
+    out->dsp_ver = st.dsp_ver;
+    out->dsp_irqs = st.dsp_irqs;
+}
+
+int ui_srv_audio_set_route(uint8_t route) {
+    return audio_set_route((enum audio_route)route);
+}
+
+int ui_srv_audio_set_volume(uint8_t pct) {
+    return audio_set_volume(pct);
+}
+
+int ui_srv_audio_set_mute(int mute) {
+    return audio_set_mute(mute);
+}
+
+int ui_srv_audio_beep(void) {
+    int rc = audio_play_chime(AUDIO_CHIME_BEEP);
+    if (rc != AUDIO_OK) {
+        rc = audio_tone_start(880U, 0U, 200U, 80U);
+    }
+    return rc;
+}
+
+int ui_srv_audio_mic_toggle(uint8_t mic) {
+    if (mic == 0U) {
+        return audio_pcm_rx_stop();
+    }
+    return audio_pcm_rx_start((enum audio_mic)mic);
+}
+
+int ui_srv_audio_set_loopback(int enable) {
+    return audio_set_loopback(enable);
 }
 
 static void ui_sleep_display(void);

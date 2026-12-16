@@ -15,6 +15,7 @@
  *   7. Driver init & IPC port bindings -> ipc_run() event-driven dispatcher
  */
 
+#include "audio.h"
 #include "dwc2.h"
 #include "fbcon.h"
 #include "i2c.h"
@@ -42,6 +43,7 @@
 
 #define KERNEL_TIMER_COOKIE_HEARTBEAT 1U
 #define KERNEL_TIMER_COOKIE_PMU       2U
+#define KERNEL_TIMER_COOKIE_AUDIO     3U
 
 struct usb_svc_state {
     int      ready;
@@ -50,6 +52,7 @@ struct usb_svc_state {
 };
 
 static uint32_t s_pmu_timer_id;
+static uint32_t s_audio_timer_id;
 
 static void on_input_event(const struct ipc_msg *msg, void *ctx) {
     (void)ctx;
@@ -163,6 +166,57 @@ static const struct pmu_ops s_pmu_ops = {
     .battery_present = lcd_battery_present,
     .delay_ms        = msleep
 };
+
+static void audio_sync_timer(void) {
+    struct audio_state st;
+    audio_get_state(&st);
+    int need_timer = (st.tone_active || st.pcm_tx_active || st.pcm_rx_active || st.loopback);
+    if (need_timer && s_audio_timer_id == 0U) {
+        (void)ipc_timer_add(IPC_PORT_AUDIO, 5U, 1,
+                            KERNEL_TIMER_COOKIE_AUDIO, &s_audio_timer_id);
+    } else if (!need_timer && s_audio_timer_id != 0U) {
+        (void)ipc_timer_cancel(s_audio_timer_id);
+        s_audio_timer_id = 0U;
+    }
+}
+
+static void on_audio_driver_evt(uint32_t evt, uint32_t arg) {
+    struct ipc_msg msg = {
+        .type = IPC_MSG_IRQ_EVENT,
+        .src  = IPC_PORT_AUDIO,
+        .dst  = IPC_PORT_AUDIO,
+        .arg  = { evt, arg, 0U, 0U }
+    };
+    if (evt == AUDIO_EVT_SYNC) {
+        int want = (arg != 0U);
+        if ((want && s_audio_timer_id == 0U) || (!want && s_audio_timer_id != 0U)) {
+            (void)ipc_send(IPC_PORT_AUDIO, &msg);
+        }
+        return;
+    }
+    (void)ipc_send_from_isr(IPC_PORT_AUDIO, &msg);
+}
+
+static const struct audio_ops s_audio_ops = {
+    .msleep   = msleep,
+    .udelay   = udelay,
+    .on_event = on_audio_driver_evt
+};
+
+static void on_audio_event(const struct ipc_msg *msg, void *ctx) {
+    (void)ctx;
+    if (msg == NULL) {
+        return;
+    }
+    if (msg->type == IPC_MSG_IRQ_EVENT) {
+        audio_handle_event(msg->arg[0]);
+        audio_sync_timer();
+    } else if (msg->type == IPC_MSG_TIMER_ALARM &&
+               msg->arg[1] == KERNEL_TIMER_COOKIE_AUDIO) {
+        audio_poll_5ms();
+        audio_sync_timer();
+    }
+}
 
 static const char *pmu_chg_name(uint8_t t) {
     switch (t) {
@@ -384,6 +438,25 @@ void kmain(void) {
                   (unsigned)pst.battery_ok);
     } else {
         klog_err("[PMU] init failed (%d)\n", pmu_rc);
+    }
+    (void)ipc_port_bind(IPC_PORT_AUDIO, on_audio_event, NULL);
+    audio_set_ops(&s_audio_ops);
+    int aud_rc = audio_init();
+    if (aud_rc == AUDIO_OK) {
+        struct audio_state ast;
+        audio_get_state(&ast);
+        static const uint32_t k_dsp_irqs[4] = {
+            ICU_SRC_DSP_INT2, ICU_SRC_DSP_INT3, ICU_SRC_DSP_INT6, ICU_SRC_DSP_INT7
+        };
+        for (uint32_t i = 0U; i < 4U; i++) {
+            (void)icu_register(k_dsp_irqs[i], audio_dsp_irq_handler, 6U);
+        }
+        klog_info("[AUDIO] TeakLite DSP booted rev=%x id=%x ver=%x fw=%uB (%u secs)\n",
+                  (unsigned)ast.chip_rev, (unsigned)ast.dsp_id,
+                  (unsigned)ast.dsp_ver, (unsigned)ast.fw_bytes,
+                  (unsigned)ast.fw_sections);
+    } else {
+        klog_info("[AUDIO] DSP fw not loaded from flash (rc=%d)\n", aud_rc);
     }
 #if LCD_BRINGUP_STEP >= 5 && LCD_BRINGUP_STEP != 9
     if (lcd_framebuffer() != NULL && ui_init() != 0) {

@@ -4,6 +4,7 @@
 #include "ui.h"
 #include "ui_priv.h"
 #include "ui_shade.h"
+#include "audio.h"
 #include "dwc2.h"
 #include "ipc.h"
 #include "kpd.h"
@@ -208,6 +209,40 @@ void ipc_get_stats(struct ipc_stats *out) {
     out->sent = 321U;
     out->dispatched = 320U;
     out->wfi_sleeps = 190U;
+}
+
+static struct audio_state g_aud = {
+    .dsp_booted = 1U,
+    .fw_loaded = 1U,
+    .route = AUDIO_ROUTE_SPK,
+    .mic = AUDIO_MIC_MAIN,
+    .volume = 75U,
+    .mic_gain = 70U,
+    .dsp_ver = 0x3728U,
+    .dsp_irqs = 4U
+};
+static uint32_t g_aud_chimes;
+
+void audio_get_state(struct audio_state *out) {
+    if (out != NULL) *out = g_aud;
+}
+int audio_set_route(enum audio_route route) { g_aud.route = (uint8_t)route; return AUDIO_OK; }
+int audio_set_volume(uint8_t pct) { g_aud.volume = (pct > 100U) ? 100U : pct; return AUDIO_OK; }
+int audio_set_mute(int mute) { g_aud.muted = mute ? 1U : 0U; return AUDIO_OK; }
+int audio_play_chime(enum audio_chime_id id) { (void)id; g_aud_chimes++; return AUDIO_OK; }
+int audio_tone_start(uint16_t f, uint16_t f2, uint16_t ms, uint8_t amp) {
+    (void)f; (void)f2; (void)ms; (void)amp; g_aud_chimes++; return AUDIO_OK;
+}
+int audio_pcm_rx_start(enum audio_mic m) {
+    g_aud.mic = (uint8_t)m; g_aud.pcm_rx_active = 1U;
+    g_aud.mic_rms_q15 = 6554U; g_aud.mic_peak_q15 = 16384U;
+    return AUDIO_OK;
+}
+int audio_pcm_rx_stop(void) { g_aud.pcm_rx_active = 0U; g_aud.loopback = 0U; return AUDIO_OK; }
+int audio_set_loopback(int en) {
+    g_aud.loopback = en ? 1U : 0U;
+    if (en) g_aud.pcm_rx_active = 1U;
+    return AUDIO_OK;
 }
 
 int ipc_port_alloc(const char *name, ipc_port_t *out_port) {
@@ -972,6 +1007,24 @@ int main(void) {
     tap(120, 272); /* Tap "Pull or tap for Quick Settings" -> closes/switches */
     step_time(40U);
     ui_shade_close(0);
+
+    /* (v) Settings -> Sound & Mic page (SET_SOUND = 9) */
+    ui_settings_jump(9);
+    step_time(220U);
+    save_ppm("build/ui_sound.ppm");
+    tap(120, 128); /* row 1: Mute toggle (58 + 48 + 22) */
+    step_time(40U);
+    assert(g_aud.muted == 1U);
+    tap(120, 128); /* unmute */
+    tap(120, 176); /* row 2: Output Path spk -> rcv */
+    assert(g_aud.route == AUDIO_ROUTE_RCV);
+    tap(120, 224); /* row 3: Test Sound chime */
+    assert(g_aud_chimes >= 1U);
+    tap(120, 272); /* row 4: Mic capture start */
+    assert(g_aud.pcm_rx_active == 1U);
+    struct ui_audio_stats aud_st;
+    ui_srv_audio_get(&aud_st);
+    assert(aud_st.mic_rms_pct == 20U && aud_st.mic_peak_pct == 50U);
 
     printf("[PASS] test_ui_host (presents=%u, sw_500ms_presents=%u, bl_hw_updates=%u, recents=%u)\n",
            (unsigned)g_present_calls, (unsigned)sw_pres_delta,

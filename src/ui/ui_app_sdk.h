@@ -213,6 +213,24 @@ struct ui_build_info {
     const char *opt_flags;
 };
 
+struct ui_audio_stats {
+    uint8_t  dsp_booted;
+    uint8_t  fw_loaded;
+    uint8_t  route;        /* 0=off, 1=spk, 2=rcv, 3=hs */
+    uint8_t  mic;          /* 0=off, 1=main, 2=aux */
+    uint8_t  volume;       /* 0..100 */
+    uint8_t  mic_gain;     /* 0..100 */
+    uint8_t  muted;
+    uint8_t  tone_active;
+    uint8_t  pcm_tx_active;
+    uint8_t  pcm_rx_active;
+    uint8_t  loopback;
+    uint8_t  mic_peak_pct; /* 0..100 */
+    uint8_t  mic_rms_pct;  /* 0..100 */
+    uint16_t dsp_ver;
+    uint32_t dsp_irqs;
+};
+
 #define UI_NOTIF_MAX      8U
 #define UI_NOTIF_ONGOING  0x01U
 
@@ -258,6 +276,13 @@ void     ui_srv_fmt_date(char *dst, size_t cap, uint16_t year, uint8_t month,
 uint32_t ui_srv_uptime_ms(void);
 uint32_t ui_srv_log_seq(void);
 size_t   ui_srv_log_tail(char *dst, size_t cap, uint32_t *out_seq);
+void     ui_srv_audio_get(struct ui_audio_stats *out);
+int      ui_srv_audio_set_route(uint8_t route);
+int      ui_srv_audio_set_volume(uint8_t pct);
+int      ui_srv_audio_set_mute(int mute);
+int      ui_srv_audio_beep(void);
+int      ui_srv_audio_mic_toggle(uint8_t mic);
+int      ui_srv_audio_set_loopback(int enable);
 
 /* Application Lifecycle & Compositor Services */
 const struct ui_theme *ui_theme_cur(void);

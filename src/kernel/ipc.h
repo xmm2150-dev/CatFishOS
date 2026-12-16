@@ -28,6 +28,7 @@ enum ipc_port_id {
     IPC_PORT_USB      = 3,
     IPC_PORT_INPUT    = 4,
     IPC_PORT_SHELL    = 5,
+    IPC_PORT_AUDIO    = 6,
     IPC_PORT_DYN_BASE = 8
 };
 

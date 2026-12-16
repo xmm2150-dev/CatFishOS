@@ -7,6 +7,7 @@
 
 #include "shell.h"
 
+#include "audio.h"
 #include "dwc2.h"
 #include "fbcon.h"
 #include "i2c.h"
@@ -178,6 +179,7 @@ static int cmd_help(void) {
     klogf("  fb clear | <text>       - clear or append line to fbcon\n");
     klogf("  ui [0|1|gb|holo]        - toggle UI vs fbcon, or switch theme\n");
     klogf("  pm [dim|sleep|wake|timeout <s> [dim_s]|dim <s>] - power & dim/sleep\n");
+    klogf("  audio [load|route|vol|mute|mic|beep|chime|loop|stop] - DSP audio & mic\n");
     klogf("  clk [26|208|test [ms]|dvfs <off|idle|sched>] - CPU clock & DVFS\n");
     klogf("  log [level <err|info|dbg>|input <0|1>] - log verbosity & input trace\n");
     return 0;
@@ -1021,6 +1023,164 @@ static int cmd_log(int argc, char *argv[]) {
     return -1;
 }
 
+static const char *audio_route_name(uint8_t r) {
+    switch (r) {
+    case AUDIO_ROUTE_SPK: return "spk";
+    case AUDIO_ROUTE_RCV: return "rcv";
+    case AUDIO_ROUTE_HS:  return "hs";
+    default:              return "off";
+    }
+}
+
+static const char *audio_mic_name(uint8_t m) {
+    switch (m) {
+    case AUDIO_MIC_MAIN: return "main";
+    case AUDIO_MIC_AUX:  return "aux";
+    default:             return "off";
+    }
+}
+
+static void audio_print_status(void) {
+    struct audio_state st;
+    audio_get_state(&st);
+    klogf("[SHELL] audio dsp=%u(fw=%u,%uB) rev=%x id=%x ver=%x afe=%u route=%s mic=%s "
+          "vol=%u%% mgain=%u%% mute=%u tone=%u tx=%u rx=%u loop=%u "
+          "peak=%u rms=%u irqs=%u cmd=%u(err=%u)\n",
+          (unsigned)st.dsp_booted, (unsigned)st.fw_loaded, (unsigned)st.fw_bytes,
+          (unsigned)st.chip_rev, (unsigned)st.dsp_id, (unsigned)st.dsp_ver,
+          (unsigned)st.afe_active, audio_route_name(st.route), audio_mic_name(st.mic),
+          (unsigned)st.volume, (unsigned)st.mic_gain, (unsigned)st.muted,
+          (unsigned)st.tone_active, (unsigned)st.pcm_tx_active, (unsigned)st.pcm_rx_active,
+          (unsigned)st.loopback, (unsigned)st.mic_peak_q15, (unsigned)st.mic_rms_q15,
+          (unsigned)st.dsp_irqs, (unsigned)st.cmd_count, (unsigned)st.cmd_errors);
+}
+
+static int cmd_audio(int argc, char *argv[]) {
+    if (argc == 1 || (argc == 2 && str_eq(argv[1], "status"))) {
+        audio_print_status();
+        return 0;
+    }
+    if (argc == 2 && str_eq(argv[1], "load")) {
+        int rc = audio_init();
+        klogf("[SHELL] audio init rc=%d\n", rc);
+        audio_print_status();
+        return (rc == AUDIO_OK) ? 0 : -1;
+    }
+    if (argc == 3 && str_eq(argv[1], "route")) {
+        enum audio_route r;
+        if (str_eq(argv[2], "spk")) r = AUDIO_ROUTE_SPK;
+        else if (str_eq(argv[2], "rcv")) r = AUDIO_ROUTE_RCV;
+        else if (str_eq(argv[2], "hs")) r = AUDIO_ROUTE_HS;
+        else if (str_eq(argv[2], "off")) r = AUDIO_ROUTE_NONE;
+        else {
+            klogf("[SHELL] err: route must be spk|rcv|hs|off\n");
+            return -1;
+        }
+        int rc = audio_set_route(r);
+        klogf("[SHELL] audio route=%s rc=%d\n", argv[2], rc);
+        return (rc == AUDIO_OK) ? 0 : -1;
+    }
+    if (argc == 3 && str_eq(argv[1], "vol")) {
+        uint32_t v = 0U;
+        if (parse_u32_dec(argv[2], &v) != 0 || v > 100U) {
+            klogf("[SHELL] err: vol must be 0..100\n");
+            return -1;
+        }
+        int rc = audio_set_volume((uint8_t)v);
+        klogf("[SHELL] audio vol=%u rc=%d\n", (unsigned)v, rc);
+        return (rc == AUDIO_OK) ? 0 : -1;
+    }
+    if (argc == 3 && str_eq(argv[1], "mute")) {
+        uint32_t m = 0U;
+        if (parse_u32_dec(argv[2], &m) != 0 || m > 1U) {
+            klogf("[SHELL] err: mute must be 0|1\n");
+            return -1;
+        }
+        int rc = audio_set_mute((int)m);
+        klogf("[SHELL] audio mute=%u rc=%d\n", (unsigned)m, rc);
+        return (rc == AUDIO_OK) ? 0 : -1;
+    }
+    if (str_eq(argv[1], "beep") && argc >= 2 && argc <= 5) {
+        uint32_t freq = 880U, ms = 250U, freq2 = 0U;
+        if (argc >= 3 && (parse_u32_dec(argv[2], &freq) != 0 || freq < 50U || freq > 3900U)) {
+            klogf("[SHELL] err: freq_hz must be 50..3900\n");
+            return -1;
+        }
+        if (argc >= 4 && (parse_u32_dec(argv[3], &ms) != 0 || ms == 0U || ms > 5000U)) {
+            klogf("[SHELL] err: ms must be 1..5000\n");
+            return -1;
+        }
+        if (argc >= 5 && (parse_u32_dec(argv[4], &freq2) != 0 || freq2 < 50U || freq2 > 3900U)) {
+            klogf("[SHELL] err: freq2_hz must be 50..3900\n");
+            return -1;
+        }
+        int rc = audio_tone_start((uint16_t)freq, (uint16_t)freq2, (uint16_t)ms, 80U);
+        klogf("[SHELL] audio beep %u+%uHz %ums rc=%d\n",
+              (unsigned)freq, (unsigned)freq2, (unsigned)ms, rc);
+        return (rc == AUDIO_OK) ? 0 : -1;
+    }
+    if (str_eq(argv[1], "chime") && (argc == 2 || argc == 3)) {
+        enum audio_chime_id id = AUDIO_CHIME_BOOT;
+        if (argc == 3) {
+            if (str_eq(argv[2], "beep")) id = AUDIO_CHIME_BEEP;
+            else if (str_eq(argv[2], "alert")) id = AUDIO_CHIME_ALERT;
+            else if (!str_eq(argv[2], "boot")) {
+                klogf("[SHELL] err: chime must be boot|beep|alert\n");
+                return -1;
+            }
+        }
+        int rc = audio_play_chime(id);
+        klogf("[SHELL] audio chime rc=%d\n", rc);
+        return (rc == AUDIO_OK) ? 0 : -1;
+    }
+    if (str_eq(argv[1], "mic")) {
+        if (argc == 3 && str_eq(argv[2], "main")) {
+            int rc = audio_pcm_rx_start(AUDIO_MIC_MAIN);
+            klogf("[SHELL] audio mic main rc=%d\n", rc);
+            return (rc == AUDIO_OK) ? 0 : -1;
+        }
+        if (argc == 3 && str_eq(argv[2], "aux")) {
+            int rc = audio_pcm_rx_start(AUDIO_MIC_AUX);
+            klogf("[SHELL] audio mic aux rc=%d\n", rc);
+            return (rc == AUDIO_OK) ? 0 : -1;
+        }
+        if (argc == 3 && str_eq(argv[2], "off")) {
+            int rc = audio_pcm_rx_stop();
+            klogf("[SHELL] audio mic off rc=%d\n", rc);
+            return (rc == AUDIO_OK) ? 0 : -1;
+        }
+        if (argc == 4 && str_eq(argv[2], "gain")) {
+            uint32_t g = 0U;
+            if (parse_u32_dec(argv[3], &g) != 0 || g > 100U) {
+                klogf("[SHELL] err: mic gain must be 0..100\n");
+                return -1;
+            }
+            int rc = audio_set_mic_gain((uint8_t)g);
+            klogf("[SHELL] audio mgain=%u rc=%d\n", (unsigned)g, rc);
+            return (rc == AUDIO_OK) ? 0 : -1;
+        }
+        klogf("[SHELL] err: usage: audio mic <main|aux|off|gain <0..100>>\n");
+        return -1;
+    }
+    if (argc == 3 && str_eq(argv[1], "loop")) {
+        uint32_t en = 0U;
+        if (parse_u32_dec(argv[2], &en) != 0 || en > 1U) {
+            klogf("[SHELL] err: loop must be 0|1\n");
+            return -1;
+        }
+        int rc = audio_set_loopback((int)en);
+        klogf("[SHELL] audio loop=%u rc=%d\n", (unsigned)en, rc);
+        return (rc == AUDIO_OK) ? 0 : -1;
+    }
+    if (argc == 2 && str_eq(argv[1], "stop")) {
+        audio_stop_all();
+        klogf("[SHELL] audio stopped\n");
+        return 0;
+    }
+    klogf("[SHELL] err: usage: audio [status|load|route|vol|mute|beep|chime|mic|loop|stop]\n");
+    return -1;
+}
+
 static int cmd_tsp(int argc, char *argv[]);
 
 int shell_exec_line(const char *line) {
@@ -1118,6 +1278,9 @@ int shell_exec_line(const char *line) {
     }
     if (str_eq(argv[0], "pm")) {
         return cmd_pm(argc, argv);
+    }
+    if (str_eq(argv[0], "audio")) {
+        return cmd_audio(argc, argv);
     }
     if (str_eq(argv[0], "clk")) {
         return cmd_clk(argc, argv);

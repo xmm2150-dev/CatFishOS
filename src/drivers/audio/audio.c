@@ -1,0 +1,1088 @@
+/*
+ * audio.c - Clean-room PMB8815 TeakLite DSP & AFE audio driver for CatFishOS.
+ *
+ * Pure ARMv6KZ integer/Q15 math only (zero float/double, zero inner-loop div).
+ */
+
+#include "audio_priv.h"
+
+#include <string.h>
+
+#ifndef CATFISHOS_HOST_TEST
+#include "mmio.h"
+#endif
+
+/* Quarter-wave Q15 sine table: sin((i / 64) * (pi / 2)) * 32767, i = 0..64. */
+static const int16_t k_q15_sin_quarter[65] = {
+        0,   804,  1608,  2410,  3212,  4011,  4808,  5602,
+     6393,  7179,  7962,  8739,  9512, 10278, 11039, 11793,
+    12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530,
+    18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
+    23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790,
+    27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
+    30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971,
+    32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
+    32767
+};
+
+/* Default DSP cmd 16 15-tap symmetric LPF/EQ coefficients (verified CODE 0x40147b4a). */
+static const uint16_t k_dsp_eq_defaults[15] = {
+    0U, 0U, 570U, (uint16_t)(int16_t)-315, (uint16_t)(int16_t)-2750,
+    (uint16_t)(int16_t)-2237, 6080U, 18839U, 25162U, 18839U,
+    6080U, (uint16_t)(int16_t)-2237, (uint16_t)(int16_t)-2750,
+    (uint16_t)(int16_t)-315, 570U
+};
+
+/* Verified 8-step DAC/ADC PGA curves (CODE 0x63469E10 / 0x63469E20 / 0x63469E30). */
+static const uint8_t k_dac_pga_steps[8] = { 6U, 5U, 4U, 3U, 2U, 0U, 0U, 6U };
+static const uint8_t k_adc_pga_steps[8] = { 2U, 3U, 4U, 5U, 6U, 7U, 7U, 0U };
+
+static struct audio_ops s_ops;
+
+static struct {
+    struct audio_state st;
+    uint16_t pcm_cfg_words[6];
+    uint32_t tx_head;
+    uint32_t tx_tail;
+    uint32_t rx_head;
+    uint32_t rx_tail;
+    int16_t  tx_ring[AUDIO_TX_RING_SAMPLES];
+    int16_t  rx_ring[AUDIO_RX_RING_SAMPLES];
+    uint8_t  fw_scratch[DSP_MAX_FW_BYTES];
+    uint16_t init_tbl_scratch[DSP_FILTER_TBL_WORDS];
+} s_aud;
+
+#ifdef CATFISHOS_HOST_TEST
+static audio_host_rd32_t s_host_rd32;
+static audio_host_wr32_t s_host_wr32;
+static audio_host_rd16_t s_host_rd16;
+static audio_host_wr16_t s_host_wr16;
+
+void audio_host_set_io(audio_host_rd32_t r32, audio_host_wr32_t w32,
+                       audio_host_rd16_t r16, audio_host_wr16_t w16) {
+    s_host_rd32 = r32;
+    s_host_wr32 = w32;
+    s_host_rd16 = r16;
+    s_host_wr16 = w16;
+}
+
+uint32_t audio_mmio_rd32(uint32_t addr) {
+    return (s_host_rd32 != NULL) ? s_host_rd32(addr) : 0U;
+}
+
+void audio_mmio_wr32(uint32_t addr, uint32_t val) {
+    if (s_host_wr32 != NULL) {
+        s_host_wr32(addr, val);
+    }
+}
+
+uint16_t audio_mmio_rd16(uint32_t addr) {
+    return (s_host_rd16 != NULL) ? s_host_rd16(addr) : 0U;
+}
+
+void audio_mmio_wr16(uint32_t addr, uint16_t val) {
+    if (s_host_wr16 != NULL) {
+        s_host_wr16(addr, val);
+    }
+}
+#else
+static inline uint32_t audio_mmio_rd32(uint32_t addr) { return rd32(addr); }
+static inline void audio_mmio_wr32(uint32_t addr, uint32_t val) { wr32(addr, val); }
+static inline uint16_t audio_mmio_rd16(uint32_t addr) { return rd16(addr); }
+static inline void audio_mmio_wr16(uint32_t addr, uint16_t val) { wr16(addr, val); }
+#endif
+
+static void aud_msleep(uint32_t ms) {
+    if (s_ops.msleep != NULL) {
+        s_ops.msleep(ms);
+    }
+}
+
+static void aud_udelay(uint32_t us) {
+    if (s_ops.udelay != NULL) {
+        s_ops.udelay(us);
+    }
+}
+
+static void aud_notify(uint32_t evt, uint32_t arg) {
+    if (s_ops.on_event != NULL) {
+        s_ops.on_event(evt, arg);
+    }
+}
+
+static uint32_t audio_ring_count(uint32_t head, uint32_t tail, uint32_t cap) {
+    return (head >= tail) ? (head - tail) : (cap - tail + head);
+}
+
+static uint32_t audio_ring_push(int16_t *ring, uint32_t cap,
+                                uint32_t *head, uint32_t *tail,
+                                const int16_t *src, uint32_t count,
+                                int drop_oldest) {
+    uint32_t pushed = 0U;
+    for (uint32_t i = 0U; i < count; i++) {
+        uint32_t next = *head + 1U;
+        if (next >= cap) {
+            next = 0U;
+        }
+        if (next == *tail) {
+            if (!drop_oldest) {
+                break;
+            }
+            uint32_t t = *tail + 1U;
+            if (t >= cap) {
+                t = 0U;
+            }
+            *tail = t;
+            s_aud.st.rx_overruns++;
+        }
+        ring[*head] = src[i];
+        *head = next;
+        pushed++;
+    }
+    return pushed;
+}
+
+static uint32_t audio_ring_pop(const int16_t *ring, uint32_t cap,
+                               uint32_t head, uint32_t *tail,
+                               int16_t *dst, uint32_t max_count) {
+    uint32_t popped = 0U;
+    while (popped < max_count && *tail != head) {
+        dst[popped++] = ring[*tail];
+        uint32_t t = *tail + 1U;
+        if (t >= cap) {
+            t = 0U;
+        }
+        *tail = t;
+    }
+    return popped;
+}
+
+static inline uint16_t read_le16(const uint8_t *p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+int audio_dsp_validate_image(const uint8_t *buf, uint32_t len,
+                             uint16_t *out_sections, uint16_t *out_entry,
+                             uint32_t *out_used_bytes) {
+    if (buf == NULL || len < 12U) {
+        return AUDIO_ERR_INVAL;
+    }
+    uint32_t pos = 0U;
+    uint16_t secs = 0U;
+    while (pos + 6U <= len) {
+        uint16_t type = read_le16(buf + pos);
+        uint16_t dst = read_le16(buf + pos + 2U);
+        uint16_t cnt = read_le16(buf + pos + 4U);
+        pos += 6U;
+        if (type == 2U && cnt == 0U) {
+            if (secs == 0U) {
+                return AUDIO_ERR_FORMAT;
+            }
+            if (out_sections != NULL) {
+                *out_sections = secs;
+            }
+            if (out_entry != NULL) {
+                *out_entry = dst;
+            }
+            if (out_used_bytes != NULL) {
+                *out_used_bytes = pos;
+            }
+            return AUDIO_OK;
+        }
+        if ((type != 0U && type != 1U) || cnt == 0U) {
+            return AUDIO_ERR_FORMAT;
+        }
+        uint32_t payload_bytes = (uint32_t)cnt * 2U;
+        if (payload_bytes > len - pos) {
+            return AUDIO_ERR_FORMAT;
+        }
+        pos += payload_bytes;
+        secs++;
+        if (secs > 128U) {
+            return AUDIO_ERR_FORMAT;
+        }
+    }
+    return AUDIO_ERR_FORMAT;
+}
+
+int16_t audio_q15_sin_phase(uint32_t phase_q32) {
+    uint32_t quad = phase_q32 >> 30;
+    uint32_t pos_in_quad = (phase_q32 & 0x3FFFFFFFU);
+    if ((quad & 1U) != 0U) {
+        pos_in_quad = 0x40000000U - pos_in_quad;
+    }
+    /* Map [0..2^30] -> index [0..64] and 8-bit fraction */
+    uint32_t idx = pos_in_quad >> 24;
+    if (idx > 64U) {
+        idx = 64U;
+    }
+    int32_t y0 = k_q15_sin_quarter[idx];
+    int32_t val;
+    if (idx >= 64U) {
+        val = 32767;
+    } else {
+        uint32_t frac = (pos_in_quad >> 16) & 0xFFU;
+        int32_t y1 = k_q15_sin_quarter[idx + 1U];
+        val = y0 + (((y1 - y0) * (int32_t)frac) >> 8);
+    }
+    if ((quad & 2U) != 0U) {
+        val = -val;
+    }
+    if (val > 32767) {
+        val = 32767;
+    } else if (val < -32768) {
+        val = -32768;
+    }
+    return (int16_t)val;
+}
+
+int16_t audio_q15_cos_hz(uint16_t freq_hz) {
+    if (freq_hz > (AUDIO_PCM_RATE_HZ / 2U)) {
+        freq_hz = (uint16_t)(AUDIO_PCM_RATE_HZ / 2U);
+    }
+    /* cos(x) = sin(x + pi/2). phase step per sample @ 8 kHz = freq_hz * 536871 */
+    uint32_t phase = ((uint32_t)freq_hz * 536871U) + 0x40000000U;
+    return audio_q15_sin_phase(phase);
+}
+
+static uint32_t isqrt_u32(uint32_t x) {
+    uint32_t res = 0U;
+    uint32_t bit = 1U << 30;
+    while (bit > x) {
+        bit >>= 2;
+    }
+    while (bit != 0U) {
+        if (x >= res + bit) {
+            x -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return res;
+}
+
+void audio_mic_analyze_frame(const int16_t *samples, uint32_t count,
+                             int32_t *dc_state_q8, uint16_t *out_peak,
+                             uint16_t *out_rms) {
+    if (samples == NULL || count == 0U || dc_state_q8 == NULL) {
+        if (out_peak != NULL) *out_peak = 0U;
+        if (out_rms != NULL) *out_rms = 0U;
+        return;
+    }
+    int32_t dc_q8 = *dc_state_q8;
+    uint32_t peak = 0U;
+    /* Downscale sq by >> 6 so 40 samples * 32767^2 / 64 < 6.8e8 fits cleanly in uint32_t
+     * (up to 256 samples/frame fits without 64-bit div -> zero __aeabi_uldivmod). */
+    uint32_t sum_sq_s6 = 0U;
+    uint32_t cnt = (count > 256U) ? 256U : count;
+
+    for (uint32_t i = 0U; i < cnt; i++) {
+        int32_t s_q8 = (int32_t)samples[i] * 256;
+        /* Single-pole DC tracker alpha = 1/64 (zero division!) */
+        dc_q8 += (s_q8 - dc_q8) >> 6;
+        int32_t ac = (s_q8 - dc_q8) >> 8;
+        if (ac > 32767) ac = 32767;
+        if (ac < -32767) ac = -32767;
+        uint32_t mag = (ac < 0) ? (uint32_t)(-ac) : (uint32_t)ac;
+        if (mag > peak) {
+            peak = mag;
+        }
+        sum_sq_s6 += (mag * mag) >> 6;
+    }
+    *dc_state_q8 = dc_q8;
+    if (out_peak != NULL) {
+        *out_peak = (uint16_t)((peak > 32767U) ? 32767U : peak);
+    }
+    if (out_rms != NULL) {
+        uint32_t mean_sq_s6 = sum_sq_s6 / cnt;
+        uint32_t rms = isqrt_u32(mean_sq_s6) << 3;
+        *out_rms = (uint16_t)((rms > 32767U) ? 32767U : rms);
+    }
+}
+
+void audio_afe_build_words(enum audio_route route, enum audio_mic mic,
+                           uint8_t vol_pct, uint8_t mic_pct, int muted,
+                           uint16_t cmd20_w[8], uint16_t cmd23_w[9]) {
+    for (uint32_t i = 0U; i < 8U; i++) {
+        cmd20_w[i] = 0U;
+    }
+    for (uint32_t i = 0U; i < 9U; i++) {
+        cmd23_w[i] = 0U;
+    }
+    if (vol_pct > 100U) vol_pct = 100U;
+    if (mic_pct > 100U) mic_pct = 100U;
+
+    int rx_on = (!muted && route != AUDIO_ROUTE_NONE && vol_pct > 0U);
+    int tx_on = (mic != AUDIO_MIC_NONE);
+    if (!rx_on && !tx_on) {
+        return;
+    }
+
+    uint32_t vol_idx = ((uint32_t)vol_pct * 7U + 50U) / 100U;
+    if (vol_idx > 7U) vol_idx = 7U;
+    uint8_t dac_pga = k_dac_pga_steps[vol_idx];
+
+    uint32_t mic_idx = ((uint32_t)mic_pct * 7U + 50U) / 100U;
+    if (mic_idx > 7U) mic_idx = 7U;
+    uint8_t adc_pga = k_adc_pga_steps[mic_idx];
+    uint16_t mic_gain_code = (uint16_t)(((uint32_t)mic_pct * 26U + 50U) / 100U);
+
+    cmd20_w[0] = 2U; /* Active AFE state */
+    cmd20_w[1] = 0U;
+
+    if (rx_on) {
+        cmd20_w[2] |= 0x0001U; /* DAC power */
+        cmd20_w[2] |= (uint16_t)((uint16_t)(dac_pga & 7U) << 1);
+        cmd20_w[3] |= 0x0003U; /* Active + AFE bias */
+        if (route == AUDIO_ROUTE_SPK) {
+            cmd20_w[2] |= 0x0020U;
+            cmd20_w[3] |= 0x0220U; /* SPK differential driver */
+            cmd20_w[6] |= 0x0040U;
+        } else if (route == AUDIO_ROUTE_RCV) {
+            cmd20_w[2] |= 0x0010U;
+            cmd20_w[3] |= 0x008CU; /* RCV earpiece driver */
+        } else if (route == AUDIO_ROUTE_HS) {
+            cmd20_w[2] |= 0x0640U; /* Headset stereo mux bits [10:9] */
+            cmd20_w[3] |= 0x0E0CU; /* CODE sub_40102338 headset bitmask */
+            cmd20_w[6] |= 0x0040U;
+            cmd20_w[7] |= 0x1400U;
+        }
+    }
+
+    if (tx_on) {
+        cmd20_w[3] |= 0x0003U;
+        cmd20_w[4] |= (uint16_t)(mic_gain_code & 0x1FU);
+        cmd20_w[4] |= 0x0180U; /* TX path + bias enable */
+        cmd20_w[5] |= 0x0001U; /* ADC enable */
+        cmd20_w[5] |= (uint16_t)((uint16_t)(adc_pga & 7U) << 1);
+        cmd20_w[6] |= 0x0020U; /* PGA boost step 2 */
+        cmd20_w[7] |= 0x1800U; /* Mic LDO + bias */
+        if (mic == AUDIO_MIC_MAIN) {
+            cmd20_w[4] |= 0x0040U; /* MIC1 */
+        } else {
+            cmd20_w[4] |= 0x0020U; /* MIC2 */
+            cmd20_w[7] |= 0x0040U; /* Mux input 2 (headset mic) */
+        }
+    }
+
+    /* Digital volume/sidetone scaling block (cmd 23) */
+    uint16_t dig_rx = rx_on ? (uint16_t)(0x0400U + ((uint32_t)vol_pct * 0x7BFFU) / 100U) : 0U;
+    uint16_t dig_tx = tx_on ? (uint16_t)(0x1000U + ((uint32_t)mic_pct * 0x6FFFU) / 100U) : 0U;
+    cmd23_w[0] = dig_rx;
+    cmd23_w[1] = dig_rx;
+    cmd23_w[2] = dig_tx;
+    cmd23_w[3] = 0x7FFFU;
+    cmd23_w[4] = rx_on ? 0x0001U : 0U;
+    cmd23_w[5] = tx_on ? 0x0001U : 0U;
+    cmd23_w[6] = 0x0000U; /* Sidetone off */
+    cmd23_w[7] = dig_rx;
+    cmd23_w[8] = dig_tx;
+}
+
+static void audio_hw_clocks_enable(void) {
+    /* DSP clk (0xD = 104 MHz) */
+    uint32_t c10b4 = audio_mmio_rd32(SCU_CLK_10B4);
+    c10b4 = (c10b4 & ~0x007F0000U) | 0x00410000U;
+    audio_mmio_wr32(SCU_CLK_10B4, c10b4);
+
+    /* Audio clk 4 (48 MHz) & clk 6 (52 MHz) */
+    uint32_t c10bc = audio_mmio_rd32(SCU_CLK_10BC);
+    c10bc = (c10bc & ~0x003F003BU) | 0x000B000AU;
+    audio_mmio_wr32(SCU_CLK_10BC, c10bc);
+
+    /* Clk 0x16 (104 MHz bit 10), clk 3 (bit 12), clk 0x20 (bit 31) */
+    uint32_t c10c0 = audio_mmio_rd32(SCU_CLK_10C0);
+    c10c0 |= 0x80001400U;
+    audio_mmio_wr32(SCU_CLK_10C0, c10c0);
+
+    /* Enable audio & DSP clock gates */
+    uint32_t c20b0 = audio_mmio_rd32(SCU_CLK_20B0);
+    c20b0 |= 0xC03F0000U;
+    audio_mmio_wr32(SCU_CLK_20B0, c20b0);
+}
+
+static void audio_hw_pmu_ldo_set(int on) {
+    /* PMB8815 analog LDO sync handshake around 0xE4A00220 / 0xE4A00224 */
+    uint32_t ctrl = audio_mmio_rd32(PMU_SYNC_CTRL);
+    audio_mmio_wr32(PMU_SYNC_CTRL, ctrl & ~0x10U);
+    audio_mmio_wr32(PMU_SYNC_TRIG, audio_mmio_rd32(PMU_SYNC_TRIG) | 0x10U);
+
+    uint32_t reg224 = audio_mmio_rd32(PMU_ANALOG_LDO + 4U);
+    if (on) {
+        reg224 &= ~0x10U;
+    } else {
+        reg224 |= 0x10U;
+    }
+    audio_mmio_wr32(PMU_ANALOG_LDO + 4U, reg224);
+
+    for (uint32_t i = 0U; i < 10000U; i++) {
+        if ((audio_mmio_rd32(PMU_SYNC_STAT) & 0x10U) == 0U) {
+            break;
+        }
+    }
+    audio_mmio_wr32(PMU_SYNC_TRIG, audio_mmio_rd32(PMU_SYNC_TRIG) | 0x10U);
+    audio_mmio_wr32(PMU_SYNC_CTRL, audio_mmio_rd32(PMU_SYNC_CTRL) | 0x10U);
+}
+
+static void audio_hw_headset_pa_set(int enable) {
+    uint32_t pcl = audio_mmio_rd32(PCL_EAR_AMP_EN);
+    if (enable) {
+        pcl = (pcl & ~0x600U) | 0x600U; /* DIR=OUT, DATA=HIGH */
+    } else {
+        pcl = (pcl | 0x400U) & ~0x200U; /* DIR=OUT, DATA=LOW */
+    }
+    audio_mmio_wr32(PCL_EAR_AMP_EN, pcl);
+}
+
+static int dsp_wait_slot_idle(uint32_t slot, uint32_t expected_neg_cmd) {
+    uint32_t mask = 1U << slot;
+    uint32_t base = (slot == 0U) ? DSP_SLOT0_BASE
+                  : ((slot == 1U) ? DSP_SLOT1_BASE : DSP_SLOT2_BASE);
+    uint16_t ack_val = (uint16_t)(0U - expected_neg_cmd);
+
+    for (uint32_t i = 0U; i < 40000U; i++) {
+        if ((audio_mmio_rd16(DSP_D2A_STAT) & mask) == 0U) {
+            if (expected_neg_cmd == 0U || audio_mmio_rd16(base) == ack_val) {
+                return AUDIO_OK;
+            }
+        }
+        if ((i & 63U) == 63U) {
+            aud_udelay(5U);
+        }
+    }
+    return AUDIO_ERR_TIMEOUT;
+}
+
+static int dsp_send_cmd(uint16_t cmd, const uint16_t *args, uint32_t n_args) {
+    if (!s_aud.st.dsp_booted || n_args > 26U) {
+        return AUDIO_ERR_STATE;
+    }
+
+    uint32_t slot = 0U;
+    if ((audio_mmio_rd16(DSP_D2A_STAT) & 1U) != 0U) {
+        slot = 1U;
+    }
+    uint32_t base = (slot == 0U) ? DSP_SLOT0_BASE : DSP_SLOT1_BASE;
+
+    audio_mmio_wr16(base, cmd);
+    for (uint32_t i = 0U; i < n_args; i++) {
+        audio_mmio_wr16(base + 2U + i * 2U, (args != NULL) ? args[i] : 0U);
+    }
+
+    audio_mmio_wr16(DSP_A2D_TRIG, (uint16_t)(1U << slot));
+    uint32_t scu30 = audio_mmio_rd32(SCU_DSP_IRQ0);
+    audio_mmio_wr32(SCU_DSP_IRQ0, scu30 | (1U << slot));
+    audio_mmio_wr32(SCU_DSP_IRQ0, scu30 & ~(1U << slot));
+
+    s_aud.st.cmd_count++;
+    int rc = dsp_wait_slot_idle(slot, cmd);
+    if (rc != AUDIO_OK) {
+        s_aud.st.cmd_errors++;
+    }
+    return rc;
+}
+
+static int dsp_apply_afe(void) {
+    uint16_t cmd20[8];
+    uint16_t cmd23[9];
+    int want_pa = (s_aud.st.route == AUDIO_ROUTE_HS && !s_aud.st.muted &&
+                   s_aud.st.volume > 0U &&
+                   (s_aud.st.tone_active || s_aud.st.pcm_tx_active || s_aud.st.loopback));
+    int want_ldo = (s_aud.st.tone_active || s_aud.st.pcm_tx_active ||
+                    s_aud.st.pcm_rx_active || s_aud.st.loopback);
+    aud_notify(AUDIO_EVT_SYNC, want_ldo ? 1U : 0U);
+
+    audio_hw_pmu_ldo_set(want_ldo);
+    audio_hw_headset_pa_set(want_pa);
+
+    if (!want_ldo) {
+        uint16_t off20[8];
+        uint16_t off23[9];
+        memset(off20, 0, sizeof(off20));
+        memset(off23, 0, sizeof(off23));
+        s_aud.st.afe_active = 0U;
+        if (s_aud.st.dsp_booted) {
+            (void)dsp_send_cmd(DSP_CMD_AFE_CTRL, off20, 8U);
+            (void)dsp_send_cmd(DSP_CMD_AFE_GAIN, off23, 9U);
+        }
+        return AUDIO_OK;
+    }
+
+    audio_afe_build_words((enum audio_route)s_aud.st.route,
+                          (enum audio_mic)s_aud.st.mic,
+                          s_aud.st.volume, s_aud.st.mic_gain, s_aud.st.muted,
+                          cmd20, cmd23);
+    s_aud.st.afe_active = 1U;
+    if (!s_aud.st.dsp_booted) {
+        return AUDIO_OK;
+    }
+    int rc = dsp_send_cmd(DSP_CMD_AFE_CTRL, cmd20, 8U);
+    if (rc != AUDIO_OK) {
+        return rc;
+    }
+    return dsp_send_cmd(DSP_CMD_AFE_GAIN, cmd23, 9U);
+}
+
+static void synth_chime_note(uint16_t freq_hz, uint32_t ms, uint16_t peak_q15) {
+    uint32_t samples = (AUDIO_PCM_RATE_HZ / 1000U) * ms;
+    if (samples == 0U || freq_hz == 0U) {
+        return;
+    }
+    /* phase step Q32 = freq_hz * 536871 (= floor(2^32 / 8000)) */
+    uint32_t step = (uint32_t)freq_hz * 536871U;
+    uint32_t phase = 0U;
+    uint32_t fade_shift = (samples >= 160U) ? 6U : 4U;
+    uint32_t fade_len = 1U << fade_shift;
+
+    int16_t buf[AUDIO_PCM_FRAME_SAMPLES];
+    uint32_t pos = 0U;
+    while (pos < samples) {
+        uint32_t n = samples - pos;
+        if (n > AUDIO_PCM_FRAME_SAMPLES) {
+            n = AUDIO_PCM_FRAME_SAMPLES;
+        }
+        for (uint32_t i = 0U; i < n; i++) {
+            uint32_t idx = pos + i;
+            int32_t s = audio_q15_sin_phase(phase);
+            phase += step;
+            int32_t env = peak_q15;
+            if (idx < fade_len) {
+                env = (int32_t)(((uint32_t)peak_q15 * (idx + 1U)) >> fade_shift);
+            } else if (idx > samples - fade_len) {
+                uint32_t rem = samples - idx;
+                env = (int32_t)(((uint32_t)peak_q15 * rem) >> fade_shift);
+            }
+            buf[i] = (int16_t)((s * env) >> 15);
+        }
+        (void)audio_pcm_tx_write(buf, n);
+        pos += n;
+    }
+}
+
+static void pump_pcm_tx_frame(void) {
+    if (!s_aud.st.pcm_tx_active && !s_aud.st.loopback) {
+        return;
+    }
+    int16_t frame[AUDIO_PCM_FRAME_SAMPLES];
+    uint32_t got = audio_ring_pop(s_aud.tx_ring, AUDIO_TX_RING_SAMPLES,
+                                  s_aud.tx_head, &s_aud.tx_tail,
+                                  frame, AUDIO_PCM_FRAME_SAMPLES);
+    if (got < AUDIO_PCM_FRAME_SAMPLES) {
+        if (got == 0U) {
+            s_aud.st.tx_underruns++;
+            if (s_aud.st.pcm_tx_active && !s_aud.st.loopback) {
+                /* Drain complete: cleanly auto-stop PCM chime playback. */
+                (void)audio_pcm_tx_stop();
+                return;
+            }
+        }
+        for (uint32_t i = got; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
+            frame[i] = 0;
+        }
+    }
+    if (s_aud.st.dsp_booted) {
+        uint16_t bank = audio_mmio_rd16(DSP_PCM_STAT_REG) & 1U;
+        uint32_t dst = DSP_PCM_TX_BUF + (uint32_t)bank * AUDIO_PCM_FRAME_SAMPLES * 2U;
+        for (uint32_t i = 0U; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
+            audio_mmio_wr16(dst + i * 2U, (uint16_t)frame[i]);
+        }
+    }
+    s_aud.st.tx_frames++;
+}
+
+static void pump_pcm_rx_frame(void) {
+    if (!s_aud.st.pcm_rx_active && !s_aud.st.loopback) {
+        return;
+    }
+    int16_t frame[AUDIO_PCM_FRAME_SAMPLES];
+    if (s_aud.st.dsp_booted) {
+        uint16_t bank = audio_mmio_rd16(DSP_PCM_STAT_REG) & 1U;
+        uint32_t src = DSP_PCM_RX_BUF + (uint32_t)bank * AUDIO_PCM_FRAME_SAMPLES * 2U;
+        for (uint32_t i = 0U; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
+            frame[i] = (int16_t)audio_mmio_rd16(src + i * 2U);
+        }
+    } else {
+        memset(frame, 0, sizeof(frame));
+    }
+
+    uint16_t peak = 0U, rms = 0U;
+    audio_mic_analyze_frame(frame, AUDIO_PCM_FRAME_SAMPLES, &s_aud.st.mic_dc_q8,
+                            &peak, &rms);
+    s_aud.st.mic_peak_q15 = peak;
+    s_aud.st.mic_rms_q15 = rms;
+
+    (void)audio_ring_push(s_aud.rx_ring, AUDIO_RX_RING_SAMPLES,
+                          &s_aud.rx_head, &s_aud.rx_tail,
+                          frame, AUDIO_PCM_FRAME_SAMPLES, 1);
+    if (s_aud.st.loopback) {
+        (void)audio_ring_push(s_aud.tx_ring, AUDIO_TX_RING_SAMPLES,
+                              &s_aud.tx_head, &s_aud.tx_tail,
+                              frame, AUDIO_PCM_FRAME_SAMPLES, 0);
+    }
+    s_aud.st.rx_frames++;
+}
+
+void audio_set_ops(const struct audio_ops *ops) {
+    if (ops != NULL) {
+        s_ops = *ops;
+    } else {
+        memset(&s_ops, 0, sizeof(s_ops));
+    }
+}
+
+int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
+                   const uint16_t *init_tbl, uint32_t init_words) {
+    uint16_t secs = 0U, entry = 0U;
+    uint32_t used = 0U;
+    int rc = audio_dsp_validate_image(fw_buf, fw_len, &secs, &entry, &used);
+    if (rc != AUDIO_OK) {
+        return rc;
+    }
+
+    audio_hw_clocks_enable();
+
+    /* Hard-reset DSP and wait for Boot ID 0x0D02 in shared RAM (CODE sub_401471BC). */
+    uint32_t rst = audio_mmio_rd32(SCU_RST_CTRL);
+    audio_mmio_wr32(SCU_RST_CTRL, rst | 1U);
+    aud_msleep(1U);
+    audio_mmio_wr32(SCU_RST_CTRL, rst & ~1U);
+
+    uint16_t id = 0U;
+    for (uint32_t i = 0U; i < 200U; i++) {
+        aud_msleep(1U);
+        id = audio_mmio_rd16(DSP_ID_REG);
+        if (id == DSP_BOOT_ID) {
+            break;
+        }
+    }
+    if (id != DSP_BOOT_ID) {
+        return AUDIO_ERR_TIMEOUT;
+    }
+
+    /* Stream DSP firmware sections to shared RAM window + slot 0 trigger. */
+    audio_mmio_wr16(DSP_TONE_CTRL_CLR, 0U);
+    uint32_t pos = 0U;
+    while (pos < used) {
+        uint16_t type = read_le16(fw_buf + pos);
+        uint16_t dst = read_le16(fw_buf + pos + 2U);
+        uint16_t cnt = read_le16(fw_buf + pos + 4U);
+        pos += 6U;
+
+        audio_mmio_wr16(DSP_LOAD_TYPE, type);
+        audio_mmio_wr16(DSP_LOAD_ADDR, dst);
+        audio_mmio_wr16(DSP_LOAD_CNT, cnt);
+
+        if (type == 2U && cnt == 0U) {
+            audio_mmio_wr16(DSP_A2D_TRIG, 1U);
+            uint32_t s = audio_mmio_rd32(SCU_DSP_IRQ0);
+            audio_mmio_wr32(SCU_DSP_IRQ0, s | 1U);
+            audio_mmio_wr32(SCU_DSP_IRQ0, s & ~1U);
+            if (dsp_wait_slot_idle(0U, 0U) != AUDIO_OK) {
+                return AUDIO_ERR_TIMEOUT;
+            }
+            break;
+        }
+
+        for (uint32_t w = 0U; w < cnt; w++) {
+            audio_mmio_wr16(DSP_LOAD_DATA + w * 2U, read_le16(fw_buf + pos + w * 2U));
+        }
+        pos += (uint32_t)cnt * 2U;
+
+        audio_mmio_wr16(DSP_A2D_TRIG, 1U);
+        uint32_t s = audio_mmio_rd32(SCU_DSP_IRQ0);
+        audio_mmio_wr32(SCU_DSP_IRQ0, s | 1U);
+        audio_mmio_wr32(SCU_DSP_IRQ0, s & ~1U);
+        if (dsp_wait_slot_idle(0U, 0U) != AUDIO_OK) {
+            return AUDIO_ERR_TIMEOUT;
+        }
+    }
+
+    s_aud.st.dsp_booted = 1U;
+    s_aud.st.fw_loaded = 1U;
+    s_aud.st.dsp_id = id;
+    s_aud.st.fw_sections = secs;
+    s_aud.st.fw_bytes = used;
+
+    /* Run verified TeakLite post-boot handshake: cmd 14 -> clear -> cmd 2 -> init_tbl -> cmd 5 -> cmd 16. */
+    if (dsp_send_cmd(DSP_CMD_BOOT_INFO, NULL, 0U) != AUDIO_OK) {
+        s_aud.st.dsp_booted = 0U;
+        return AUDIO_ERR_TIMEOUT;
+    }
+    s_aud.st.dsp_ver = audio_mmio_rd16(DSP_VER_REG);
+
+    uint16_t c2 = 21U;
+    (void)dsp_send_cmd(DSP_CMD_INIT_2, &c2, 1U);
+
+    if (init_tbl != NULL && init_words > 0U) {
+        uint32_t n = (init_words > DSP_FILTER_TBL_WORDS) ? DSP_FILTER_TBL_WORDS : init_words;
+        for (uint32_t i = 0U; i < n; i++) {
+            audio_mmio_wr16(DSP_FILTER_TBL_BASE + i * 2U, init_tbl[i]);
+        }
+    }
+
+    (void)dsp_send_cmd(DSP_CMD_INIT_5, NULL, 0U);
+    (void)dsp_send_cmd(DSP_CMD_EQ_COEF, k_dsp_eq_defaults, 15U);
+
+    /* Unmask DSP INT2/INT3/INT6/INT7 in SCU after clearing stale latched IRQs. */
+    audio_mmio_wr32(SCU_DSP_ICLR, 0xFF00U);
+    audio_mmio_wr32(SCU_DSP_IEN, audio_mmio_rd32(SCU_DSP_IEN) | 0xCC00U);
+
+    return AUDIO_OK;
+}
+
+int audio_init(void) {
+    memset(&s_aud, 0, sizeof(s_aud));
+    s_aud.st.route = AUDIO_ROUTE_SPK;
+    s_aud.st.mic = AUDIO_MIC_MAIN;
+    s_aud.st.volume = 75U;
+    s_aud.st.mic_gain = 70U;
+    s_aud.st.chip_rev = (uint16_t)(audio_mmio_rd32(SCU_CHIP_REV) & 0xFFFFU);
+
+    audio_hw_clocks_enable();
+    audio_hw_headset_pa_set(0);
+
+    uint32_t fw_len = 0U;
+    uint32_t tbl_words = 0U;
+    int rc = audio_nand_load_dsp_assets(s_aud.fw_scratch, sizeof(s_aud.fw_scratch), &fw_len,
+                                        s_aud.init_tbl_scratch, DSP_FILTER_TBL_WORDS, &tbl_words);
+    if (rc != AUDIO_OK) {
+        return rc;
+    }
+    return audio_boot_dsp(s_aud.fw_scratch, fw_len,
+                          (tbl_words > 0U) ? s_aud.init_tbl_scratch : NULL,
+                          tbl_words);
+}
+
+int audio_set_route(enum audio_route route) {
+    if ((uint32_t)route > (uint32_t)AUDIO_ROUTE_HS) {
+        return AUDIO_ERR_INVAL;
+    }
+    s_aud.st.route = (uint8_t)route;
+    return dsp_apply_afe();
+}
+
+int audio_set_mic(enum audio_mic mic) {
+    if ((uint32_t)mic > (uint32_t)AUDIO_MIC_AUX) {
+        return AUDIO_ERR_INVAL;
+    }
+    s_aud.st.mic = (uint8_t)mic;
+    return dsp_apply_afe();
+}
+
+int audio_set_volume(uint8_t pct) {
+    if (pct > 100U) {
+        pct = 100U;
+    }
+    s_aud.st.volume = pct;
+    return dsp_apply_afe();
+}
+
+int audio_set_mic_gain(uint8_t pct) {
+    if (pct > 100U) {
+        pct = 100U;
+    }
+    s_aud.st.mic_gain = pct;
+    return dsp_apply_afe();
+}
+
+int audio_set_mute(int mute) {
+    s_aud.st.muted = mute ? 1U : 0U;
+    return dsp_apply_afe();
+}
+
+int audio_tone_start(uint16_t freq_hz, uint16_t freq2_hz,
+                     uint16_t duration_ms, uint8_t amp_pct) {
+    if (freq_hz < 50U || freq_hz > 3900U || duration_ms == 0U) {
+        return AUDIO_ERR_INVAL;
+    }
+    if (amp_pct > 100U) {
+        amp_pct = 100U;
+    }
+    if (!s_aud.st.dsp_booted) {
+        return AUDIO_ERR_STATE;
+    }
+
+    s_aud.st.tone_active = 1U;
+    s_aud.st.tone_freq_hz = freq_hz;
+    s_aud.st.tone_ms_left = duration_ms;
+
+    int rc = dsp_apply_afe();
+    if (rc != AUDIO_OK) {
+        s_aud.st.tone_active = 0U;
+        return rc;
+    }
+
+    uint32_t samples = ((uint32_t)duration_ms * 8U);
+    if (samples > 65000U) {
+        samples = 65000U;
+    }
+    uint32_t step1 = (uint32_t)freq_hz * 536871U;
+    int32_t sin1 = audio_q15_sin_phase(step1);
+    int16_t amp1 = (int16_t)((sin1 * (int32_t)amp_pct * 320) / (32767 * 100));
+    if (amp1 == 0 && amp_pct > 0U) {
+        amp1 = 1024;
+    }
+
+    uint16_t c2 = 0U, s2 = 0U;
+    if (freq2_hz >= 50U && freq2_hz <= 3900U) {
+        c2 = (uint16_t)audio_q15_cos_hz(freq2_hz);
+        uint32_t step2 = (uint32_t)freq2_hz * 536871U;
+        s2 = (uint16_t)(int16_t)((audio_q15_sin_phase(step2) * (int32_t)amp_pct * 320) /
+                                 (32767 * 100));
+    }
+
+    /* Populate DSP tone generator descriptor at 0xE330180A (11 u16s) */
+    uint16_t tdesc[11];
+    tdesc[0] = (uint16_t)audio_q15_cos_hz(freq_hz);
+    tdesc[1] = (uint16_t)amp1;
+    tdesc[2] = c2;
+    tdesc[3] = s2;
+    tdesc[4] = 0U;
+    tdesc[5] = 0U;
+    tdesc[6] = (uint16_t)samples;
+    tdesc[7] = 0U;
+    tdesc[8] = 0U;
+    tdesc[9] = 48U;
+    tdesc[10] = 48U;
+    for (uint32_t i = 0U; i < 11U; i++) {
+        audio_mmio_wr16(DSP_TONE_BUF + i * 2U, tdesc[i]);
+    }
+
+    uint16_t tone_args[19];
+    memset(tone_args, 0, sizeof(tone_args));
+    tone_args[0] = 1U;
+    tone_args[2] = (uint16_t)samples;
+    rc = dsp_send_cmd(DSP_CMD_TONE_START, tone_args, 19U);
+    if (rc != AUDIO_OK) {
+        s_aud.st.tone_active = 0U;
+        s_aud.st.tone_ms_left = 0U;
+        (void)dsp_apply_afe();
+        return rc;
+    }
+    return AUDIO_OK;
+}
+
+int audio_tone_stop(void) {
+    s_aud.st.tone_active = 0U;
+    s_aud.st.tone_ms_left = 0U;
+    if (s_aud.st.dsp_booted) {
+        (void)dsp_send_cmd(DSP_CMD_TONE_STOP, NULL, 0U);
+    }
+    return dsp_apply_afe();
+}
+
+int audio_pcm_tx_start(void) {
+    if (!s_aud.st.dsp_booted) {
+        return AUDIO_ERR_STATE;
+    }
+    if (s_aud.st.pcm_tx_active) {
+        return AUDIO_OK;
+    }
+    s_aud.st.pcm_tx_active = 1U;
+    int rc = dsp_apply_afe();
+    if (rc != AUDIO_OK) {
+        s_aud.st.pcm_tx_active = 0U;
+        return rc;
+    }
+    /* Configure DSP PCM TX stream (CODE cmd 58: 6 halfwords + cmd 59 start) */
+    uint16_t cfg[6] = { 1U, 1U, 9U, 0U, AUDIO_PCM_FRAME_SAMPLES, 1U };
+    memcpy(s_aud.pcm_cfg_words, cfg, sizeof(cfg));
+    rc = dsp_send_cmd(DSP_CMD_PCM_CFG, cfg, 6U);
+    if (rc == AUDIO_OK) {
+        uint16_t ctrl[5] = { 1U, AUDIO_PCM_FRAME_SAMPLES, 9U, 1U, 0U };
+        rc = dsp_send_cmd(DSP_CMD_PCM_CTRL, ctrl, 5U);
+    }
+    return rc;
+}
+
+int audio_pcm_tx_stop(void) {
+    s_aud.st.pcm_tx_active = 0U;
+    if (s_aud.st.dsp_booted) {
+        uint16_t ctrl[5] = { 0U, AUDIO_PCM_FRAME_SAMPLES, 9U, 0U, 0U };
+        (void)dsp_send_cmd(DSP_CMD_PCM_CTRL, ctrl, 5U);
+    }
+    return dsp_apply_afe();
+}
+
+uint32_t audio_pcm_tx_write(const int16_t *samples, uint32_t count) {
+    if (samples == NULL || count == 0U) {
+        return 0U;
+    }
+    return audio_ring_push(s_aud.tx_ring, AUDIO_TX_RING_SAMPLES,
+                           &s_aud.tx_head, &s_aud.tx_tail,
+                           samples, count, 0);
+}
+
+int audio_play_chime(enum audio_chime_id preset) {
+    if (!s_aud.st.dsp_booted) {
+        return AUDIO_ERR_STATE;
+    }
+    s_aud.tx_head = 0U;
+    s_aud.tx_tail = 0U;
+    if (preset == AUDIO_CHIME_BOOT) {
+        synth_chime_note(523U, 90U, 16000U); /* C5 */
+        synth_chime_note(659U, 90U, 18000U); /* E5 */
+        synth_chime_note(784U, 140U, 20000U); /* G5 */
+    } else if (preset == AUDIO_CHIME_ALERT) {
+        synth_chime_note(880U, 80U, 20000U);
+        synth_chime_note(698U, 80U, 18000U);
+        synth_chime_note(880U, 100U, 20000U);
+    } else {
+        synth_chime_note(1000U, 80U, 18000U);
+    }
+    return audio_pcm_tx_start();
+}
+
+int audio_pcm_rx_start(enum audio_mic mic) {
+    if (mic != AUDIO_MIC_MAIN && mic != AUDIO_MIC_AUX) {
+        return AUDIO_ERR_INVAL;
+    }
+    if (!s_aud.st.dsp_booted) {
+        return AUDIO_ERR_STATE;
+    }
+    s_aud.st.mic = (uint8_t)mic;
+    s_aud.st.pcm_rx_active = 1U;
+    s_aud.rx_head = 0U;
+    s_aud.rx_tail = 0U;
+    audio_reset_mic_meter();
+
+    int rc = dsp_apply_afe();
+    if (rc != AUDIO_OK) {
+        s_aud.st.pcm_rx_active = 0U;
+        return rc;
+    }
+    uint16_t cfg[6] = { 0U, 1U, 9U, 0U, AUDIO_PCM_FRAME_SAMPLES, 1U };
+    rc = dsp_send_cmd(DSP_CMD_PCM_CFG, cfg, 6U);
+    if (rc == AUDIO_OK) {
+        uint16_t ctrl[5] = { 1U, AUDIO_PCM_FRAME_SAMPLES, 9U, 0U, 1U };
+        rc = dsp_send_cmd(DSP_CMD_PCM_CTRL, ctrl, 5U);
+    }
+    return rc;
+}
+
+int audio_pcm_rx_stop(void) {
+    s_aud.st.pcm_rx_active = 0U;
+    s_aud.st.loopback = 0U;
+    if (s_aud.st.dsp_booted) {
+        uint16_t ctrl[5] = { 0U, AUDIO_PCM_FRAME_SAMPLES, 9U, 0U, 0U };
+        (void)dsp_send_cmd(DSP_CMD_PCM_CTRL, ctrl, 5U);
+    }
+    return dsp_apply_afe();
+}
+
+uint32_t audio_pcm_rx_read(int16_t *out, uint32_t max_samples) {
+    if (out == NULL || max_samples == 0U) {
+        return 0U;
+    }
+    return audio_ring_pop(s_aud.rx_ring, AUDIO_RX_RING_SAMPLES,
+                          s_aud.rx_head, &s_aud.rx_tail,
+                          out, max_samples);
+}
+
+int audio_set_loopback(int enable) {
+    if (!s_aud.st.dsp_booted) {
+        return AUDIO_ERR_STATE;
+    }
+    if (enable) {
+        if (!s_aud.st.pcm_rx_active) {
+            int rc = audio_pcm_rx_start((s_aud.st.mic == AUDIO_MIC_NONE)
+                                        ? AUDIO_MIC_MAIN
+                                        : (enum audio_mic)s_aud.st.mic);
+            if (rc != AUDIO_OK) {
+                return rc;
+            }
+        }
+        s_aud.st.loopback = 1U;
+        return audio_pcm_tx_start();
+    }
+    s_aud.st.loopback = 0U;
+    return audio_pcm_tx_stop();
+}
+
+void audio_reset_mic_meter(void) {
+    s_aud.st.mic_peak_q15 = 0U;
+    s_aud.st.mic_rms_q15 = 0U;
+    s_aud.st.mic_dc_q8 = 0;
+}
+
+void audio_stop_all(void) {
+    s_aud.st.loopback = 0U;
+    s_aud.st.tone_active = 0U;
+    s_aud.st.tone_ms_left = 0U;
+    s_aud.st.pcm_tx_active = 0U;
+    s_aud.st.pcm_rx_active = 0U;
+    s_aud.tx_head = s_aud.tx_tail = 0U;
+    s_aud.rx_head = s_aud.rx_tail = 0U;
+    if (s_aud.st.dsp_booted) {
+        (void)dsp_send_cmd(DSP_CMD_TONE_STOP, NULL, 0U);
+        uint16_t ctrl[5] = { 0U, AUDIO_PCM_FRAME_SAMPLES, 9U, 0U, 0U };
+        (void)dsp_send_cmd(DSP_CMD_PCM_CTRL, ctrl, 5U);
+    }
+    (void)dsp_apply_afe();
+}
+
+void audio_poll_5ms(void) {
+    if (s_aud.st.tone_active && s_aud.st.tone_ms_left > 0U) {
+        if (s_aud.st.tone_ms_left <= 5U) {
+            (void)audio_tone_stop();
+            aud_notify(AUDIO_EVT_TONE_DONE, 0U);
+        } else {
+            s_aud.st.tone_ms_left -= 5U;
+        }
+    }
+    pump_pcm_rx_frame();
+    pump_pcm_tx_frame();
+}
+
+void audio_handle_event(uint32_t evt) {
+    if (evt == AUDIO_EVT_TONE_DONE) {
+        if (s_aud.st.tone_active) {
+            (void)audio_tone_stop();
+        }
+    } else if (evt == AUDIO_EVT_PCM_FRAME) {
+        pump_pcm_rx_frame();
+        pump_pcm_tx_frame();
+    }
+}
+
+void audio_dsp_irq_handler(uint32_t icu_src) {
+    if (icu_src < DSP_ICU_BASE || icu_src > DSP_ICU_LAST) {
+        return;
+    }
+    uint32_t dsp_int = icu_src - DSP_ICU_BASE;
+    audio_mmio_wr16(DSP_D2A_CLR, (uint16_t)(1U << dsp_int));
+    if (dsp_int == 1U) {
+        audio_mmio_wr16(DSP_IRQ1_CLR_REG, audio_mmio_rd16(DSP_IRQ1_CLR_REG) | 2U);
+    }
+    audio_mmio_wr32(SCU_DSP_ICLR, 0x0100U << dsp_int);
+    s_aud.st.dsp_irqs++;
+
+    if (dsp_int == 3U && s_aud.st.tone_active) {
+        aud_notify(AUDIO_EVT_TONE_DONE, dsp_int);
+    } else if ((dsp_int == 2U || dsp_int == 6U || dsp_int == 7U) &&
+               (s_aud.st.pcm_tx_active || s_aud.st.pcm_rx_active || s_aud.st.loopback)) {
+        aud_notify(AUDIO_EVT_PCM_FRAME, dsp_int);
+    }
+}
+
+void audio_get_state(struct audio_state *out) {
+    if (out == NULL) {
+        return;
+    }
+    *out = s_aud.st;
+    out->tx_buffered = audio_ring_count(s_aud.tx_head, s_aud.tx_tail, AUDIO_TX_RING_SAMPLES);
+    out->rx_available = audio_ring_count(s_aud.rx_head, s_aud.rx_tail, AUDIO_RX_RING_SAMPLES);
+}
+
+#ifdef CATFISHOS_HOST_TEST
+void audio_host_reset(void) {
+    memset(&s_aud, 0, sizeof(s_aud));
+    memset(&s_ops, 0, sizeof(s_ops));
+    s_aud.st.route = AUDIO_ROUTE_SPK;
+    s_aud.st.mic = AUDIO_MIC_MAIN;
+    s_aud.st.volume = 75U;
+    s_aud.st.mic_gain = 70U;
+}
+#endif

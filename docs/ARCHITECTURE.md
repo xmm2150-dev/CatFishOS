@@ -48,6 +48,9 @@ CatFishOS/
       kpd/  kpd.{c,h}         # keypad matrix 0xE4200000 (HOME/POWER/VOL_UP/VOL_DN, ICU 71)
       i2c/  i2c.{c,h}         # GPIO bit-bang I2C master (TSP PCL 4/5, PMU PCL 8/44)
       tsp/  tsp.{c,h}         # capacitive touch (0x20), PMU VTOUCH_2.9V (0x25), EINT id=9 (ICU 30)
+      pmu/  pmu.{c,h}         # MAX8985 charger/PMIC (0x25) + PMB8815 ADC VBAT
+      audio/audio.{c,h}       # TeakLite DSP (0xE3300000) & AFE SPK/RCV/HS/MIC1/MIC2 + PCM
+            audio_nand.c      # read-only OneNAND part_3 DSP v3 & filter table loader
     kernel/
       main.c          # kmain: kernel/driver init, IPC/syscall wiring, sched_start(), ipc_run()
       cred.h          # uid/gid and least-privilege capability bitmasks (CAP_*)
@@ -75,6 +78,7 @@ CatFishOS/
   tests/
     test_mm.c         # host ASan/UBSan coalescing allocator & DMA pool tests
     test_mmu.c        # host ASan/UBSan ARMv5 MMU descriptor & user-range tests
+    test_audio.c      # host ASan/UBSan TeakLite DSP, OneNAND guard, tone & mic PCM tests
     test_ui_host.c    # host UI compositor tests + PPM screenshot generator
 ```
 

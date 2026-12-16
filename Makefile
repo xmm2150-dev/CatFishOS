@@ -20,7 +20,8 @@ CPUFLAGS  := $(ARCH_FLAGS) -mfloat-abi=soft
 INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel -Isrc/ui \
              -Isrc/drivers/usb -Isrc/drivers/icu -Isrc/drivers/timer \
              -Isrc/drivers/lcd -Isrc/drivers/rtc -Isrc/drivers/kpd \
-             -Isrc/drivers/i2c -Isrc/drivers/tsp -Isrc/drivers/pmu
+             -Isrc/drivers/i2c -Isrc/drivers/tsp -Isrc/drivers/pmu \
+             -Isrc/drivers/audio
 # Verbose debug logs & bring-up diagnostics (0=clean kernel logs, 1=verbose)
 DEBUG ?= 0
 OPT_FLAG ?= -O2
@@ -55,7 +56,7 @@ _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
 # Flat objects in build/ (basenames unique across layers); VPATH finds sources.
 VPATH := src/arch/arm1176 src/platform src/kernel src/ui src/ui/sys src/ui/apps src/drivers/usb src/drivers/icu \
          src/drivers/timer src/drivers/lcd src/drivers/rtc src/drivers/kpd \
-         src/drivers/i2c src/drivers/tsp src/drivers/pmu
+         src/drivers/i2c src/drivers/tsp src/drivers/pmu src/drivers/audio
 SRCS_S := src/arch/arm1176/start.S \
           src/arch/arm1176/ctx_switch.S \
           src/arch/arm1176/aeabi_div.S \
@@ -83,7 +84,9 @@ SRCS_C := src/platform/build_info.c \
           src/drivers/kpd/kpd.c \
           src/drivers/i2c/i2c.c \
           src/drivers/tsp/tsp.c \
-          src/drivers/pmu/pmu.c
+          src/drivers/pmu/pmu.c \
+          src/drivers/audio/audio.c \
+          src/drivers/audio/audio_nand.c
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/build_info.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
@@ -98,7 +101,8 @@ OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o 
         $(BUILD_DIR)/app_console.o $(BUILD_DIR)/app_calc.o $(BUILD_DIR)/app_touch.o \
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
         $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o \
-        $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o $(BUILD_DIR)/pmu.o
+        $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o $(BUILD_DIR)/pmu.o \
+        $(BUILD_DIR)/audio.o $(BUILD_DIR)/audio_nand.o
 
 all: $(BUILD_DIR)/CatFishOS.bin
 
@@ -149,7 +153,7 @@ check: $(BUILD_DIR)/CatFishOS.elf
 	@$(CROSS_COMPILE)nm $< | grep -Eq '__aeabi_(f|d)' \
 		&& { echo "[-] soft-float helper found in CatFishOS.elf (see AGENTS.md §7.16)"; exit 1; } \
 		|| echo "[+] check: no soft-float __aeabi_f*/__aeabi_d* symbols"
-	@grep -rnE '#include\s+"(ui_priv|lcd|dwc2|tsp|kpd|rtc|mm|thread|log)\.h"' src/ui/apps/ \
+	@grep -rnE '#include\s+"(ui_priv|lcd|dwc2|tsp|kpd|rtc|pmu|audio|mm|thread|log)\.h"' src/ui/apps/ \
 		&& { echo "[-] UI layer violation in src/ui/apps/ (see AGENTS.md §7.15)"; exit 1; } \
 		|| echo "[+] check: src/ui/apps/ layer isolation clean"
 	@size $<
@@ -171,6 +175,7 @@ test: | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_pm.c src/kernel/pm.c -o $(BUILD_DIR)/test_pm
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c -o $(BUILD_DIR)/test_rtc
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c -o $(BUILD_DIR)/test_kernel_edge
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_audio.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c -o $(BUILD_DIR)/test_audio
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/build_info.c $(SRCS_UI) -o $(BUILD_DIR)/test_ui_host
 	./$(BUILD_DIR)/test_mm
 	./$(BUILD_DIR)/test_mmu
@@ -179,6 +184,7 @@ test: | $(BUILD_DIR)
 	./$(BUILD_DIR)/test_pm
 	./$(BUILD_DIR)/test_rtc
 	./$(BUILD_DIR)/test_kernel_edge
+	./$(BUILD_DIR)/test_audio
 	cd . && ./$(BUILD_DIR)/test_ui_host
 
 clean:

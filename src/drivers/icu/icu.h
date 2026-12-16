@@ -16,6 +16,13 @@
  * sub_40207290('m')=9 -> sub_40206F6C(9) matches 0x6006B7A0: bit 5, shift 10,
  * icu 30; array index [9] at 0x6006B7E0 is unrelated id=20 / icu=35). */
 #define ICU_SRC_EINT9         30U
+/* TeakLite DSP INT0..INT7 lines (SCU+0x2100 / +0x210C bits 0x0100 << n). */
+#define ICU_SRC_DSP_INT0      34U
+#define ICU_SRC_DSP_INT1      35U
+#define ICU_SRC_DSP_INT2      36U
+#define ICU_SRC_DSP_INT3      37U
+#define ICU_SRC_DSP_INT6      40U
+#define ICU_SRC_DSP_INT7      41U
 /* CAPCOM timer0 overflow ("c0t0lisr" in CODE capcom_timer.c). */
 #define ICU_SRC_CAPCOM_TIMER0 49U
 /* CAPCOM0 channels 0..7 ("cc00lisr".."cc07lisr", CODE 0x60076294 + sub_40133CC0). */

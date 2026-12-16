@@ -1,0 +1,100 @@
+/*
+ * audio_priv.h - Internal PMB8815 audio/DSP/OneNAND definitions.
+ */
+#ifndef CATFISHOS_AUDIO_PRIV_H
+#define CATFISHOS_AUDIO_PRIV_H
+
+#include "audio.h"
+
+/* SCU / CGU registers (0xE4900000) */
+#define SCU_BASE              0xE4900000U
+#define SCU_RST_CTRL          (SCU_BASE + 0x0018U)
+#define SCU_DSP_IRQ0          (SCU_BASE + 0x0030U)
+#define SCU_DSP_IRQ3          (SCU_BASE + 0x0034U)
+#define SCU_CHIP_REV          (SCU_BASE + 0x0060U)
+#define SCU_CLK_10B4          (SCU_BASE + 0x10B4U)
+#define SCU_CLK_10BC          (SCU_BASE + 0x10BCU)
+#define SCU_CLK_10C0          (SCU_BASE + 0x10C0U)
+#define SCU_CLK_20B0          (SCU_BASE + 0x20B0U)
+#define SCU_DSP_IEN           (SCU_BASE + 0x2100U)
+#define SCU_DSP_ISTAT         (SCU_BASE + 0x2104U)
+#define SCU_DSP_ICLR          (SCU_BASE + 0x210CU)
+
+/* PCL GPIO43 = EAR_AMP_EN (headset PA enable on GT-S5222) */
+#define PCL_EAR_AMP_EN        0xE48000CCU
+
+/* PMU Analog LDO sync + register (PMB8815 on-chip AFE power domains 3,4,5) */
+#define PMU_SYNC_CTRL         0xE03000E0U
+#define PMU_SYNC_STAT         0xE03000E4U
+#define PMU_SYNC_TRIG         0xE03000E8U
+#define PMU_ANALOG_LDO        0xE4A00220U
+
+/* TeakLite DSP shared memory window (0xE3300000..0xE3302FFF) */
+#define DSP_BASE              0xE3300000U
+#define DSP_CTRL              (DSP_BASE + 0x0000U)
+#define DSP_A2D_TRIG          (DSP_BASE + 0x0010U)
+#define DSP_D2A_CLR           (DSP_BASE + 0x0014U)
+#define DSP_D2A_STAT          (DSP_BASE + 0x0018U)
+
+#define DSP_ID_REG            (DSP_BASE + 0x1000U)
+#define DSP_BOOT_ID           0x0D02U
+
+#define DSP_LOAD_TYPE         (DSP_BASE + 0x1004U)
+#define DSP_LOAD_ADDR         (DSP_BASE + 0x1006U)
+#define DSP_LOAD_CNT          (DSP_BASE + 0x1008U)
+#define DSP_LOAD_DATA         (DSP_BASE + 0x100AU)
+
+#define DSP_SLOT0_BASE        (DSP_BASE + 0x100AU)
+#define DSP_SLOT1_BASE        (DSP_BASE + 0x1042U)
+#define DSP_SLOT2_BASE        (DSP_BASE + 0x107AU)
+
+#define DSP_IRQ1_CLR_REG      (DSP_BASE + 0x1214U)
+#define DSP_TONE_BUF          (DSP_BASE + 0x180AU)
+#define DSP_TONE_CTRL_CLR     (DSP_BASE + 0x1874U)
+#define DSP_PCM_RX_BUF        (DSP_BASE + 0x1BE6U)
+#define DSP_PCM_TX_BUF        (DSP_BASE + 0x2226U)
+#define DSP_FILTER_TBL_BASE   (DSP_BASE + 0x2604U)
+#define DSP_PCM_STAT_REG      (DSP_BASE + 0x274AU)
+#define DSP_VER_REG           (DSP_BASE + 0x27FCU)
+
+#define DSP_FILTER_TBL_WORDS  163U
+#define DSP_MAX_FW_BYTES      16384U
+
+/* TeakLite DSP mailbox commands verified from stock CODE */
+#define DSP_CMD_INIT_2        2U
+#define DSP_CMD_INIT_5        5U
+#define DSP_CMD_BOOT_INFO     14U
+#define DSP_CMD_EQ_COEF       16U
+#define DSP_CMD_AFE_CTRL      20U
+#define DSP_CMD_AFE_GAIN      23U
+#define DSP_CMD_TONE_START    41U
+#define DSP_CMD_TONE_STOP     42U
+#define DSP_CMD_PCM_CFG       58U
+#define DSP_CMD_PCM_CTRL      59U
+
+#define DSP_ICU_BASE          34U
+#define DSP_ICU_LAST          41U
+
+/* OneNAND read-only partition 3 bounds for stock CODE DSP assets */
+#define AUDIO_NAND_PART3_FIRST 10U
+#define AUDIO_NAND_PART3_SCAN  60U
+#define AUDIO_NAND_GUARD_BLOCK 978U /* NVRAM DYN_EEP/STATIC_EEP/BBM start (AGENTS.md s5) */
+
+#define AUDIO_DSP_V3_BLOCK     34U
+#define AUDIO_DSP_V3_PAGE      41U
+#define AUDIO_DSP_V3_OFFSET    0x798U
+#define AUDIO_DSP_TBL_BLOCK    29U
+#define AUDIO_DSP_TBL_PAGE     47U
+#define AUDIO_DSP_TBL_OFFSET   0x366U
+
+int audio_nand_load_dsp_assets(uint8_t *fw_buf, uint32_t fw_cap, uint32_t *out_fw_len,
+                               uint16_t *init_tbl, uint32_t init_cap, uint32_t *out_init_words);
+
+#ifdef CATFISHOS_HOST_TEST
+uint32_t audio_mmio_rd32(uint32_t addr);
+void audio_mmio_wr32(uint32_t addr, uint32_t val);
+uint16_t audio_mmio_rd16(uint32_t addr);
+void audio_mmio_wr16(uint32_t addr, uint16_t val);
+#endif
+
+#endif

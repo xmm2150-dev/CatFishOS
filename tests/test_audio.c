@@ -14,9 +14,11 @@
 static uint32_t g_scu_18;
 static uint32_t g_scu_30;
 static uint32_t g_scu_60 = 0x1700U;
+static uint32_t g_scu_10a0 = 0x00071313U;
 static uint32_t g_scu_10b4 = 0x00000003U;
 static uint32_t g_scu_10bc;
 static uint32_t g_scu_10c0 = 0x81E11492U;
+static uint32_t g_scu_20a8 = 0x0000000CU;
 static uint32_t g_scu_20b0;
 static uint32_t g_scu_dsp_ien;
 static uint32_t g_scu_dsp_iclr;
@@ -44,9 +46,11 @@ static void reset_hw_mocks(void) {
     g_scu_18 = 0U;
     g_scu_30 = 0U;
     g_scu_60 = 0x1700U;
+    g_scu_10a0 = 0x00071313U;
     g_scu_10b4 = 0x00000003U;
     g_scu_10bc = 0U;
     g_scu_10c0 = 0x81E11492U;
+    g_scu_20a8 = 0x0000000CU;
     g_scu_20b0 = 0U;
     g_scu_dsp_ien = 0U;
     g_scu_dsp_iclr = 0U;
@@ -74,9 +78,11 @@ static uint32_t mock_rd32(uint32_t addr) {
     case SCU_RST_CTRL:   return g_scu_18;
     case SCU_DSP_IRQ0:   return g_scu_30;
     case SCU_CHIP_REV:   return g_scu_60;
+    case SCU_CLK_10A0:   return g_scu_10a0;
     case SCU_CLK_10B4:   return g_scu_10b4;
     case SCU_CLK_10BC:   return g_scu_10bc;
     case SCU_CLK_10C0:   return g_scu_10c0;
+    case SCU_PWR_20A8:   return g_scu_20a8;
     case SCU_CLK_20B0:   return g_scu_20b0;
     case SCU_DSP_IEN:    return g_scu_dsp_ien;
     case SCU_DSP_ICLR:   return g_scu_dsp_iclr;
@@ -102,9 +108,11 @@ static void mock_wr32(uint32_t addr, uint32_t val) {
         }
         break;
     case SCU_DSP_IRQ0:   g_scu_30 = val; break;
+    case SCU_CLK_10A0:   g_scu_10a0 = val; break;
     case SCU_CLK_10B4:   g_scu_10b4 = val; break;
     case SCU_CLK_10BC:   g_scu_10bc = val; break;
     case SCU_CLK_10C0:   g_scu_10c0 = val; break;
+    case SCU_PWR_20A8:   g_scu_20a8 = val; break;
     case SCU_CLK_20B0:   g_scu_20b0 = val; break;
     case SCU_DSP_IEN:    g_scu_dsp_ien = val; break;
     case SCU_DSP_ICLR:   g_scu_dsp_iclr |= val; break;
@@ -293,7 +301,9 @@ int main(void) {
 
     assert(audio_init() == AUDIO_OK);
     assert(g_nand_reads == 0U); /* Embedded firmware does not touch OneNAND */
-    assert((g_scu_10b4 & 0x007F0000U) == 0x00410000U);
+    assert((g_scu_10a0 & 0x0404U) == 0x0404U);
+    assert((g_scu_20a8 & 0x00000004U) == 0U);
+    assert((g_scu_10b4 & 0x007F0000U) == 0x00490000U);
     assert((g_scu_20b0 & 0xC03F0000U) == 0xC03F0000U);
     assert((g_scu_dsp_ien & 0xCC00U) == 0xCC00U);
     assert(g_dsp_ram[(DSP_FILTER_TBL_BASE + 324U - DSP_BASE) >> 1] == 0x02C4U);

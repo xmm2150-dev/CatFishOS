@@ -382,9 +382,26 @@ void audio_afe_build_words(enum audio_route route, enum audio_mic mic,
 }
 
 static void audio_hw_clocks_enable(void) {
-    /* DSP clk (0xD = 104 MHz) */
+    /* Ensure src=3 PLL (104 MHz / 52 MHz source) is enabled (CODE 0x4020C578: SCU+0x10A0 |= 0x404) */
+    uint32_t c10a0 = audio_mmio_rd32(SCU_CLK_10A0);
+    if ((c10a0 & 0x0404U) != 0x0404U) {
+        audio_mmio_wr32(SCU_CLK_10A0, c10a0 | 0x0404U);
+    }
+
+    /* Power ON DSP domain 0xD: SCU+0x20A8 bit 2 = 0 (CODE 0x400A7510(0xD,1) -> 0x400B2794(0)) */
+    uint32_t pwr20a8 = audio_mmio_rd32(SCU_PWR_20A8);
+    if ((pwr20a8 & 0x4U) != 0U) {
+        audio_mmio_wr32(SCU_PWR_20A8, pwr20a8 & ~0x4U);
+        aud_udelay(50U);
+    }
+
+    /* Enable audio & DSP clock gates (clk 0x16, 3, 4, 6, 10 in SCU+0x20B0) */
+    uint32_t c20b0 = audio_mmio_rd32(SCU_CLK_20B0);
+    audio_mmio_wr32(SCU_CLK_20B0, c20b0 | 0xC03F0000U);
+
+    /* DSP clk (0xD = 104 MHz: div=1 [21:19], mux=1 [17:16], en=1 [22] -> 0x00490000, table 0x6006C4DC) */
     uint32_t c10b4 = audio_mmio_rd32(SCU_CLK_10B4);
-    c10b4 = (c10b4 & ~0x007F0000U) | 0x00410000U;
+    c10b4 = (c10b4 & ~0x007F0000U) | 0x00490000U;
     audio_mmio_wr32(SCU_CLK_10B4, c10b4);
 
     /* Audio clk 4 (48 MHz) & clk 6 (52 MHz) */
@@ -396,11 +413,6 @@ static void audio_hw_clocks_enable(void) {
     uint32_t c10c0 = audio_mmio_rd32(SCU_CLK_10C0);
     c10c0 |= 0x80001400U;
     audio_mmio_wr32(SCU_CLK_10C0, c10c0);
-
-    /* Enable audio & DSP clock gates */
-    uint32_t c20b0 = audio_mmio_rd32(SCU_CLK_20B0);
-    c20b0 |= 0xC03F0000U;
-    audio_mmio_wr32(SCU_CLK_20B0, c20b0);
 }
 
 static void audio_hw_pmu_ldo_set(int on) {

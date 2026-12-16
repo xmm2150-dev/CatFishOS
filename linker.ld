@@ -60,13 +60,24 @@ SECTIONS
         KEEP(*(.text.udelay))
         KEEP(*(.text.msleep))
         KEEP(*(.text.panic*))
-        KEEP(*(.text.exc_report))
+        KEEP(*(.text.exc_*))
+        KEEP(*(.text.syscall_*))
         *(.text*)
     } > SDRAM
 
     .rodata : ALIGN(4) {
         *(.rodata*)
     } > SDRAM
+
+    /* Page-aligned read-only user text/rodata window (AP=10 USR RO). */
+    . = ALIGN(4096);
+    __user_start__ = .;
+    .user : ALIGN(4096) {
+        KEEP(*(.user.text*))
+        KEEP(*(.user.rodata*))
+        . = ALIGN(4096);
+    } > SDRAM
+    __user_end__ = .;
 
     .data : ALIGN(4) {
         *(.data*)
@@ -117,12 +128,14 @@ SECTIONS
     } > SDRAM
 
     /* Keep kernel image + stacks inside the first 512 KiB of SDRAM.
-     * Kernel heap uses 0x60100000..0x63E00000 (61 MiB), leaving
-     * 0x63F00000..0x63FFFFFF reserved for open_psi OFLS staging. */
+     * Kernel heap uses 0x60100000..0x63D00000 (60 MiB); 0x63D00000..0x63DFFFFF
+     * holds MMU-guarded kernel thread stacks (4 KiB unmapped guard below each);
+     * 0x63E00000..0x63EFFFFF is the uncached DMA aperture; 0x63F00000..0x63FFFFFF
+     * stays reserved for open_psi OFLS staging. */
     ASSERT(_stack_svc_top <= 0x60080000, "CatFishOS image exceeds its 512KiB SDRAM budget")
 
     __heap_start__ = 0x60100000;
-    __heap_end__   = 0x63E00000;
+    __heap_end__   = 0x63D00000;
 
     /DISCARD/ : {
         *(.ARM.exidx*)

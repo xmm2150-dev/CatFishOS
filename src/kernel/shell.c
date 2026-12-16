@@ -541,26 +541,32 @@ static int cmd_lcd(int argc, char *argv[]) {
         return -1;
     }
     if (str_eq(argv[1], "dma")) {
+        uint32_t dcc_irq = 0U, dcc_wfi = 0U;
+        int dcc_en = 0;
         if (argc == 3) {
             if (str_eq(argv[2], "test")) {
                 uint32_t t0 = timer_poll_read_full();
                 int rc = lcd_present_full();
                 uint32_t dt_us = (timer_poll_read_full() - t0) / 26U;
                 uint32_t fps = (dt_us > 0U) ? (1000000U / dt_us) : 0U;
-                klogf("[SHELL] lcd dma test: rc=%d dt=%uus (%ufps) stat=%x c0=%x b4=%x\n",
+                lcd_get_dma_stats(&dcc_irq, &dcc_wfi, &dcc_en);
+                klogf("[SHELL] lcd dma test: rc=%d dt=%uus (%ufps) stat=%x c0=%x b4=%x irq=%u(%d) wfi=%u\n",
                       rc, (unsigned)dt_us, (unsigned)fps,
                       (unsigned)shell_mmio_rd32(0xE1000038U),
                       (unsigned)shell_mmio_rd32(0xE10000C0U),
-                      (unsigned)shell_mmio_rd32(0xE10000B4U));
+                      (unsigned)shell_mmio_rd32(0xE10000B4U),
+                      (unsigned)dcc_irq, dcc_en, (unsigned)dcc_wfi);
                 return (rc == LCD_OK) ? 0 : -1;
             }
             klogf("[SHELL] err: unknown lcd dma arg\n");
             return -1;
         }
-        klogf("[SHELL] lcd dma=on stat=%x c0=%x b4=%x\n",
+        lcd_get_dma_stats(&dcc_irq, &dcc_wfi, &dcc_en);
+        klogf("[SHELL] lcd dma=on stat=%x c0=%x b4=%x irq=%u(%d) wfi=%u\n",
               (unsigned)shell_mmio_rd32(0xE1000038U),
               (unsigned)shell_mmio_rd32(0xE10000C0U),
-              (unsigned)shell_mmio_rd32(0xE10000B4U));
+              (unsigned)shell_mmio_rd32(0xE10000B4U),
+              (unsigned)dcc_irq, dcc_en, (unsigned)dcc_wfi);
         return 0;
     }
     if (argc != 3) {

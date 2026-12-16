@@ -173,6 +173,12 @@ void lcd_mark_dirty(uint16_t y0, uint16_t y1);
 int lcd_present(void);
 int lcd_present_full(void);
 
+typedef void (*lcd_dma_wait_fn_t)(volatile const int *done_flag);
+void lcd_set_dma_wait_hook(lcd_dma_wait_fn_t fn);
+void lcd_irq_enable(int on);
+void lcd_dcc_frm_irq_handler(uint32_t src);
+void lcd_get_dma_stats(uint32_t *irq_cnt, uint32_t *wfi_cnt, int *irq_enabled);
+
 /* Diagnostic probe: enables DBI_CLC, dumps +0x00..+0x0C, and write-scans
  * 7 DBI control registers (LCD_BRINGUP_STEP=9). */
 int lcd_probe_timing_writable(void);

@@ -178,9 +178,50 @@ static const struct lcd_cgu_res s_cgu_res[LCD_CGU_RES_COUNT] = {
 /* Installed by kernel/main.c (docs/ARCHITECTURE.md: drivers do not
  * include kernel headers other than log.h).  NULL = busy-wait fallback. */
 static lcd_delay_fn_t s_delay_fn;
+static lcd_dma_wait_fn_t s_dma_wait_fn;
+static volatile int s_dcc_irq_enabled;
+static volatile int s_dcc_frame_done;
+static volatile uint32_t s_dcc_irq_count;
+static volatile uint32_t s_dcc_wfi_waits;
 
 void lcd_set_delay_hook(lcd_delay_fn_t fn) {
     s_delay_fn = fn;
+}
+
+void lcd_set_dma_wait_hook(lcd_dma_wait_fn_t fn) {
+    s_dma_wait_fn = fn;
+}
+
+void lcd_irq_enable(int on) {
+    if (on) {
+        wr32(LCD_DBI_GRA_CLR, rd32(LCD_DBI_GRA_CLR) | (1U << 10));
+        mmio_barrier();
+        s_dcc_irq_enabled = 1;
+    } else {
+        s_dcc_irq_enabled = 0;
+        wr32(LCD_DBI_GRA_CTRL, rd32(LCD_DBI_GRA_CTRL) & ~(1U << 10));
+    }
+}
+
+void lcd_dcc_frm_irq_handler(uint32_t src) {
+    (void)src;
+    wr32(LCD_DBI_GRA_CLR, rd32(LCD_DBI_GRA_CLR) | (1U << 10));
+    wr32(LCD_DBI_GRA_CTRL, rd32(LCD_DBI_GRA_CTRL) & ~(1U << 10));
+    mmio_barrier();
+    s_dcc_frame_done = 1;
+    s_dcc_irq_count++;
+}
+
+void lcd_get_dma_stats(uint32_t *irq_cnt, uint32_t *wfi_cnt, int *irq_enabled) {
+    if (irq_cnt != NULL) {
+        *irq_cnt = s_dcc_irq_count;
+    }
+    if (wfi_cnt != NULL) {
+        *wfi_cnt = s_dcc_wfi_waits;
+    }
+    if (irq_enabled != NULL) {
+        *irq_enabled = s_dcc_irq_enabled;
+    }
 }
 
 /* Millisecond delay without depending on kernel/time.h.  The fallback is
@@ -1381,10 +1422,26 @@ static int lcd_dma_blit_impl(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
             (((uint32_t)src_x0 & 0x3FFU) << 8) | (((uint32_t)src_y0 & 0x3FFU) << 20),
             (((uint32_t)src_x1 & 0x3FFU) << 8) | (((uint32_t)src_y1 & 0x3FFU) << 20),
         };
+        int use_irq = (s_dcc_irq_enabled != 0 && s_dma_wait_fn != NULL) ? 1 : 0;
+        if (use_irq) {
+            s_dcc_frame_done = 0;
+            wr32(LCD_DBI_GRA_CLR, rd32(LCD_DBI_GRA_CLR) | (1U << 10));
+            wr32(LCD_DBI_GRA_CTRL, rd32(LCD_DBI_GRA_CTRL) | (1U << 10));
+            mmio_barrier();
+        }
         rc = gra_exec_cmd(sched_cmd, 3U);
-    }
-    if (rc == LCD_OK) {
-        rc = lcd_wait_not_busy(LCD_SPIN_DMA);
+        if (rc == LCD_OK) {
+            if (use_irq) {
+                if (!s_dcc_frame_done) {
+                    s_dcc_wfi_waits++;
+                    s_dma_wait_fn(&s_dcc_frame_done);
+                }
+                wr32(LCD_DBI_GRA_CTRL, rd32(LCD_DBI_GRA_CTRL) & ~(1U << 10));
+                rc = lcd_wait_not_busy(LCD_SPIN_BUSY);
+            } else {
+                rc = lcd_wait_not_busy(LCD_SPIN_DMA);
+            }
+        }
     }
 
 restore_out:

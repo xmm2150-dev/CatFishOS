@@ -92,6 +92,25 @@ static int pmu_bus_write_read(uint8_t addr7, const uint8_t *tx, uint32_t tx_len,
     return i2c_write_read(I2C_BUS_PMU, addr7, tx, tx_len, rx, rx_len);
 }
 
+static void lcd_wait_dcc_irq(volatile const int *done_flag) {
+    if (!irq_enabled()) {
+        return;
+    }
+    for (uint32_t i = 0U; i < 50U; i++) {
+        if (*done_flag != 0) {
+            return;
+        }
+        if (i > 0U && (rd32(LCD_DBI_BASE + 0x38U) & 3U) == 0U) {
+            return;
+        }
+        uint32_t flags = irq_save();
+        if (*done_flag == 0) {
+            cpu_wfi();
+        }
+        irq_restore(flags);
+    }
+}
+
 static const struct tsp_ops s_tsp_ops = {
     .tsp_bus_init   = tsp_bus_init,
     .tsp_probe      = tsp_bus_probe,
@@ -232,6 +251,7 @@ void kmain(void) {
         klog_err("[LCD] probe failed, continuing without panel\n");
     }
     lcd_set_delay_hook(msleep);
+    lcd_set_dma_wait_hook(lcd_wait_dcc_irq);
     uint16_t *lcd_fb = (uint16_t *)kmalloc_aligned(LCD_FRAMEBUFFER_BYTES, 32U);
     if (lcd_fb != NULL) {
         lcd_attach_framebuffer(lcd_fb);
@@ -241,6 +261,11 @@ void kmain(void) {
         klog_err("[LCD] fb alloc failed, continuing with line-buffered DMA\n");
     }
     if (lcd_init() == LCD_OK) {
+        if (icu_register(ICU_SRC_DCC_FRM, lcd_dcc_frm_irq_handler, 6U) == 0) {
+            lcd_irq_enable(1);
+        } else {
+            klog_err("[LCD] icu99 register failed (polled DMA fallback)\n");
+        }
 #if LCD_BRINGUP_STEP >= 5 && LCD_BRINGUP_STEP != 9
         if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
             klog_info("[FBCON] 30x40 console active\n");

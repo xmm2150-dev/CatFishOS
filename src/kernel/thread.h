@@ -3,7 +3,7 @@
  *
  * All threads execute in SVC32 mode on dynamically allocated heap stacks
  * (kmalloc_aligned / kfree, except boot thread 0 which owns the boot SVC
- * stack).  Scheduling happens both preemptively on CAPCOM 100 Hz tick IRQ
+ * stack).  Scheduling happens both preemptively on CAPCOM 250 Hz tick IRQ
  * expiry and cooperatively via thread_yield() / thread_sleep_ms() /
  * blocking ipc_recv().
  */
@@ -22,7 +22,7 @@ typedef uint32_t thread_id_t;
 #define THREAD_MAX           16U
 #define THREAD_NAME_LEN      16U
 #define THREAD_DEFAULT_STACK 4096U
-#define THREAD_QUANTUM_TICKS 4U
+#define THREAD_QUANTUM_TICKS 10U /* 10 * 4 ms = 40 ms at TIME_HZ=250 */
 
 enum thread_prio {
     THREAD_PRIO_HIGH   = 0,
@@ -61,7 +61,7 @@ struct thread_info {
 /* Set up Thread 0 ("main") for the current boot SVC execution context. */
 void sched_init(void);
 
-/* Spawn the idle thread and arm preemptive scheduling on CAPCOM 100 Hz. */
+/* Spawn the idle thread and arm preemptive scheduling on CAPCOM 250 Hz. */
 void sched_start(void);
 int sched_is_running(void);
 

@@ -50,6 +50,7 @@ struct tsp_state {
     uint8_t  pressed;
     uint8_t  irq_enabled;
     uint8_t  tkey_mask;
+    uint8_t  storm_masked;
     uint16_t fw_ver;
     uint16_t x;
     uint16_t y;
@@ -59,6 +60,7 @@ struct tsp_state {
     uint32_t samples;
     uint32_t i2c_errors;
     uint32_t dropped;
+    uint32_t storm_masks;
 };
 
 void tsp_set_ops(const struct tsp_ops *ops);
@@ -73,8 +75,12 @@ int tsp_init(void);
 /* Override destination IPC port for TOUCH_DOWN/MOVE/UP (default INPUT). */
 void tsp_set_target_port(ipc_port_t dst);
 
-/* Enable or disable EINT9 mask bit (SCU+0x2100 bit 9, 0x200). */
+/* Enable or disable EINT9 mask bit (SCU+0x2100 bit 5, 0x20). */
 void tsp_irq_enable(int on);
+
+/* Low-power display sleep helpers: mask IRQ + gate VTOUCH_2.9V rail. */
+void tsp_suspend(void);
+void tsp_resume_power(void);
 
 /* ICU source 35 handler: masks & clears EINT9 and notifies tsp_svc. */
 void tsp_irq_handler(uint32_t src);

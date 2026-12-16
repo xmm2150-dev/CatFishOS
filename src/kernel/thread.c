@@ -131,8 +131,10 @@ static void idle_thread_fn(void *arg) {
         if (log_ipc_idle_step(NULL) != 0) {
             continue;
         }
-#endif
+        time_cpu_idle_wfi();
+#else
         cpu_wfi();
+#endif
     }
 }
 
@@ -204,6 +206,7 @@ static void sched_switch_locked(uint32_t saved_flags, int rotate_cur) {
 #endif
 
 #ifndef CATFISHOS_HOST_TEST
+    time_dvfs_on_sched(next == s_idle_thread);
     mmu_switch_as(next->is_user ? next->user_as.ttbr0_pa : 0U);
 #endif
     ctx_switch(&prev->sp, next->sp, saved_flags);
@@ -721,6 +724,10 @@ void sched_on_tick_from_isr(uint32_t ticks) {
     if (!s_running || s_current == NULL) {
         return;
     }
+    uint32_t dt = (ticks >= s_isr_ticks) ? (ticks - s_isr_ticks) : 1U;
+    if (dt == 0U) {
+        dt = 1U;
+    }
     s_isr_ticks = ticks;
     int wake_resched = 0;
 
@@ -740,8 +747,10 @@ void sched_on_tick_from_isr(uint32_t ticks) {
         }
     }
 
-    if (s_current->ticks_left > 0U) {
-        s_current->ticks_left--;
+    if (s_current->ticks_left > dt) {
+        s_current->ticks_left -= dt;
+    } else {
+        s_current->ticks_left = 0U;
     }
     if (wake_resched || s_current->ticks_left == 0U) {
         if (s_preempt_lock != 0U) {
@@ -786,6 +795,7 @@ uint32_t *sched_preempt_from_irq(uint32_t *saved_sp) {
     s_current = next;
 
 #ifndef CATFISHOS_HOST_TEST
+    time_dvfs_on_sched(next == s_idle_thread);
     mmu_switch_as(next->is_user ? next->user_as.ttbr0_pa : 0U);
 #else
     if (s_host_hook != NULL) {

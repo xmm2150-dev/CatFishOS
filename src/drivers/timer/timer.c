@@ -52,8 +52,8 @@ uint32_t timer_poll_read_view(void) {
  *   0xE4000010/0x04 global control, 0xE4000040/0x44 (sub_401419F8)
  * Period/clock (decoded, hardware-verified 2026-12-11, BRINGUP.md):
  * internal T0 mode with prescaler T0I=7 -> f_poll/64 = 406,250 Hz on the
- * 16-bit +0x40 counter, so the ch7 deadline step 4063 (time.h
- * TIME_CAPCOM_DELTA) is 99.988 Hz ~ 100 Hz.
+ * 16-bit +0x40 counter, so ch7 deadline step 1625 (TIME_CAPCOM_DELTA) is
+ * exact 250.000 Hz (4 ms/tick).
  * timer_poll_sync() is deliberately NOT called on the ram-boot path: the
  * agent already started/synced the 0xE4500000 counter (open_psi board.c
  * skips it under PSI_RAM) and stopping it would break udelay(), so
@@ -153,4 +153,10 @@ void capcom_channel7_service(uint32_t delta) {
         next = (now + delta) & 0xFFFFU;
     }
     wr32(CAPCOM_BASE + 0x6CU, next);
+}
+
+void capcom_channel7_rearm(uint32_t delta) {
+    uint32_t now = rd32(CAPCOM_BASE + 0x40U) & 0xFFFFU;
+    wr32(CAPCOM_BASE + 0x6CU, (now + delta) & 0xFFFFU);
+    wr32(CAPCOM_BASE + 0x8CU, 1U << 7);
 }

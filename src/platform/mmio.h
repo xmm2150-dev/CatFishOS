@@ -63,9 +63,18 @@ static inline void mmio_barrier(void) {
 #define DCACHE_LINE_BYTES 32U
 
 #ifndef CATFISHOS_HOST_TEST
-/* ARMv6K Wait For Interrupt: halts core until an enabled IRQ/FIQ arrives. */
+/* ARMv6KZ (ARM1176JZF-S) Wait For Interrupt: CP15 c7,c0,4 (0xEE070F90).
+ * The ARMv6K `wfi` hint (0xE320F003) executes as a NOP on ARM1176JZF-S;
+ * stock CODE exclusively uses `mcr p15, 0, r0, c7, c0, 4`. */
 static inline void cpu_wfi(void) {
-    __asm__ volatile ("wfi" ::: "memory");
+    uint32_t zero = 0U;
+    __asm__ volatile (
+        "mcr p15, 0, %0, c7, c10, 4\n"
+        "mcr p15, 0, %0, c7, c0, 4\n"
+        "nop\n"
+        "nop\n"
+        "nop\n"
+        : : "r" (zero) : "memory");
 }
 
 static inline uint32_t cp15_read_c1(void) {

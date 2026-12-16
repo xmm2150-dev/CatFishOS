@@ -24,8 +24,9 @@
  * Returns 0 on success, -1 if no LCD framebuffer is attached. */
 int fbcon_init(uint16_t fg_rgb565, uint16_t bg_rgb565);
 
-/* 1 once fbcon_init() has succeeded. */
+/* 1 once fbcon_init() has succeeded and output is enabled. */
 int fbcon_is_ready(void);
+void fbcon_set_enabled(int on);
 
 /* Clear screen and home cursor. */
 void fbcon_clear(void);

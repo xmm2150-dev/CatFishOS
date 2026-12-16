@@ -118,6 +118,7 @@ static uint16_t  s_bg;
 static uint16_t  s_col;
 static uint16_t  s_row;
 static int       s_ready;
+static int       s_enabled = 1;
 
 static void fbcon_fill_band(uint16_t y0, uint16_t h, uint16_t rgb565) {
     uint32_t off = (uint32_t)y0 * LCD_WIDTH;
@@ -174,13 +175,18 @@ int fbcon_init(uint16_t fg_rgb565, uint16_t bg_rgb565) {
     s_fg = fg_rgb565;
     s_bg = bg_rgb565;
     s_ready = 1;
+    s_enabled = 1;
     fbcon_clear();
     fbcon_flush();
     return 0;
 }
 
 int fbcon_is_ready(void) {
-    return s_ready;
+    return (s_ready && s_enabled) ? 1 : 0;
+}
+
+void fbcon_set_enabled(int on) {
+    s_enabled = on ? 1 : 0;
 }
 
 void fbcon_clear(void) {

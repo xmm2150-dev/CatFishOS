@@ -124,6 +124,7 @@ void lcd_set_delay_hook(lcd_delay_fn_t fn);
 #define LCD_ERR_WRITE_REJECTED  (-5)
 #define LCD_ERR_NOMEM           (-6)
 #define LCD_ERR_NO_BATTERY      (-7)
+#define LCD_ERR_SLEEPING        (-8)
 
 enum lcd_panel_variant {
     LCD_PANEL_VARIANT_SMD = 0, /* 0x48 ('H'), 101-record seq A (vendor default) */

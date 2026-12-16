@@ -18,11 +18,14 @@
 #include "mm.h"
 #include "mmio.h"
 #include "mmu.h"
+#include "pm.h"
+#include "pmu.h"
 #include "rtc.h"
 #include "thread.h"
 #include "time.h"
 #include "timer.h"
 #include "tsp.h"
+#include "ui.h"
 #include "usrtest.h"
 
 #include <stdint.h>
@@ -171,7 +174,12 @@ static int cmd_help(void) {
     klogf("  i2c rd <bus> <a> <r> <n>- read 1..16 bytes from 7-bit addr/reg\n");
     klogf("  i2c wr <bus> <a> <b0> [b1] - write 1 or 2 bytes to 7-bit addr\n");
     klogf("  tsp [pwr <0|1>|read]    - TSP status, VTOUCH control, or 10B read\n");
+    klogf("  pmu [regs|chg <on|off>|adc|ch <0..15>] - MAX8985 charger & VBAT ADC\n");
     klogf("  fb clear | <text>       - clear or append line to fbcon\n");
+    klogf("  ui [0|1|gb|holo]        - toggle UI vs fbcon, or switch theme\n");
+    klogf("  pm [dim|sleep|wake|timeout <s> [dim_s]|dim <s>] - power & dim/sleep\n");
+    klogf("  clk [26|208|test [ms]|dvfs <off|idle|sched>] - CPU clock & DVFS\n");
+    klogf("  log [level <err|info|dbg>|input <0|1>] - log verbosity & input trace\n");
     return 0;
 }
 
@@ -275,11 +283,12 @@ static int cmd_tsp(int argc, char *argv[]) {
     if (argc == 1) {
         struct tsp_state st;
         tsp_get_state(&st);
-        klogf("[SHELL] tsp present=%u pwr=%u fw=%x pressed=%u xy=(%u,%u) st=%x irq=%u smp=%u err=%u\n",
+        klogf("[SHELL] tsp present=%u pwr=%u fw=%x pressed=%u xy=(%u,%u) st=%x irq=%u smp=%u err=%u storm=%u(%u)\n",
               (unsigned)st.present, (unsigned)st.powered, (unsigned)st.fw_ver,
               (unsigned)st.pressed, (unsigned)st.x, (unsigned)st.y,
               (unsigned)st.last_status, (unsigned)st.irq_hits,
-              (unsigned)st.samples, (unsigned)st.i2c_errors);
+              (unsigned)st.samples, (unsigned)st.i2c_errors,
+              (unsigned)st.storm_masks, (unsigned)st.storm_masked);
         klogf("[SHELL] tsp int_pcl=%x eint_msk=%x eint_st=%x scu3c=%x scu500=%x icu30=%u\n",
               (unsigned)shell_mmio_rd32(0xE4800048U),
               (unsigned)shell_mmio_rd32(0xE4902100U),
@@ -318,6 +327,93 @@ static int cmd_tsp(int argc, char *argv[]) {
     return -1;
 }
 
+static const char *pmu_chg_label(uint8_t t) {
+    switch (t) {
+    case PMU_CHG_USB: return "USB";
+    case PMU_CHG_TA:  return "TA";
+    case PMU_CHG_JIG: return "JIG";
+    case PMU_CHG_CAR: return "CAR";
+    default:          return "NONE";
+    }
+}
+
+static void pmu_print_status(void) {
+    struct pmu_state st;
+    pmu_get_state(&st);
+    const char *cstate = st.ovp ? "OVP"
+                       : (st.charge_full ? "FULL"
+                       : (st.charging ? "ON" : "OFF"));
+    klogf("[SHELL] pmu ok=%u id=%x(chip=%x,ven=%u) bat=%u dev=%s(%x) chg=%s(uoff=%u) ch=%u vbat=%umV(raw=%u,ok=%u) cap=%u%% intr=%x\n",
+          (unsigned)st.present, (unsigned)st.dev_id, (unsigned)st.chip_id,
+          (unsigned)st.vendor, (unsigned)st.battery_ok,
+          pmu_chg_label(st.charger_type), (unsigned)st.dev_type_raw,
+          cstate, (unsigned)st.user_disabled, (unsigned)st.adc_ch,
+          (unsigned)st.vbat_mv, (unsigned)st.vbat_raw, (unsigned)st.vbat_valid,
+          (unsigned)st.battery_pct, (unsigned)st.last_intr);
+}
+
+static int cmd_pmu(int argc, char *argv[]) {
+    if (argc == 1 || (argc == 2 && str_eq(argv[1], "status"))) {
+        pmu_poll();
+        pmu_print_status();
+        return 0;
+    }
+    if (argc == 2 && str_eq(argv[1], "regs")) {
+        klogf("[SHELL] pmu regs 01..1C:");
+        for (uint32_t r = 0x01U; r <= 0x1CU; r++) {
+            uint8_t v = 0U;
+            if (pmu_reg_read((uint8_t)r, &v) != PMU_OK) {
+                klogf(" %x=ERR", (unsigned)r);
+            } else {
+                klogf(" %x=%x", (unsigned)r, (unsigned)v);
+            }
+        }
+        klogf("\n");
+        return 0;
+    }
+    if (argc == 3 && str_eq(argv[1], "chg")) {
+        int on;
+        if (str_eq(argv[2], "on") || str_eq(argv[2], "1")) {
+            on = 1;
+        } else if (str_eq(argv[2], "off") || str_eq(argv[2], "0")) {
+            on = 0;
+        } else {
+            klogf("[SHELL] err: usage: pmu chg <on|off>\n");
+            return -1;
+        }
+        int rc = pmu_set_user_charge(on);
+        klogf("[SHELL] pmu chg=%d rc=%d\n", on, rc);
+        pmu_print_status();
+        return (rc == PMU_OK) ? 0 : -1;
+    }
+    if (argc == 2 && str_eq(argv[1], "adc")) {
+        for (uint8_t ch = 0U; ch < 16U; ch++) {
+            uint16_t raw = 0U;
+            int rc = pmu_adc_read_raw(ch, &raw);
+            if (rc == PMU_OK) {
+                klogf("[SHELL] adc ch%u: raw=%u (%umV)\n",
+                      (unsigned)ch, (unsigned)raw, (unsigned)pmu_adc_raw_to_mv(raw));
+            } else {
+                klogf("[SHELL] adc ch%u: err=%d\n", (unsigned)ch, rc);
+            }
+        }
+        return 0;
+    }
+    if (argc == 3 && str_eq(argv[1], "ch")) {
+        uint32_t ch = 0U;
+        if (parse_u32_dec(argv[2], &ch) != 0 || ch > 15U) {
+            klogf("[SHELL] err: channel must be 0..15\n");
+            return -1;
+        }
+        pmu_set_vbat_ch((uint8_t)ch);
+        pmu_poll();
+        pmu_print_status();
+        return 0;
+    }
+    klogf("[SHELL] err: usage: pmu [status|regs|chg <on|off>|adc|ch <0..15>]\n");
+    return -1;
+}
+
 static int cmd_info(void) {
     struct ipc_stats st;
     ipc_get_stats(&st);
@@ -325,9 +421,13 @@ static int cmd_info(void) {
     uint32_t cpsr = shell_read_cpsr();
     uint32_t vec = ((sctlr & (1U << 13)) != 0U) ? ITCM_VECTOR_BASE : 0U;
 
-    klogf("[SHELL] up=%ums ticks=%u vec=%x mmu=%u dc=%u sctlr=%x cpsr=%x\n",
+    uint32_t cpu_mhz = (time_cpu_khz() + 500U) / 1000U;
+    klogf("[SHELL] up=%ums ticks=%u cpu=%u%%(%uMHz) irq=%u vec=%x mmu=%u dc=%u sctlr=%x cpsr=%x\n",
           (unsigned)uptime_ms(),
           (unsigned)time_ticks(),
+          (unsigned)time_cpu_load_pct(),
+          (unsigned)cpu_mhz,
+          (unsigned)icu_total_irqs(),
           (unsigned)vec,
           (unsigned)mmu_is_enabled(),
           (unsigned)mmu_dcache_enabled(),
@@ -339,20 +439,32 @@ static int cmd_info(void) {
           (unsigned)mm_total_bytes(),
           (unsigned)mm_alloc_count(),
           (unsigned)mm_dma_free_bytes());
-    klogf("[SHELL] usb_rx pkts=%u drop=%u ep0_to=%u ep0_ovr=%u log_drop=%u irq=%u(%u)\n",
+    klogf("[SHELL] usb_rx pkts=%u drop=%u ep0_to=%u ep0_ovr=%u log_drop=%u irq=%u(%u) storm=%u\n",
           (unsigned)dwc2_rx_packets(),
           (unsigned)dwc2_rx_dropped(),
           (unsigned)dwc2_ep0_timeouts(),
           (unsigned)dwc2_ep0_overruns(),
           (unsigned)log_dropped_lines(),
           (unsigned)dwc2_irq_count(),
-          (unsigned)dwc2_irq_is_enabled());
+          (unsigned)dwc2_irq_is_enabled(),
+          (unsigned)dwc2_irq_storms());
     klogf("[SHELL] ipc sent=%u isr=%u disp=%u drop=%u wfi=%u\n",
           (unsigned)st.sent,
           (unsigned)st.isr_sent,
           (unsigned)st.dispatched,
           (unsigned)st.dropped,
           (unsigned)st.wfi_sleeps);
+    struct pm_stats pst;
+    pm_get_stats(&pst);
+    const char *pst_name = (pst.state == PM_SLEEP) ? "SLEEP"
+                         : ((pst.state == PM_DIM) ? "DIM" : "ACTIVE");
+    klogf("[SHELL] pm state=%s deep_idle=%u dim=%us auto_sleep=%us sleeps=%u sleep_ms=%u\n",
+          pst_name,
+          (unsigned)pst.deep_idle,
+          (unsigned)(pst.auto_dim_ms / 1000U),
+          (unsigned)(pst.auto_sleep_ms / 1000U),
+          (unsigned)pst.sleep_count,
+          (unsigned)pst.total_sleep_ms);
     return 0;
 }
 
@@ -428,13 +540,16 @@ static int cmd_rtc(int argc, char *argv[]) {
         klogf("[SHELL] err: usage: rtc\n");
         return -1;
     }
-    uint32_t sub = 0U, sec = 0U;
+    uint32_t sub = 0U, sec = 0U, hh = 0U, mm = 0U, ss = 0U;
     rtc_read_counters(&sub, &sec);
-    klogf("[SHELL] rtc clc=%x ctrl=%x stat=%x sub=%x sec=%u\n",
+    rtc_get_hms(&hh, &mm, &ss);
+    klogf("[SHELL] rtc clc=%x ctrl=%x stat=%x sub=%x sec=%u hms=%u:%u:%u raw28=%x\n",
           (unsigned)shell_mmio_rd32(RTC_BASE + 0x00U),
           (unsigned)shell_mmio_rd32(RTC_BASE + 0x10U),
           (unsigned)shell_mmio_rd32(RTC_BASE + 0x14U),
-          (unsigned)sub, (unsigned)sec);
+          (unsigned)sub, (unsigned)sec,
+          (unsigned)hh, (unsigned)mm, (unsigned)ss,
+          (unsigned)shell_mmio_rd32(RTC_BASE + 0x28U));
     return 0;
 }
 
@@ -599,7 +714,7 @@ static int cmd_lcd(int argc, char *argv[]) {
 
 static int cmd_fb(const char *arg_tail) {
     if (!fbcon_is_ready()) {
-        klogf("[SHELL] err: fbcon not ready\n");
+        klogf("[SHELL] err: fbcon not ready (try 'ui 0')\n");
         return -1;
     }
     const char *p = skip_ws(arg_tail);
@@ -622,6 +737,44 @@ static int cmd_fb(const char *arg_tail) {
     fbcon_putc('\n');
     fbcon_flush();
     return 0;
+}
+
+static int cmd_ui(int argc, char *argv[]) {
+    if (argc == 1) {
+        klogf("[SHELL] ui active=%d theme=%s\n", ui_is_active(),
+              (ui_get_theme() == UI_THEME_HOLO) ? "holo" : "gb");
+        return 0;
+    }
+    if (argc != 2) {
+        klogf("[SHELL] err: usage: ui [0|1|gb|holo]\n");
+        return -1;
+    }
+    if (str_eq(argv[1], "0")) {
+        ui_set_enabled(0);
+        if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
+            klogf("[SHELL] ui off (fbcon active)\n");
+            return 0;
+        }
+        klogf("[SHELL] err: fbcon init failed\n");
+        return -1;
+    }
+    if (str_eq(argv[1], "1") || str_eq(argv[1], "gb") || str_eq(argv[1], "holo")) {
+        fbcon_set_enabled(0);
+        ui_set_enabled(1);
+        if (!ui_is_active()) {
+            (void)ui_init();
+        }
+        if (str_eq(argv[1], "gb")) {
+            ui_set_theme(UI_THEME_GINGERBREAD);
+        } else if (str_eq(argv[1], "holo")) {
+            ui_set_theme(UI_THEME_HOLO);
+        }
+        klogf("[SHELL] ui active=%d theme=%s\n", ui_is_active(),
+              (ui_get_theme() == UI_THEME_HOLO) ? "holo" : "gb");
+        return ui_is_active() ? 0 : -1;
+    }
+    klogf("[SHELL] err: usage: ui [0|1|gb|holo]\n");
+    return -1;
 }
 
 static void ps_test_worker(void *arg) {
@@ -683,6 +836,185 @@ static int cmd_ps(int argc, char *argv[]) {
               list[i].name);
     }
     return 0;
+}
+
+static const char *dvfs_mode_name(enum cpu_dvfs_mode m) {
+    if (m == CPU_DVFS_IDLE) {
+        return "idle";
+    }
+    if (m == CPU_DVFS_SCHED) {
+        return "sched";
+    }
+    return "off";
+}
+
+static int cmd_pm(int argc, char *argv[]) {
+    if (argc == 1) {
+        struct pm_stats pst;
+        pm_get_stats(&pst);
+        const char *pst_name = (pst.state == PM_SLEEP) ? "SLEEP"
+                             : ((pst.state == PM_DIM) ? "DIM" : "ACTIVE");
+        klogf("[SHELL] pm state=%s deep_idle=%u cpu=%ukHz dim=%us auto=%us count=%u total_ms=%u\n",
+              pst_name,
+              (unsigned)pst.deep_idle,
+              (unsigned)pst.cpu_khz,
+              (unsigned)(pst.auto_dim_ms / 1000U),
+              (unsigned)(pst.auto_sleep_ms / 1000U),
+              (unsigned)pst.sleep_count,
+              (unsigned)pst.total_sleep_ms);
+        return 0;
+    }
+    if (argc == 2 && str_eq(argv[1], "dim")) {
+        pm_enter_dim();
+        return 0;
+    }
+    if (argc == 2 && str_eq(argv[1], "sleep")) {
+        pm_enter_sleep();
+        return 0;
+    }
+    if (argc == 2 && str_eq(argv[1], "wake")) {
+        pm_wake();
+        return 0;
+    }
+    if (argc == 3 && str_eq(argv[1], "dim")) {
+        uint32_t sec = 0U;
+        if (parse_u32_dec(argv[2], &sec) != 0 || sec > 3600U) {
+            klogf("[SHELL] err: dim seconds must be 0..3600\n");
+            return -1;
+        }
+        pm_set_auto_dim_ms(sec * 1000U);
+        klogf("[SHELL] pm dim=%us sleep=%us\n",
+              (unsigned)(pm_get_auto_dim_ms() / 1000U),
+              (unsigned)(pm_get_auto_sleep_ms() / 1000U));
+        return 0;
+    }
+    if ((argc == 3 || argc == 4) && str_eq(argv[1], "timeout")) {
+        uint32_t sec = 0U;
+        if (parse_u32_dec(argv[2], &sec) != 0 || sec > 3600U) {
+            klogf("[SHELL] err: timeout seconds must be 0..3600\n");
+            return -1;
+        }
+        pm_set_auto_sleep_ms(sec * 1000U);
+        if (argc == 4) {
+            uint32_t dim_sec = 0U;
+            if (parse_u32_dec(argv[3], &dim_sec) != 0 || dim_sec > 3600U) {
+                klogf("[SHELL] err: dim seconds must be 0..3600\n");
+                return -1;
+            }
+            pm_set_auto_dim_ms(dim_sec * 1000U);
+        }
+        klogf("[SHELL] pm auto_sleep=%us dim=%us\n",
+              (unsigned)(pm_get_auto_sleep_ms() / 1000U),
+              (unsigned)(pm_get_auto_dim_ms() / 1000U));
+        return 0;
+    }
+    klogf("[SHELL] err: usage: pm [dim|sleep|wake|timeout <s> [dim_s]|dim <s>]\n");
+    return -1;
+}
+
+static int cmd_clk(int argc, char *argv[]) {
+    if (argc == 1) {
+        uint32_t cal = time_measure_cpu_khz();
+        klogf("[SHELL] clk mode=%s scu=%ukHz cal=%ukHz dvfs=%s 10a0=%x 10b0=%x 10c8=%x\n",
+              time_is_cpu_26m() ? "26MHz" : "208MHz",
+              (unsigned)time_scu_cpu_khz(),
+              (unsigned)cal,
+              dvfs_mode_name(time_get_dvfs_mode()),
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10A0U),
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U),
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C8U));
+        return 0;
+    }
+    if (argc == 2 && str_eq(argv[1], "26")) {
+        (void)time_set_cpu_26m(1);
+        uint32_t cal = time_measure_cpu_khz();
+        klogf("[SHELL] clk -> 26MHz scu=%ukHz cal=%ukHz 10b0=%x\n",
+              (unsigned)time_scu_cpu_khz(), (unsigned)cal,
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U));
+        return 0;
+    }
+    if (argc == 2 && str_eq(argv[1], "208")) {
+        (void)time_set_cpu_26m(0);
+        uint32_t cal = time_measure_cpu_khz();
+        klogf("[SHELL] clk -> 208MHz scu=%ukHz cal=%ukHz 10b0=%x\n",
+              (unsigned)time_scu_cpu_khz(), (unsigned)cal,
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U));
+        return 0;
+    }
+    if ((argc == 2 || argc == 3) && str_eq(argv[1], "test")) {
+        uint32_t ms = 500U;
+        if (argc == 3 && (parse_u32_dec(argv[2], &ms) != 0 || ms < 50U || ms > 5000U)) {
+            klogf("[SHELL] err: test ms must be 50..5000\n");
+            return -1;
+        }
+        uint32_t up0 = uptime_ms();
+        (void)time_set_cpu_26m(1);
+        uint32_t cal26 = time_measure_cpu_khz();
+        uint32_t b10_26 = shell_mmio_rd32(SCU_BASE + 0x10B0U);
+        udelay(ms * 1000U);
+        (void)time_set_cpu_26m(0);
+        uint32_t cal208 = time_measure_cpu_khz();
+        uint32_t up1 = uptime_ms();
+        klogf("[SHELL] clk test (%ums): 26m=%ukHz(10b0=%x) -> 208m=%ukHz up_dt=%ums\n",
+              (unsigned)ms, (unsigned)cal26, (unsigned)b10_26,
+              (unsigned)cal208, (unsigned)(up1 - up0));
+        return 0;
+    }
+    if (argc == 3 && str_eq(argv[1], "dvfs")) {
+        if (str_eq(argv[2], "off")) {
+            time_set_dvfs_mode(CPU_DVFS_OFF);
+        } else if (str_eq(argv[2], "idle")) {
+            time_set_dvfs_mode(CPU_DVFS_IDLE);
+        } else if (str_eq(argv[2], "sched")) {
+            time_set_dvfs_mode(CPU_DVFS_SCHED);
+        } else {
+            klogf("[SHELL] err: dvfs mode must be off|idle|sched\n");
+            return -1;
+        }
+        klogf("[SHELL] clk dvfs=%s\n", dvfs_mode_name(time_get_dvfs_mode()));
+        return 0;
+    }
+    klogf("[SHELL] err: usage: clk [26|208|test [ms]|dvfs <off|idle|sched>]\n");
+    return -1;
+}
+
+static int cmd_log(int argc, char *argv[]) {
+    if (argc == 1) {
+        enum log_level lvl = log_get_level();
+        const char *sname = (lvl == LOG_LEVEL_ERR) ? "err"
+                          : ((lvl == LOG_LEVEL_DBG) ? "dbg" : "info");
+        klogf("[SHELL] log level=%s input_trace=%d dropped=%uB\n",
+              sname, log_get_input_trace(), (unsigned)log_dropped_lines());
+        return 0;
+    }
+    if (argc == 3 && str_eq(argv[1], "level")) {
+        if (str_eq(argv[2], "err")) {
+            log_set_level(LOG_LEVEL_ERR);
+        } else if (str_eq(argv[2], "info")) {
+            log_set_level(LOG_LEVEL_INFO);
+        } else if (str_eq(argv[2], "dbg")) {
+            log_set_level(LOG_LEVEL_DBG);
+        } else {
+            klogf("[SHELL] err: level must be err|info|dbg\n");
+            return -1;
+        }
+        klogf("[SHELL] log level=%s\n", argv[2]);
+        return 0;
+    }
+    if (argc == 3 && str_eq(argv[1], "input")) {
+        if (str_eq(argv[2], "0")) {
+            log_set_input_trace(0);
+        } else if (str_eq(argv[2], "1")) {
+            log_set_input_trace(1);
+        } else {
+            klogf("[SHELL] err: input trace must be 0|1\n");
+            return -1;
+        }
+        klogf("[SHELL] log input_trace=%d\n", log_get_input_trace());
+        return 0;
+    }
+    klogf("[SHELL] err: usage: log [level <err|info|dbg>|input <0|1>]\n");
+    return -1;
 }
 
 static int cmd_tsp(int argc, char *argv[]);
@@ -773,6 +1105,21 @@ int shell_exec_line(const char *line) {
     }
     if (str_eq(argv[0], "tsp")) {
         return cmd_tsp(argc, argv);
+    }
+    if (str_eq(argv[0], "pmu")) {
+        return cmd_pmu(argc, argv);
+    }
+    if (str_eq(argv[0], "ui")) {
+        return cmd_ui(argc, argv);
+    }
+    if (str_eq(argv[0], "pm")) {
+        return cmd_pm(argc, argv);
+    }
+    if (str_eq(argv[0], "clk")) {
+        return cmd_clk(argc, argv);
+    }
+    if (str_eq(argv[0], "log")) {
+        return cmd_log(argc, argv);
     }
     if (str_eq(argv[0], "ps")) {
         return cmd_ps(argc, argv);

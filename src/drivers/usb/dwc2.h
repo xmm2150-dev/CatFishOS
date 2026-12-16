@@ -69,5 +69,6 @@ void usb_irq_handler(uint32_t src);
 void dwc2_irq_service_complete(void);
 int dwc2_irq_is_enabled(void);
 uint32_t dwc2_irq_count(void);
+uint32_t dwc2_irq_storms(void);
 
 #endif /* CATFISHOS_DWC2_H */

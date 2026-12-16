@@ -192,6 +192,14 @@ uint32_t icu_table_prio(uint32_t src) {
     return (uint32_t)icu_table[src].prio;
 }
 
+uint32_t icu_total_irqs(void) {
+    uint32_t total = 0U;
+    for (uint32_t i = 1U; i < 128U; i++) {
+        total += icu_dbg_hits[i];
+    }
+    return total;
+}
+
 int icu_wait_ready(uint32_t spins, uint32_t *reg_out) {
     /* Vendor enable (CODE sub_4018805C) spins while
      * (MEMORY[0xE0000474] << 30) != 0, i.e. while bits 1:0 of +0x474

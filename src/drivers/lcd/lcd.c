@@ -1186,6 +1186,7 @@ static uint16_t *s_framebuffer;
 static uint16_t  s_line_buf[LCD_WIDTH] __attribute__((aligned(32)));
 static struct lcd_dirty_band s_dirty_bands[LCD_MAX_DIRTY_BANDS];
 static uint8_t   s_dirty_count;
+static int       s_panel_sleeping;
 
 void lcd_attach_framebuffer(uint16_t *fb) {
     s_framebuffer = fb;
@@ -1362,6 +1363,9 @@ static int gra_write_reg(uint8_t reg_idx, uint32_t value) {
 static int lcd_dma_blit_impl(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                              const uint16_t *src_base, uint16_t stride_px,
                              uint16_t src_x0, uint16_t src_y0) {
+    if (s_panel_sleeping != 0) {
+        return LCD_ERR_SLEEPING;
+    }
     uintptr_t phys = (uintptr_t)src_base;
     if (src_base == NULL || (phys & 3U) != 0U || phys < 0x60000000U ||
         w == 0U || h == 0U || stride_px < (uint16_t)(src_x0 + w) ||
@@ -1494,7 +1498,7 @@ int lcd_present(void) {
     if (s_framebuffer == NULL) {
         return LCD_ERR_NOMEM;
     }
-    if (s_dirty_count == 0U) {
+    if (s_panel_sleeping != 0 || s_dirty_count == 0U) {
         return LCD_OK;
     }
     struct lcd_dirty_band bands[LCD_MAX_DIRTY_BANDS];
@@ -1527,11 +1531,17 @@ int lcd_display_on(int on) {
 
 int lcd_sleep(int sleep) {
     /* Vendor seq C = {0x10, delay 120ms}, wake = {0x11, delay 120ms}. */
+    if (sleep != 0) {
+        s_panel_sleeping = 1;
+    }
     int rc = lcd_write_cmd(sleep ? 0x10U : 0x11U);
     if (rc != LCD_OK) {
         return rc;
     }
     lcd_delay_ms(120U);
+    if (sleep == 0) {
+        s_panel_sleeping = 0;
+    }
     return LCD_OK;
 }
 
@@ -1575,6 +1585,7 @@ int lcd_battery_present(void) {
 
 int lcd_set_backlight(uint8_t percent) {
     static uint8_t s_bl_pulses = 0U;
+    static uint8_t s_nobat_logged = 0U;
     uint32_t before = rd32(LCD_BL_PCL_REG);
     uint8_t pulses = lcd_bl_pulses_for_pct(percent);
 
@@ -1582,11 +1593,14 @@ int lcd_set_backlight(uint8_t percent) {
         wr32(LCD_BL_PCL_REG, LCD_BL_PCL_LOW);
         mmio_barrier();
         s_bl_pulses = 0U;
-        klog_err("[LCD] backlight blocked: no battery (bat_pcl=%x)\n",
-                 (unsigned)rd32(LCD_BAT_PCL_REG));
-        log_flush_sync(200000U);
+        if (s_nobat_logged == 0U) {
+            s_nobat_logged = 1U;
+            klog_err("[LCD] backlight blocked: no battery (bat_pcl=%x)\n",
+                     (unsigned)rd32(LCD_BAT_PCL_REG));
+        }
         return LCD_ERR_NO_BATTERY;
     }
+    s_nobat_logged = 0U;
 
     if (pulses == 0U) {
         wr32(LCD_BL_PCL_REG, LCD_BL_PCL_LOW);
@@ -1595,7 +1609,6 @@ int lcd_set_backlight(uint8_t percent) {
         s_bl_pulses = 0U;
         klog_dbg("[LCD] backlight: off pcl84=%x->%x\n",
                  (unsigned)before, (unsigned)rd32(LCD_BL_PCL_REG));
-        log_flush_sync(200000U);
         return LCD_OK;
     }
 
@@ -1620,7 +1633,6 @@ int lcd_set_backlight(uint8_t percent) {
     klog_dbg("[LCD] backlight: on pct=%u pulses=%u pcl84=%x->%x\n",
              (unsigned)percent, (unsigned)pulses,
              (unsigned)before, (unsigned)rd32(LCD_BL_PCL_REG));
-    log_flush_sync(200000U);
     return LCD_OK;
 }
 
@@ -1628,6 +1640,7 @@ int lcd_set_backlight(uint8_t percent) {
 
 int lcd_init_panel(enum lcd_panel_variant variant) {
     const char *panel_name = (variant == LCD_PANEL_VARIANT_BOE) ? "BOE" : "SMD";
+    s_panel_sleeping = 0;
     klog_dbg("[LCD] lcd_init: bringup step=%u panel=%s\n",
              (unsigned)LCD_BRINGUP_STEP, panel_name);
     log_flush_sync(400000U);

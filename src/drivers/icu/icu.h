@@ -67,6 +67,7 @@ uint32_t icu_read_mask_reg(uint32_t word);
  * handler/threshold work; in-bounds sources 1..127 only).  Read by the
  * DEBUG heartbeat in main.c - the ISR itself only increments it. */
 extern volatile uint32_t icu_dbg_hits[128];
+uint32_t icu_total_irqs(void);
 uint32_t icu_read_global(void);
 /* Active priority register +0x488 (0 = no active interrupt). */
 uint32_t icu_read_active_priority(void);

@@ -613,7 +613,11 @@ void ipc_step_or_wfi(void) {
             }
         }
         s_stats.wfi_sleeps++;
+#ifdef CATFISHOS_HOST_TEST
         cpu_wfi();
+#else
+        time_cpu_idle_wfi();
+#endif
     }
 }
 

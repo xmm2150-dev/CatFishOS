@@ -64,4 +64,7 @@ void capcom_channel7_start(uint32_t delta);
  * in internal timer mode (T0M=0, T0I=7, hardware-verified). */
 void capcom_channel7_service(uint32_t delta);
 
+/* Re-arm channel-7 compare deadline to now + delta (must be called with IRQs masked). */
+void capcom_channel7_rearm(uint32_t delta);
+
 #endif /* CATFISHOS_TIMER_H */

@@ -32,10 +32,12 @@ static uint32_t s_dma_len;
 static int s_dma_busy;
 static uint32_t s_busy_polls;
 static uint32_t s_busy_start_ms;
+static uint8_t s_log_level;
+static uint8_t s_input_trace;
 
 /* With MMU/D-Cache enabled (dc=1), 200k loop polls finish in ~10ms, causing
  * false EP1 IN aborts before the host completes multi-packet reads. Bound by
- * real 100 Hz uptime_ms() when IRQs are running, with a large poll cap fallback. */
+ * real 250 Hz uptime_ms() when IRQs are running, with a large poll cap fallback. */
 #define LOG_BUSY_TIMEOUT_MS 1000U
 #define LOG_BUSY_POLL_LIMIT 2000000U
 
@@ -48,10 +50,60 @@ void log_init(void) {
     s_dma_busy = 0;
     s_busy_polls = 0U;
     s_busy_start_ms = 0U;
+    s_log_level = CATFISHOS_DEBUG ? (uint8_t)LOG_LEVEL_DBG : (uint8_t)LOG_LEVEL_INFO;
+    s_input_trace = 0U;
+}
+
+void log_set_level(enum log_level lvl) {
+    if ((uint32_t)lvl <= (uint32_t)LOG_LEVEL_DBG) {
+        s_log_level = (uint8_t)lvl;
+    }
+}
+
+enum log_level log_get_level(void) {
+    return (enum log_level)s_log_level;
+}
+
+void log_set_input_trace(int on) {
+    s_input_trace = on ? 1U : 0U;
+}
+
+int log_get_input_trace(void) {
+    return s_input_trace ? 1 : 0;
 }
 
 uint32_t log_dropped_lines(void) {
     return s_dropped_bytes;
+}
+
+uint32_t log_write_seq(void) {
+    return s_head;
+}
+
+uint32_t log_copy_tail(char *dst, uint32_t cap) {
+    if (dst == NULL || cap == 0U) {
+        return 0U;
+    }
+    uint32_t flags = irq_save();
+    uint32_t total = (s_head >= LOG_RING_BYTES) ? LOG_RING_BYTES : s_head;
+    uint32_t want = (total < (cap - 1U)) ? total : (cap - 1U);
+    if (want == 0U) {
+        dst[0] = '\0';
+        irq_restore(flags);
+        return 0U;
+    }
+    uint32_t start = s_head - want;
+    uint32_t off = start % LOG_RING_BYTES;
+    uint32_t first = LOG_RING_BYTES - off;
+    if (first >= want) {
+        mm_copy(dst, &s_ring[off], want);
+    } else {
+        mm_copy(dst, &s_ring[off], first);
+        mm_copy(dst + first, &s_ring[0], want - first);
+    }
+    dst[want] = '\0';
+    irq_restore(flags);
+    return want;
 }
 
 static uint32_t ring_free(void) {

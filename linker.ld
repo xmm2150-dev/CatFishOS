@@ -57,6 +57,7 @@ SECTIONS
         KEEP(*(.text.kpd_*))
         KEEP(*(.text.i2c_*))
         KEEP(*(.text.tsp_*))
+        KEEP(*(.text.pmu_*))
         KEEP(*(.text.udelay))
         KEEP(*(.text.msleep))
         KEEP(*(.text.panic*))

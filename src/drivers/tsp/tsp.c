@@ -43,11 +43,17 @@
 #define TSP_PMU_VTOUCH_ON   0x88U
 #define TSP_PMU_VTOUCH_OFF  0x48U
 
+#define TSP_STORM_RETRY_MIN_MS 50U
+#define TSP_STORM_RETRY_MAX_MS 500U
+#define TSP_TIMER_STORM_CK     0x54535001U
+
 static struct tsp_ops s_ops;
 static int s_ops_ready;
 
 static ipc_port_t s_tsp_svc_port = IPC_PORT_NONE;
 static ipc_port_t s_tsp_dst_port = IPC_PORT_INPUT;
+static uint32_t   s_storm_timer_id;
+static uint32_t   s_io_err_streak;
 
 static struct tsp_state s_state;
 static volatile uint32_t s_isr_hits;
@@ -123,22 +129,53 @@ static int tsp_clear_int(void) {
     return (s_ops.tsp_write(TSP_I2C_ADDR7, ack, 2U) == 0) ? TSP_OK : TSP_ERR_IO;
 }
 
-static void tsp_svc_handler(const struct ipc_msg *msg, void *ctx) {
-    (void)ctx;
-    if (msg == NULL || msg->type != IPC_MSG_IRQ_EVENT) {
+static void tsp_schedule_storm_retry(void) {
+    if (s_storm_timer_id != 0U || s_tsp_svc_port == IPC_PORT_NONE || !ipc_is_initialized()) {
         return;
     }
-    if (s_state.present) {
-        (void)tsp_sample_once(NULL);
-        if (s_state.irq_enabled) {
-            /* Unmask EINT bit 5 only after [0x03,0x00] clears TSP_INT. */
-            uint32_t m = tsp_rd32(EINT_MASK_REG);
-            if (m != 0xFFFFFFFFU) {
-                tsp_wr32(EINT_CLR_REG, TSP_EINT9_BIT);
-                tsp_wr32(EINT_MASK_REG, m | TSP_EINT9_BIT);
-            }
-        }
+    uint32_t shift = (s_io_err_streak > 4U) ? 4U : s_io_err_streak;
+    uint32_t delay = TSP_STORM_RETRY_MIN_MS << shift;
+    if (delay > TSP_STORM_RETRY_MAX_MS) {
+        delay = TSP_STORM_RETRY_MAX_MS;
     }
+    (void)ipc_timer_add(s_tsp_svc_port, delay, 0, TSP_TIMER_STORM_CK, &s_storm_timer_id);
+}
+
+static void tsp_svc_handler(const struct ipc_msg *msg, void *ctx) {
+    (void)ctx;
+    if (msg == NULL) {
+        return;
+    }
+    if (msg->type == IPC_MSG_TIMER_ALARM && msg->arg[1] == TSP_TIMER_STORM_CK) {
+        s_storm_timer_id = 0U;
+    } else if (msg->type != IPC_MSG_IRQ_EVENT) {
+        return;
+    }
+    if (!s_state.present || !s_state.irq_enabled) {
+        s_state.storm_masked = 0U;
+        return;
+    }
+
+    int rc = tsp_sample_once(NULL);
+    if (rc == TSP_OK) {
+        s_io_err_streak = 0U;
+        s_state.storm_masked = 0U;
+        uint32_t m = tsp_rd32(EINT_MASK_REG);
+        if (m != 0xFFFFFFFFU) {
+            tsp_wr32(EINT_CLR_REG, TSP_EINT9_BIT);
+            tsp_wr32(EINT_MASK_REG, m | TSP_EINT9_BIT);
+        }
+        return;
+    }
+
+    if (s_io_err_streak < 1000U) {
+        s_io_err_streak++;
+    }
+    if (s_state.storm_masked == 0U) {
+        s_state.storm_masks++;
+    }
+    s_state.storm_masked = 1U;
+    tsp_schedule_storm_retry();
 }
 
 void tsp_set_ops(const struct tsp_ops *ops) {
@@ -254,12 +291,19 @@ int tsp_init(void) {
     s_state.pressed = 0U;
     s_state.irq_enabled = 0U;
     s_state.tkey_mask = 0U;
+    s_state.storm_masked = 0U;
     s_state.last_tkey_raw = 0U;
     s_state.fw_ver = 0U;
     s_state.samples = 0U;
     s_state.i2c_errors = 0U;
     s_state.dropped = 0U;
+    s_state.storm_masks = 0U;
     s_isr_hits = 0U;
+    s_io_err_streak = 0U;
+    if (s_storm_timer_id != 0U) {
+        (void)ipc_timer_cancel(s_storm_timer_id);
+        s_storm_timer_id = 0U;
+    }
 
     if (!s_ops_ready || s_ops.tsp_probe == NULL) {
         return TSP_ERR_NO_OPS;
@@ -334,6 +378,12 @@ void tsp_irq_enable(int on) {
         s_state.irq_enabled = 0U;
         return;
     }
+    if (s_storm_timer_id != 0U) {
+        (void)ipc_timer_cancel(s_storm_timer_id);
+        s_storm_timer_id = 0U;
+    }
+    s_io_err_streak = 0U;
+    s_state.storm_masked = 0U;
     if (on) {
         /* Configure EINT id=9 trigger before unmasking (CODE sub_40207118 via
          * sub_40228C7C(1) -> sub_40079568(0x15, 4)): mask first, program
@@ -347,12 +397,30 @@ void tsp_irq_enable(int on) {
                  tsp_rd32(EINT_TRIG_EDGE_REG) & ~TSP_EINT9_TRIG_MASK);
         tsp_wr32(EINT_TRIG_DEBOUNCE_REG,
                  tsp_rd32(EINT_TRIG_DEBOUNCE_REG) & ~TSP_EINT9_TRIG_MASK);
+        if (s_state.present) {
+            (void)tsp_clear_int();
+        }
         tsp_wr32(EINT_CLR_REG, TSP_EINT9_BIT);
         tsp_wr32(EINT_MASK_REG, cur | TSP_EINT9_BIT);
         s_state.irq_enabled = 1U;
     } else {
         tsp_wr32(EINT_MASK_REG, cur & ~TSP_EINT9_BIT);
         s_state.irq_enabled = 0U;
+        s_state.pressed = 0U;
+        s_state.tkey_mask = 0U;
+    }
+}
+
+void tsp_suspend(void) {
+    tsp_irq_enable(0);
+    if (s_state.present && s_state.powered) {
+        (void)tsp_power(0);
+    }
+}
+
+void tsp_resume_power(void) {
+    if (s_state.present && !s_state.powered) {
+        (void)tsp_power(1);
     }
 }
 

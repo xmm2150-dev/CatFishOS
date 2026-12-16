@@ -21,13 +21,20 @@ int rtc_init(void);
  * the 1 s cold crystal startup delay keeps IPC/USB/IRQs serviced. */
 void rtc_set_delay_hook(void (*delay_ms_fn)(uint32_t ms));
 
-/* Read current RTC registers (subsecond 32768 Hz counter and second counter). */
+/* Register a microsecond busy-wait hook (e.g. udelay) so rtc.c stays
+ * decoupled from kernel/time.h. */
+void rtc_set_udelay_hook(void (*udelay_fn)(uint32_t us));
+
+/* Read current subsecond (32768 Hz) counter and decoded elapsed seconds. */
 void rtc_read_counters(uint32_t *subsec, uint32_t *sec);
+
+/* Decode current hardware HH:MM:SS fields from RTC +0x28. */
+void rtc_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss);
 
 /* Return 32.768 kHz subsecond counter (0xE4300020). */
 uint32_t rtc_subsec(void);
 
-/* Return seconds counter (0xE4300028). */
+/* Return decoded elapsed seconds (0xE4300028 bitfield -> 1 Hz seconds). */
 uint32_t rtc_seconds(void);
 
 #endif /* CATFISHOS_RTC_H */

@@ -19,6 +19,8 @@
     .global __aeabi_uidivmod
     .global __aeabi_uidiv
     .global __aeabi_umod
+    .global __aeabi_idivmod
+    .global __aeabi_idiv
     .align 2
 
 /* Only caller-saved registers (r0-r3, ip) are used: r4-r11 must be
@@ -58,3 +60,22 @@ __aeabi_umod:
     bl      __aeabi_uidivmod
     mov     r0, r1              /* rem */
     ldmfd   sp!, {pc}
+
+__aeabi_idivmod:
+    stmfd   sp!, {r4, lr}
+    eor     r4, r0, r1          /* bit 31 = quotient sign */
+    ands    ip, r0, #0x80000000 /* bit 31 = remainder sign (matches num) */
+    rsbmi   r0, r0, #0
+    cmp     r1, #0
+    rsbmi   r1, r1, #0
+    mov     r4, r4, lsr #31     /* r4[0] = neg_quot */
+    orr     r4, r4, ip, lsr #30 /* r4[1] = neg_rem */
+    bl      __aeabi_uidivmod    /* preserves r4..r11; returns r0=|q|, r1=|r| */
+    tst     r4, #1
+    rsbne   r0, r0, #0
+    tst     r4, #2
+    rsbne   r1, r1, #0
+    ldmfd   sp!, {r4, pc}
+
+__aeabi_idiv:
+    b       __aeabi_idivmod

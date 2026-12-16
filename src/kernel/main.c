@@ -10,7 +10,7 @@
  *   2. USB DWC2 cold-init & bounded wait for host enumeration (log sink)
  *   3. icu_init() (ITCM 0xFFFF0000 high vectors + ICU global enable)
  *   4. mmu_init() (1:1 ARMv5 L1/L2 page tables + D-Cache + branch prediction)
- *   5. time_init() (CAPCOM ch7 @ 100 Hz on ICU src 51 + 26 MHz poll timer)
+ *   5. time_init() (CAPCOM ch7 @ 250 Hz on ICU src 51 + 26 MHz poll timer)
  *   6. irq_enable()
  *   7. Driver init & IPC port bindings -> ipc_run() event-driven dispatcher
  */
@@ -28,16 +28,20 @@
 #include "mmio.h"
 #include "mmu.h"
 #include "panic.h"
+#include "pm.h"
+#include "pmu.h"
 #include "rtc.h"
 #include "shell.h"
 #include "syscall.h"
 #include "thread.h"
 #include "time.h"
 #include "tsp.h"
+#include "ui.h"
 
 #include <stddef.h>
 
 #define KERNEL_TIMER_COOKIE_HEARTBEAT 1U
+#define KERNEL_TIMER_COOKIE_PMU       2U
 
 struct usb_svc_state {
     int      ready;
@@ -45,36 +49,55 @@ struct usb_svc_state {
     uint32_t retry_timer_id;
 };
 
+static uint32_t s_pmu_timer_id;
+
 static void on_input_event(const struct ipc_msg *msg, void *ctx) {
     (void)ctx;
     if (msg == NULL) {
         return;
     }
-    if (msg->type == IPC_MSG_KEY_DOWN || msg->type == IPC_MSG_KEY_UP) {
-        uint8_t key = (uint8_t)msg->arg[0];
-        uint32_t pressed = msg->arg[1];
-        uint32_t mask = msg->arg[2];
-        uint32_t irq_hits = msg->arg[3];
-        klog_info("[KPD] %s %s (mask=%x irq=%u)\n",
+    if (!pm_is_sleeping()) {
+        pm_note_activity();
+    }
+    if (log_get_input_trace()) {
+        if (msg->type == IPC_MSG_KEY_DOWN || msg->type == IPC_MSG_KEY_UP) {
+            uint8_t key = (uint8_t)msg->arg[0];
+            uint32_t pressed = msg->arg[1];
+            uint32_t mask = msg->arg[2];
+            uint32_t irq_hits = msg->arg[3];
+            klogf("[KPD] %s %s (mask=%x irq=%u)\n",
                   (pressed != 0U) ? "DOWN" : "UP",
                   kpd_key_name(key),
                   (unsigned)mask,
                   (unsigned)irq_hits);
-    } else if (msg->type == IPC_MSG_TOUCH_DOWN || msg->type == IPC_MSG_TOUCH_UP) {
-        const char *ev = (msg->type == IPC_MSG_TOUCH_DOWN) ? "DOWN" : "UP";
-        klog_info("[TSP] %s x=%u y=%u st=%x irq=%u\n",
+        } else if (msg->type == IPC_MSG_TOUCH_DOWN || msg->type == IPC_MSG_TOUCH_UP) {
+            const char *ev = (msg->type == IPC_MSG_TOUCH_DOWN) ? "DOWN" : "UP";
+            klogf("[TSP] %s x=%u y=%u st=%x irq=%u\n",
                   ev, (unsigned)msg->arg[0], (unsigned)msg->arg[1],
                   (unsigned)msg->arg[2], (unsigned)msg->arg[3]);
-    } else if (msg->type == IPC_MSG_TOUCH_MOVE) {
-        klog_dbg("[TSP] MOVE x=%u y=%u st=%x irq=%u\n",
-                 (unsigned)msg->arg[0], (unsigned)msg->arg[1],
-                 (unsigned)msg->arg[2], (unsigned)msg->arg[3]);
-    } else if (msg->type == IPC_MSG_TOUCHKEY_DOWN || msg->type == IPC_MSG_TOUCHKEY_UP) {
-        const char *ev = (msg->type == IPC_MSG_TOUCHKEY_DOWN) ? "DOWN" : "UP";
-        klog_info("[TKEY] %s %s (key=%u raw=%x irq=%u)\n",
+        } else if (msg->type == IPC_MSG_TOUCH_MOVE) {
+            klog_dbg("[TSP] MOVE x=%u y=%u st=%x irq=%u\n",
+                     (unsigned)msg->arg[0], (unsigned)msg->arg[1],
+                     (unsigned)msg->arg[2], (unsigned)msg->arg[3]);
+        } else if (msg->type == IPC_MSG_TOUCHKEY_DOWN || msg->type == IPC_MSG_TOUCHKEY_UP) {
+            const char *ev = (msg->type == IPC_MSG_TOUCHKEY_DOWN) ? "DOWN" : "UP";
+            klogf("[TKEY] %s %s (key=%u raw=%x irq=%u)\n",
                   ev, tsp_key_name((uint8_t)msg->arg[0]),
                   (unsigned)msg->arg[0], (unsigned)msg->arg[2],
                   (unsigned)msg->arg[3]);
+        }
+    }
+    ui_handle_input(msg);
+}
+
+static void on_pm_resched_pmu(uint32_t interval_ms) {
+    if (s_pmu_timer_id != 0U) {
+        (void)ipc_timer_cancel(s_pmu_timer_id);
+        s_pmu_timer_id = 0U;
+    }
+    if (interval_ms > 0U && ipc_is_initialized()) {
+        (void)ipc_timer_add(IPC_PORT_KERNEL, interval_ms, 1,
+                            KERNEL_TIMER_COOKIE_PMU, &s_pmu_timer_id);
     }
 }
 
@@ -111,7 +134,7 @@ static void lcd_wait_dcc_irq(volatile const int *done_flag) {
         }
         uint32_t flags = irq_save();
         if (*done_flag == 0) {
-            cpu_wfi();
+            time_cpu_idle_wfi();
         }
         irq_restore(flags);
     }
@@ -126,6 +149,23 @@ static const struct tsp_ops s_tsp_ops = {
     .pmu_write_read = pmu_bus_write_read,
     .delay_ms       = msleep
 };
+
+static const struct pmu_ops s_pmu_ops = {
+    .i2c_write       = pmu_bus_write,
+    .i2c_write_read  = pmu_bus_write_read,
+    .battery_present = lcd_battery_present,
+    .delay_ms        = msleep
+};
+
+static const char *pmu_chg_name(uint8_t t) {
+    switch (t) {
+    case PMU_CHG_USB: return "USB";
+    case PMU_CHG_TA:  return "TA";
+    case PMU_CHG_JIG: return "JIG";
+    case PMU_CHG_CAR: return "CAR";
+    default:          return "NONE";
+    }
+}
 
 static void on_usb_event(const struct ipc_msg *msg, void *ctx) {
     struct usb_svc_state *st = (struct usb_svc_state *)ctx;
@@ -176,6 +216,12 @@ static void on_kernel_event(const struct ipc_msg *msg, void *ctx) {
                  (unsigned)st.dispatched,
                  (unsigned)st.wfi_sleeps,
                  (unsigned)mm_used_bytes());
+    } else if (msg->type == IPC_MSG_TIMER_ALARM &&
+               msg->arg[1] == KERNEL_TIMER_COOKIE_PMU) {
+        pmu_poll();
+    } else if (msg->type == IPC_MSG_TIMER_ALARM &&
+               msg->arg[1] == PM_TIMER_COOKIE_IDLE) {
+        pm_handle_timer(msg);
     }
 }
 
@@ -238,16 +284,21 @@ void kmain(void) {
     }
 
     uint32_t vec_base = ((cp15_read_c1() & (1U << 13)) != 0U) ? ITCM_VECTOR_BASE : 0U;
-    klog_info("[BOOT] CatFishOS ready (vec=%x, mmu=%u, dc=%u, %uHz tick, ipc=on, sched=on, usb_irq=%u, heap=%u MiB)\n",
+    uint32_t cpu_khz = time_cpu_khz();
+    uint32_t cpu_mhz = (cpu_khz + 500U) / 1000U;
+    uint32_t scu_mhz = (time_scu_cpu_khz() + 500U) / 1000U;
+    klog_info("[BOOT] CatFishOS ready (vec=%x, mmu=%u, dc=%u, cpu=%uMHz, %uHz tick, ipc=on, sched=on, usb_irq=%u, heap=%u MiB)\n",
               (unsigned)vec_base,
               (unsigned)mmu_is_enabled(),
               (unsigned)mmu_dcache_enabled(),
+              (unsigned)cpu_mhz,
               (unsigned)TIME_HZ,
               (unsigned)dwc2_irq_is_enabled(),
               (unsigned)(mm_free_bytes() / (1024U * 1024U)));
-    klog_dbg("[BOOT] entry cpsr=%x sctlr=%x cur_sctlr=%x heap=%uB\n",
+    klog_dbg("[BOOT] entry cpsr=%x sctlr=%x cur_sctlr=%x heap=%uB cpu=%ukHz pll=%uMHz\n",
              (unsigned)cpsr_entry, (unsigned)sctlr_entry,
-             (unsigned)cp15_read_c1(), (unsigned)mm_total_bytes());
+             (unsigned)cp15_read_c1(), (unsigned)mm_total_bytes(),
+             (unsigned)cpu_khz, (unsigned)scu_mhz);
     log_flush_sync(2000000U);
 
     /* LCD panel bring-up.  Stage 1 is a read-only probe (own log stage
@@ -272,11 +323,6 @@ void kmain(void) {
         } else {
             klog_err("[LCD] icu99 register failed (polled DMA fallback)\n");
         }
-#if LCD_BRINGUP_STEP >= 5 && LCD_BRINGUP_STEP != 9
-        if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
-            klog_info("[FBCON] 30x40 console active\n");
-        }
-#endif
     } else {
         klog_err("[LCD] panel bring-up incomplete (see step above)\n");
     }
@@ -289,6 +335,7 @@ void kmain(void) {
               (unsigned)IPC_PORT_SHELL);
 
     rtc_set_delay_hook(msleep);
+    rtc_set_udelay_hook(udelay);
     (void)rtc_init();
     if (kpd_init() == KPD_OK) {
         if (icu_register(ICU_SRC_KPD, kpd_irq_handler, 6U) == 0) {
@@ -311,11 +358,44 @@ void kmain(void) {
             klog_err("[TSP] icu30 register failed\n");
         }
     }
+    pmu_set_ops(&s_pmu_ops);
+    int pmu_rc = pmu_init();
+    if (pmu_rc == PMU_OK) {
+        struct pmu_state pst;
+        pmu_get_state(&pst);
+        klog_info("[PMU] MAX8985 id=%x chg=%s(%u) vbat=%umV (%u%%) bat=%u\n",
+                  (unsigned)pst.dev_id,
+                  pmu_chg_name(pst.charger_type),
+                  (unsigned)pst.charging,
+                  (unsigned)pst.vbat_mv,
+                  (unsigned)pst.battery_pct,
+                  (unsigned)pst.battery_ok);
+    } else {
+        klog_err("[PMU] init failed (%d)\n", pmu_rc);
+    }
+#if LCD_BRINGUP_STEP >= 5 && LCD_BRINGUP_STEP != 9
+    if (lcd_framebuffer() != NULL && ui_init() != 0) {
+        if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
+            klog_info("[FBCON] 30x40 console active\n");
+        }
+    }
+#endif
     log_flush_sync(200000U);
 
     if (!usb_state.ready) {
         (void)ipc_timer_add(IPC_PORT_USB, 5000U, 1, 0U, &usb_state.retry_timer_id);
     }
+    (void)ipc_timer_add(IPC_PORT_KERNEL, PM_PMU_ACTIVE_MS, 1,
+                        KERNEL_TIMER_COOKIE_PMU, &s_pmu_timer_id);
+    pm_init();
+    static const struct pm_hooks pm_hooks = {
+        .on_display_dim   = ui_on_pm_dim,
+        .on_display_undim = ui_on_pm_undim,
+        .on_display_sleep = ui_on_pm_sleep,
+        .on_display_wake  = ui_on_pm_wake,
+        .on_pmu_resched   = on_pm_resched_pmu
+    };
+    pm_set_hooks(&pm_hooks);
     if (CATFISHOS_DEBUG) {
         (void)ipc_timer_add(IPC_PORT_KERNEL, 5000U, 1,
                             KERNEL_TIMER_COOKIE_HEARTBEAT, NULL);

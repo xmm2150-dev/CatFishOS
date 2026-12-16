@@ -152,12 +152,7 @@ void i2c_set_delay_hook(i2c_delay_us_fn_t fn) {
     s_delay_us = fn;
 }
 
-int i2c_init(enum i2c_bus bus) {
-    const struct i2c_bus_cfg *cfg = get_cfg(bus);
-    if (cfg == NULL) {
-        return I2C_ERR_ARG;
-    }
-
+static int i2c_recover_bus(const struct i2c_bus_cfg *cfg) {
     /* Check for a slave holding SDA low, clock up to 9 cycles to release it. */
     scl_set(cfg, 1);
     sda_input(cfg);
@@ -175,12 +170,20 @@ int i2c_init(enum i2c_bus bus) {
     return stuck ? I2C_ERR_BUS_BUSY : I2C_OK;
 }
 
+int i2c_init(enum i2c_bus bus) {
+    const struct i2c_bus_cfg *cfg = get_cfg(bus);
+    if (cfg == NULL) {
+        return I2C_ERR_ARG;
+    }
+    return i2c_recover_bus(cfg);
+}
+
 static int i2c_ensure_idle(const struct i2c_bus_cfg *cfg) {
     scl_set(cfg, 1);
     sda_input(cfg);
     i2c_wait_us(I2C_HALF_US);
     if (sda_read(cfg) == 0) {
-        return I2C_ERR_BUS_BUSY;
+        return i2c_recover_bus(cfg);
     }
     return I2C_OK;
 }

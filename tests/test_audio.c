@@ -274,31 +274,15 @@ int main(void) {
     assert(audio_dsp_validate_image(fw, fw_len, NULL, NULL, NULL) == AUDIO_ERR_FORMAT);
     (void)build_synthetic_dsp_v3(fw, sizeof(fw));
 
-    /* 4. Host-emulated full OneNAND read-only DSP v3 boot + tone + PCM + mic loopback */
+    /* 4. Embedded 12,366-byte TeakLite DSP v3 boot + tone + PCM + mic loopback */
     reset_hw_mocks();
     audio_host_reset();
     audio_host_set_io(mock_rd32, mock_wr32, mock_rd16, mock_wr16);
-    audio_host_set_nand_reader(mock_nand_read);
     static const struct audio_ops ops = { noop_ms, noop_us, test_on_evt };
     audio_set_ops(&ops);
 
-    /* Put v3 DSP image across page boundary at verified blk=34 pg=41 off=0x798 */
-    place_nand_stream(AUDIO_DSP_V3_BLOCK, AUDIO_DSP_V3_PAGE, AUDIO_DSP_V3_OFFSET, fw, fw_len);
-    /* Put init table at blk=29 pg=47 off=0x366 */
-    uint8_t tbl_raw[DSP_FILTER_TBL_WORDS * 2U];
-    memset(tbl_raw, 0, sizeof(tbl_raw));
-    write_le16(tbl_raw + 0U, 0x0010U);
-    write_le16(tbl_raw + 2U, 0x0002U);
-    write_le16(tbl_raw + 4U, 0x0467U);
-    write_le16(tbl_raw + 6U, 0x0000U);
-    write_le16(tbl_raw + 8U, 0x0467U);
-    write_le16(tbl_raw + 10U, 0x0B36U);
-    write_le16(tbl_raw + 324U, 0x02C4U);
-    place_nand_stream(AUDIO_DSP_TBL_BLOCK, AUDIO_DSP_TBL_PAGE, AUDIO_DSP_TBL_OFFSET,
-                      tbl_raw, sizeof(tbl_raw));
-
     assert(audio_init() == AUDIO_OK);
-    assert(g_nand_max_blk < AUDIO_NAND_GUARD_BLOCK);
+    assert(g_nand_reads == 0U); /* Embedded firmware does not touch OneNAND */
     assert((g_scu_10b4 & 0x007F0000U) == 0x00410000U);
     assert((g_scu_20b0 & 0xC03F0000U) == 0xC03F0000U);
     assert((g_scu_dsp_ien & 0xCC00U) == 0xCC00U);
@@ -306,7 +290,8 @@ int main(void) {
 
     struct audio_state st;
     audio_get_state(&st);
-    assert(st.dsp_booted == 1U && st.fw_loaded == 1U && st.fw_sections == 3U);
+    assert(st.dsp_booted == 1U && st.fw_loaded == 1U &&
+           st.fw_sections == 25U && st.fw_bytes == AUDIO_DSP_V3_FW_BYTES);
     assert(st.dsp_id == DSP_BOOT_ID && st.dsp_ver == 0x3728U);
     assert(g_dsp_cmd_cnt >= 4U && g_dsp_cmd_hist[0] == DSP_CMD_BOOT_INFO);
 
@@ -368,13 +353,34 @@ int main(void) {
     assert(g_evt_pcm >= 1U);
     audio_stop_all();
 
-    /* Guard check + fallback scan check: block 15 signature scan finds v3 if block 34 absent */
+    /* 5. Read-only OneNAND part_3 path & bounded fallback scan check */
+    reset_hw_mocks();
+    audio_host_reset();
+    audio_host_set_io(mock_rd32, mock_wr32, mock_rd16, mock_wr16);
+    audio_host_set_nand_reader(mock_nand_read);
+    place_nand_stream(AUDIO_DSP_V3_BLOCK, AUDIO_DSP_V3_PAGE, AUDIO_DSP_V3_OFFSET, fw, fw_len);
+    uint8_t tbl_raw[DSP_FILTER_TBL_WORDS * 2U];
+    memset(tbl_raw, 0, sizeof(tbl_raw));
+    write_le16(tbl_raw + 0U, 0x0010U);
+    write_le16(tbl_raw + 2U, 0x0002U);
+    write_le16(tbl_raw + 4U, 0x0467U);
+    write_le16(tbl_raw + 6U, 0x0000U);
+    write_le16(tbl_raw + 8U, 0x0467U);
+    write_le16(tbl_raw + 10U, 0x0B36U);
+    write_le16(tbl_raw + 324U, 0x02C4U);
+    place_nand_stream(AUDIO_DSP_TBL_BLOCK, AUDIO_DSP_TBL_PAGE, AUDIO_DSP_TBL_OFFSET,
+                      tbl_raw, sizeof(tbl_raw));
+    assert(audio_init_nand() == AUDIO_OK);
+    audio_get_state(&st);
+    assert(st.fw_sections == 3U && g_nand_max_blk < AUDIO_NAND_GUARD_BLOCK);
+    assert(g_dsp_ram[(DSP_FILTER_TBL_BASE + 324U - DSP_BASE) >> 1] == 0x02C4U);
+
     reset_hw_mocks();
     audio_host_reset();
     audio_host_set_io(mock_rd32, mock_wr32, mock_rd16, mock_wr16);
     audio_host_set_nand_reader(mock_nand_read);
     place_nand_stream(15U, 2U, 2040U, fw, fw_len); /* Split across page 2 -> page 3! */
-    assert(audio_init() == AUDIO_OK);
+    assert(audio_init_nand() == AUDIO_OK);
     assert(g_nand_max_blk < AUDIO_NAND_GUARD_BLOCK);
 
     printf("[PASS] test_audio (nand_reads=%u, max_blk=%u, cmds=%u)\n",

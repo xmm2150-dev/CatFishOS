@@ -59,6 +59,10 @@
 
 #define DSP_FILTER_TBL_WORDS  163U
 #define DSP_MAX_FW_BYTES      16384U
+#define AUDIO_DSP_V3_FW_BYTES 12366U
+
+extern const uint8_t  g_audio_dsp_v3_fw[AUDIO_DSP_V3_FW_BYTES];
+extern const uint16_t g_audio_dsp_v3_init_tbl[DSP_FILTER_TBL_WORDS];
 
 /* TeakLite DSP mailbox commands verified from stock CODE */
 #define DSP_CMD_INIT_2        2U

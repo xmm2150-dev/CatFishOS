@@ -50,7 +50,8 @@ CatFishOS/
       tsp/  tsp.{c,h}         # capacitive touch (0x20), PMU VTOUCH_2.9V (0x25), EINT id=9 (ICU 30)
       pmu/  pmu.{c,h}         # MAX8985 charger/PMIC (0x25) + PMB8815 ADC VBAT
       audio/audio.{c,h}       # TeakLite DSP (0xE3300000) & AFE SPK/RCV/HS/MIC1/MIC2 + PCM
-            audio_nand.c      # read-only OneNAND part_3 DSP v3 & filter table loader
+            audio_dsp_v3.c    # embedded TeakLite DSP v3 binary (12366 B) & 163-word filter table
+            audio_nand.c      # optional read-only OneNAND part_3 DSP v3 & filter table loader
     kernel/
       main.c          # kmain: kernel/driver init, IPC/syscall wiring, sched_start(), ipc_run()
       cred.h          # uid/gid and least-privilege capability bitmasks (CAP_*)

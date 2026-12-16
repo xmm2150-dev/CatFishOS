@@ -732,7 +732,7 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
     return AUDIO_OK;
 }
 
-int audio_init(void) {
+static int audio_prepare_hw(void) {
     memset(&s_aud, 0, sizeof(s_aud));
     s_aud.st.route = AUDIO_ROUTE_SPK;
     s_aud.st.mic = AUDIO_MIC_MAIN;
@@ -742,7 +742,17 @@ int audio_init(void) {
 
     audio_hw_clocks_enable();
     audio_hw_headset_pa_set(0);
+    return AUDIO_OK;
+}
 
+int audio_init(void) {
+    (void)audio_prepare_hw();
+    return audio_boot_dsp(g_audio_dsp_v3_fw, AUDIO_DSP_V3_FW_BYTES,
+                          g_audio_dsp_v3_init_tbl, DSP_FILTER_TBL_WORDS);
+}
+
+int audio_init_nand(void) {
+    (void)audio_prepare_hw();
     uint32_t fw_len = 0U;
     uint32_t tbl_words = 0U;
     int rc = audio_nand_load_dsp_assets(s_aud.fw_scratch, sizeof(s_aud.fw_scratch), &fw_len,

@@ -86,7 +86,8 @@ SRCS_C := src/platform/build_info.c \
           src/drivers/tsp/tsp.c \
           src/drivers/pmu/pmu.c \
           src/drivers/audio/audio.c \
-          src/drivers/audio/audio_nand.c
+          src/drivers/audio/audio_nand.c \
+          src/drivers/audio/audio_dsp_v3.c
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/build_info.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
@@ -102,7 +103,7 @@ OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o 
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
         $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o \
         $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o $(BUILD_DIR)/pmu.o \
-        $(BUILD_DIR)/audio.o $(BUILD_DIR)/audio_nand.o
+        $(BUILD_DIR)/audio.o $(BUILD_DIR)/audio_nand.o $(BUILD_DIR)/audio_dsp_v3.o
 
 all: $(BUILD_DIR)/CatFishOS.bin
 
@@ -175,7 +176,7 @@ test: | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_pm.c src/kernel/pm.c -o $(BUILD_DIR)/test_pm
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c -o $(BUILD_DIR)/test_rtc
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c -o $(BUILD_DIR)/test_kernel_edge
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_audio.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c -o $(BUILD_DIR)/test_audio
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_audio.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c src/drivers/audio/audio_dsp_v3.c -o $(BUILD_DIR)/test_audio
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/build_info.c $(SRCS_UI) -o $(BUILD_DIR)/test_ui_host
 	./$(BUILD_DIR)/test_mm
 	./$(BUILD_DIR)/test_mmu

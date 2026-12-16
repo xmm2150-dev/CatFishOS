@@ -93,9 +93,12 @@ struct audio_state {
 
 void audio_set_ops(const struct audio_ops *ops);
 
-/* Initialize audio driver, clocks/PMU/GPIO, and attempt read-only OneNAND DSP load.
- * Safe when OneNAND lacks stock CODE: leaves driver ready for explicit audio_boot_dsp(). */
+/* Initialize audio driver, clocks/PMU/GPIO, and boot embedded TeakLite DSP v3.
+ * Clean, deterministic RAM-only boot (zero flash dependency). */
 int audio_init(void);
+
+/* Initialize by reading TeakLite DSP v3 & filter table read-only from OneNAND part_3. */
+int audio_init_nand(void);
 
 /* Explicitly boot TeakLite DSP from an in-memory section image (and optional 163-word
  * filter init table).  Used by audio_init() after OneNAND read and by unit tests. */

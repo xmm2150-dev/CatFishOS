@@ -1062,7 +1062,13 @@ static int cmd_audio(int argc, char *argv[]) {
     }
     if (argc == 2 && str_eq(argv[1], "load")) {
         int rc = audio_init();
-        klogf("[SHELL] audio init rc=%d\n", rc);
+        klogf("[SHELL] audio init(embedded) rc=%d\n", rc);
+        audio_print_status();
+        return (rc == AUDIO_OK) ? 0 : -1;
+    }
+    if (argc == 3 && str_eq(argv[1], "load") && str_eq(argv[2], "nand")) {
+        int rc = audio_init_nand();
+        klogf("[SHELL] audio init(nand) rc=%d\n", rc);
         audio_print_status();
         return (rc == AUDIO_OK) ? 0 : -1;
     }

@@ -31,7 +31,7 @@ static uint32_t g_pmu_220 = 0x003C0013U;
 static uint32_t g_pmu_224 = 0x00000010U;
 
 static uint16_t g_dsp_ram[0x1800]; /* Covers 0xE3300000..0xE3302FFF halfwords */
-static uint32_t g_dsp_ctrl;
+static uint32_t g_dsp_ctrl = 3U;
 static uint32_t g_dsp_d2a_stat;
 static uint32_t g_dsp_d2a_clr;
 static uint16_t g_dsp_last_cmd;
@@ -65,7 +65,7 @@ static void reset_hw_mocks(void) {
     g_pmu_220 = 0x003C0013U;
     g_pmu_224 = 0x00000010U;
     memset(g_dsp_ram, 0, sizeof(g_dsp_ram));
-    g_dsp_ctrl = 0U;
+    g_dsp_ctrl = 3U;
     g_dsp_d2a_stat = 0U;
     g_dsp_d2a_clr = 0U;
     g_dsp_last_cmd = 0U;
@@ -110,7 +110,8 @@ static void mock_wr32(uint32_t addr, uint32_t val) {
     switch (addr) {
     case SCU_RST_CTRL:
         g_scu_18 = val;
-        if ((val & 1U) == 0U && g_dsp_suppress_boot_id == 0U) {
+        /* DPRAM / DSP ID only come up if DSP_CTRL CLC was woken (0x100, bits [1:0] == 0) first */
+        if ((val & 1U) == 0U && g_dsp_suppress_boot_id == 0U && (g_dsp_ctrl & 3U) == 0U) {
             g_dsp_ram[(DSP_ID_REG - DSP_BASE) >> 1] = DSP_BOOT_ID;
             g_dsp_ram[(DSP_VER_REG - DSP_BASE) >> 1] = 0x3728U;
         }
@@ -132,7 +133,8 @@ static void mock_wr32(uint32_t addr, uint32_t val) {
     case PMU_ANALOG_LDO: g_pmu_220 = val; break;
     case PMU_ANALOG_LDO + 4U: g_pmu_224 = val; break;
     case DSP_CTRL:
-        g_dsp_ctrl = val;
+        /* CLC behavior: writing bit0=0 (DISR=0) clears bit1 (DISS=0) once enabled */
+        g_dsp_ctrl = (val & ~2U) | ((val & 1U) ? 2U : 0U);
         break;
     case DSP_D2A_CLR:
         g_dsp_d2a_clr |= val;

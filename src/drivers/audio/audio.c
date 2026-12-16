@@ -429,6 +429,17 @@ static void audio_hw_clocks_enable(void) {
     uint32_t c10c0 = audio_mmio_rd32(SCU_CLK_10C0);
     c10c0 = (c10c0 & ~0x00000600U) | 0x80801400U;
     audio_mmio_wr32(SCU_CLK_10C0, c10c0);
+
+    /* Enable DSP module CLC (0xE3300000: RMC=1 [15:8], DISR=0) BEFORE SCU reset!
+     * Hardware boots with CLC=3 (DISR|DISS), gating both DPRAM (0xE3301000) & DSP core.
+     * Matches CODE FUN_40147C98 -> 0x40147BAC -> 0x40148948(0) -> *(0xE3300000) = 0x100. */
+    audio_mmio_wr32(DSP_CTRL, 0x0100U);
+    for (uint32_t i = 0U; i < 100U; i++) {
+        if ((audio_mmio_rd32(DSP_CTRL) & 2U) == 0U) {
+            break;
+        }
+        aud_udelay(1U);
+    }
 }
 
 static void audio_hw_pmu_ldo_set(int on) {

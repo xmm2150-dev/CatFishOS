@@ -730,9 +730,9 @@ static void draw_notif_card(struct gfx_ctx *ctx, int16_t ox, int16_t y,
     const struct ui_theme *t = ui_theme_cur();
     uint16_t row_bg = hot ? GFX_RGB(0x18, 0x22, 0x28) : GFX_RGB(0x0B, 0x0B, 0x0B);
     if (translucent) {
-        gfx_fill_rect_a4(ctx, ox, y, UI_W, SHADE_NOTIF_H - 1, row_bg, hot ? 12U : 10U);
+        gfx_fill_rect_a4(ctx, ox, y, UI_W, SHADE_NOTIF_H - 1, row_bg, hot ? 10U : 7U);
         gfx_fill_rect_a4(ctx, (int16_t)(ox + 6), (int16_t)(y + 7), 36, 36,
-                         GFX_RGB(0x16, 0x16, 0x16), 11U);
+                         GFX_RGB(0x16, 0x16, 0x16), 9U);
     } else {
         gfx_fill_rect(ctx, ox, y, UI_W, SHADE_NOTIF_H - 1, row_bg);
         gfx_fill_rect(ctx, (int16_t)(ox + 6), (int16_t)(y + 7), 36, 36, GFX_RGB(0x16, 0x16, 0x16));
@@ -773,15 +773,10 @@ static void render_notifications(struct gfx_ctx *ctx, int16_t base_y, int transl
         }
     }
 
-    if (translucent) {
-        gfx_draw_text_shadow(ctx, 18, (int16_t)(base_y + 252), &g_font_ui_sm,
-                             "Pull down or tap icon for Quick Settings",
-                             GFX_RGB(0x90, 0x90, 0x90), GFX_RGB(0x00, 0x00, 0x00));
-    } else {
-        ui_draw_centered_text(ctx, UI_W / 2, (int16_t)(base_y + 252), &g_font_ui_sm,
-                              "Pull down or tap icon for Quick Settings",
-                              GFX_RGB(0x68, 0x68, 0x68), GFX_RGB(0x00, 0x00, 0x00));
-    }
+    ui_draw_centered_text(ctx, UI_W / 2, (int16_t)(base_y + 252), &g_font_ui_sm,
+                          "Pull or tap for Quick Settings",
+                          translucent ? GFX_RGB(0xA4, 0xA4, 0xA4) : GFX_RGB(0x68, 0x68, 0x68),
+                          GFX_RGB(0x00, 0x00, 0x00));
 }
 
 static void render_quick_settings(struct gfx_ctx *ctx, int16_t base_y,
@@ -910,7 +905,7 @@ void ui_shade_render(struct gfx_ctx *ctx, int translucent) {
 
     gfx_set_clip(ctx, 0, y0, UI_W, y1);
     if (translucent) {
-        gfx_fill_rect_a4(ctx, 0, y0, UI_W, (int16_t)(y1 - y0), GFX_RGB(0x00, 0x00, 0x00), 11U);
+        gfx_fill_rect_a4(ctx, 0, y0, UI_W, (int16_t)(y1 - y0), GFX_RGB(0x00, 0x00, 0x00), 10U);
     } else {
         gfx_fill_rect(ctx, 0, y0, UI_W, (int16_t)(y1 - y0), GFX_RGB(0x00, 0x00, 0x00));
     }
@@ -940,7 +935,7 @@ void ui_shade_render(struct gfx_ctx *ctx, int translucent) {
         char bat_hdr[24];
         pos = 0U;
         if (st.charging) {
-            ui_fmt_str(bat_hdr, sizeof(bat_hdr), &pos, "CHARGING");
+            ui_fmt_str(bat_hdr, sizeof(bat_hdr), &pos, "CHG");
             if (st.battery_valid) {
                 ui_fmt_ch(bat_hdr, sizeof(bat_hdr), &pos, ' ');
                 ui_fmt_u32(bat_hdr, sizeof(bat_hdr), &pos, st.battery_pct);
@@ -949,19 +944,23 @@ void ui_shade_render(struct gfx_ctx *ctx, int translucent) {
         } else if (st.charge_full) {
             ui_fmt_str(bat_hdr, sizeof(bat_hdr), &pos, "FULL 100%");
         } else if (st.battery_valid) {
-            ui_fmt_str(bat_hdr, sizeof(bat_hdr), &pos, "BATTERY ");
+            ui_fmt_str(bat_hdr, sizeof(bat_hdr), &pos, "BAT ");
             ui_fmt_u32(bat_hdr, sizeof(bat_hdr), &pos, st.battery_pct);
             ui_fmt_ch(bat_hdr, sizeof(bat_hdr), &pos, '%');
         } else {
             ui_fmt_str(bat_hdr, sizeof(bat_hdr), &pos,
-                       st.battery_ok ? "BATTERY --%" : "NO BATTERY");
+                       st.battery_ok ? "BAT --%" : "NO BAT");
         }
-        gfx_draw_text(ctx, sx, (int16_t)(base_y + 8), &g_font_ui_sm,
-                      bat_hdr, GFX_RGB(0xCC, 0xCC, 0xCC));
+        int16_t hdr_lim = (int16_t)(143 - sx);
+        if (hdr_lim < 16) {
+            hdr_lim = 16;
+        }
+        gfx_draw_text_clipped(ctx, sx, (int16_t)(base_y + 8), hdr_lim, &g_font_ui_sm,
+                              bat_hdr, GFX_RGB(0xCC, 0xCC, 0xCC));
 
-        gfx_draw_text(ctx, sx, (int16_t)(base_y + 20), &g_font_ui_sm,
-                      (s_shade_page == 0U) ? "NOTIFICATIONS" : "QUICK SETTINGS",
-                      GFX_RGB(0x88, 0x88, 0x88));
+        gfx_draw_text_clipped(ctx, sx, (int16_t)(base_y + 20), hdr_lim, &g_font_ui_sm,
+                              (s_shade_page == 0U) ? "NOTIFS" : "TILES",
+                              GFX_RGB(0x88, 0x88, 0x88));
 
         if (s_shade_page == 0U) {
             struct ui_notification nlist[UI_NOTIF_MAX];

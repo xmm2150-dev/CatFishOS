@@ -1406,7 +1406,7 @@ static void ui_render_all(void) {
     if (!s_active || s_display_off) {
         return;
     }
-    int is_home = (s_screen == UI_SCR_HOME) ? 1 : 0;
+    int translucent_shade = (s_screen == UI_SCR_HOME || s_screen == UI_SCR_LOCK) ? 1 : 0;
     gfx_reset_clip(&s_ctx);
     render_statusbar();
 
@@ -1423,14 +1423,14 @@ static void ui_render_all(void) {
                 fg->on_render(&s_ctx, s_trans_ox, s_trans_oy);
             }
         }
-    } else if (!ui_shade_is_opaque(is_home)) {
+    } else if (!ui_shade_is_opaque(translucent_shade)) {
         const struct ui_screen_ops *ops = ui_get_screen_ops(s_screen);
         if (ops->on_render != NULL) {
             ops->on_render(&s_ctx, 0, 0);
         }
     }
 
-    ui_shade_render(&s_ctx, is_home);
+    ui_shade_render(&s_ctx, translucent_shade);
     render_toast_if_active();
     (void)lcd_present();
     s_render_pending = 0U;
@@ -1776,25 +1776,12 @@ void ui_handle_input(const struct ipc_msg *msg) {
         return;
     }
 
-    if (s_screen == UI_SCR_LOCK) {
-        const struct ui_screen_ops *lops = ui_get_screen_ops(UI_SCR_LOCK);
-        if (lops->on_input != NULL) {
-            s_render_pending = 0U;
-            (void)lops->on_input(msg);
-            if (s_render_pending) {
-                ui_render_all();
-            }
-            sync_anim_timer();
-        }
-        return;
-    }
-
     if (ui_shade_is_open()) {
         if (msg->type == IPC_MSG_TOUCHKEY_DOWN) {
             if (msg->arg[0] == TSP_KEY_RIGHT) {
                 ui_shade_close(1);
                 sync_anim_timer();
-            } else if (msg->arg[0] == TSP_KEY_LEFT) {
+            } else if (msg->arg[0] == TSP_KEY_LEFT && s_screen != UI_SCR_LOCK) {
                 ui_set_theme((s_theme == UI_THEME_GINGERBREAD) ? UI_THEME_HOLO : UI_THEME_GINGERBREAD);
             }
             return;
@@ -1811,7 +1798,8 @@ void ui_handle_input(const struct ipc_msg *msg) {
         }
     }
 
-    if (msg->type == IPC_MSG_TOUCHKEY_DOWN && msg->arg[0] == TSP_KEY_RIGHT) {
+    if (s_screen != UI_SCR_LOCK &&
+        msg->type == IPC_MSG_TOUCHKEY_DOWN && msg->arg[0] == TSP_KEY_RIGHT) {
         if (s_screen == UI_SCR_HOME || s_screen == UI_SCR_DRAWER) {
             ui_go_back();
         } else {
@@ -1828,6 +1816,19 @@ void ui_handle_input(const struct ipc_msg *msg) {
         }
         if (s_render_pending) {
             ui_render_all();
+        }
+        return;
+    }
+
+    if (s_screen == UI_SCR_LOCK) {
+        const struct ui_screen_ops *lops = ui_get_screen_ops(UI_SCR_LOCK);
+        if (lops->on_input != NULL) {
+            s_render_pending = 0U;
+            (void)lops->on_input(msg);
+            if (s_render_pending) {
+                ui_render_all();
+            }
+            sync_anim_timer();
         }
         return;
     }

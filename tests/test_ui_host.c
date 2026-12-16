@@ -894,6 +894,18 @@ int main(void) {
     ui_open_lockscreen();
     save_ppm("build/ui_lock.ppm");
 
+    /* (t) Pull down translucent shade directly on Lockscreen and close with Back */
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 10);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 50);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 50);
+    step_time(240U);
+    assert(ui_shade_is_open() == 1);
+    assert(ui_shade_is_opaque(1) == 0);
+    save_ppm("build/ui_shade_lock.ppm");
+    send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT);
+    step_time(240U);
+    assert(ui_shade_is_open() == 0);
+
     printf("[PASS] test_ui_host (presents=%u, sw_500ms_presents=%u, bl_hw_updates=%u, recents=%u)\n",
            (unsigned)g_present_calls, (unsigned)sw_pres_delta,
            (unsigned)g_bl_calls, (unsigned)ui_recent_count());

@@ -160,6 +160,13 @@ migration:
   implementations, speculative abstractions, one-use wrappers, and redundant
   branches; collapse repeated register/logic sequences into small helpers or
   data tables to minimize both source size and binary footprint;
+- **UI design & compositor rules (`AGENTS.md` §7.15, `../../docs/UI.md`):**
+  Android 2.3 Gingerbread / 3.x Holo Dark layout on `240x320` (`#99CC00` /
+  `#33B5E5` accents, `4 px` grid, `20 px` StatusBar, `36 px` ActionBar, `>= 44 px`
+  touch targets, `A4` smooth proportional fonts, AOSP Apache 2.0 icons in
+  `A4`/`RGB565+A4`), hardware bezel button navigation (no on-screen navbar),
+  and event-driven `0 FPS` idle rendering inside the `SVC32` compositor via
+  `dirty_bands`;
 
 - **Use only the IPC event model (`kernel/ipc.{c,h}`), with no poll loops in `kmain`:**
   do not add `<drv>_poll()` polling loops or manual `time_ticks()` checks in

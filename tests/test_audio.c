@@ -272,11 +272,13 @@ int main(void) {
 
     audio_afe_build_words(AUDIO_ROUTE_SPK, AUDIO_MIC_NONE, 80U, 0U, 0, w20, w23);
     assert(w20[0] == 2U && w20[2] == 0x0630U && w20[3] == 0x0080U);
-    assert(w20[4] == 0x0140U && (w20[5] & 0x0001U) == 1U && w20[7] == 0x1900U);
+    assert(w20[4] == 0x0140U && (w20[5] & 0x0001U) == 1U &&
+           w20[6] == 0x0100U && w20[7] == 0x1900U);
     assert(w23[0] == 2U && w23[4] == 130U && w23[5] == 0xFFFFU);
 
     audio_afe_build_words(AUDIO_ROUTE_SPK, AUDIO_MIC_MAIN, 100U, 70U, 0, w20, w23);
-    assert(w20[2] == 0x0630U && (w20[5] & 0x000FU) == 0x0001U); /* dac_pga=0 max gain */
+    assert(w20[2] == 0x0630U && w20[3] == 0x0080U && (w20[4] & 0x0100U) == 0x0100U &&
+           (w20[5] & 0x000FU) == 0x0001U && w20[6] == 0x0100U); /* dac_pga=0 max gain */
     assert((w20[7] & 0x1930U) == 0x1930U && w23[4] == 150U);
 
     audio_afe_build_words(AUDIO_ROUTE_RCV, AUDIO_MIC_NONE, 100U, 0U, 0, w20, w23);
@@ -354,13 +356,22 @@ int main(void) {
     assert(g_dsp_ram[(DSP_TONE_BUF + 16U - DSP_BASE) >> 1] == 10U);  /* tdesc[8] = 10 */
     struct audio_debug adbg;
     audio_get_debug(&adbg);
-    assert(adbg.cmd20[0] == 2U && adbg.tdesc[6] == 160U && adbg.tdesc[8] == 10U);
+    /* 0->1 AFE start uses cmd20[0]=3; 440Hz @ 80% Q15 sin ~= 8877 (not ~88!) */
+    assert(adbg.cmd20[0] == 3U && adbg.tdesc[6] == 160U && adbg.tdesc[8] == 10U);
+    assert(adbg.tdesc[1] > 4000U && adbg.tdesc[3] > 8000U);
 
-    /* Mute must drop EAR_AMP_EN immediately, unmute restores it */
+    /* Updating volume while active uses cmd20[0]=2; mute/unmute restarts with 3 */
+    assert(audio_set_volume(90U) == AUDIO_OK);
+    audio_get_debug(&adbg);
+    assert(adbg.cmd20[0] == 2U);
+
+    /* Mute must drop EAR_AMP_EN immediately, unmute restores it (AFE remains active via MIC_MAIN) */
     assert(audio_set_mute(1) == AUDIO_OK);
     assert((g_pcl_ear_amp & 0x200U) == 0U);
     assert(audio_set_mute(0) == AUDIO_OK);
     assert((g_pcl_ear_amp & 0x200U) == 0x200U);
+    audio_get_debug(&adbg);
+    assert(adbg.cmd20[0] == 2U);
 
     /* Poll countdown completes 20 ms tone cleanly */
     for (int i = 0; i < 4; i++) {

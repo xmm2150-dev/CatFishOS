@@ -365,14 +365,14 @@ void audio_afe_build_words(enum audio_route route, enum audio_mic mic,
 
     if (tx_on) {
         cmd20_w[7] |= 0x1000U;
-        cmd20_w[4] = (uint16_t)((cmd20_w[4] & ~0x00FFU) | (mic_gain_code & 0x1FU));
+        cmd20_w[4] = (uint16_t)((cmd20_w[4] & ~0x00FFU) | 0x0100U | (mic_gain_code & 0x1FU));
         if (mic == AUDIO_MIC_MAIN) {
-            /* RX[0] "Handset Microphone": v7 & 0x40 -> clear w[4] bits [7:5], w[7] |= 0x0030 */
-            cmd20_w[3] &= ~0x00E0U;
+            /* RX[0] "Handset Microphone": v7 & 0x40 -> clear w[4] bits [7:5], preserve w[3] bit7 (0x80) */
+            cmd20_w[3] &= ~0x0070U;
             cmd20_w[7] = (uint16_t)((cmd20_w[7] & ~0x0060U) | 0x0030U);
         } else {
             /* RX[1] "Headset Microphone": v7 & 0x80 -> w[4] |= 0x20, w[7] |= 0x0040 */
-            cmd20_w[3] &= ~0x00E0U;
+            cmd20_w[3] &= ~0x0070U;
             cmd20_w[4] |= 0x0020U;
             cmd20_w[7] = (uint16_t)((cmd20_w[7] & ~0x0070U) | 0x0040U);
         }
@@ -380,6 +380,8 @@ void audio_afe_build_words(enum audio_route route, enum audio_mic mic,
             cmd20_w[5] |= (uint16_t)((uint16_t)(adc_pga & 7U) << 1);
         }
     }
+    /* CODE sub_401028CC sets v7 |= 0x80000 when !0x609903AA -> sub_40101E78 sets w[6] |= 0x0100. */
+    cmd20_w[6] |= 0x0100U;
 
     /* Digital AFE gain block (CODE cmd 23 at 0x60261240: 9 halfwords, sub_40101304 / sub_401016BC) */
     cmd23_w[0] = 2U;
@@ -588,15 +590,43 @@ static int dsp_apply_afe(void) {
         return AUDIO_OK;
     }
 
+    uint8_t was_active = s_aud.st.afe_active;
     audio_afe_build_words((enum audio_route)s_aud.st.route,
                           (enum audio_mic)s_aud.st.mic,
                           s_aud.st.volume, s_aud.st.mic_gain, s_aud.st.muted,
                           cmd20, cmd23);
+    /* CODE sub_40101304 / sub_40101E78: cmd20[0]=3 on 0->1 AFE power-up, then 2 on updates. */
+    if (cmd20[0] != 0U && !was_active) {
+        cmd20[0] = 3U;
+    }
     memcpy(s_aud.dbg.cmd20, cmd20, sizeof(cmd20));
     memcpy(s_aud.dbg.cmd23, cmd23, sizeof(cmd23));
-    s_aud.st.afe_active = 1U;
+    s_aud.st.afe_active = (cmd20[0] != 0U) ? 1U : 0U;
     if (!s_aud.st.dsp_booted) {
         return AUDIO_OK;
+    }
+    if (!was_active && s_aud.st.route == AUDIO_ROUTE_HS && !s_aud.st.muted) {
+        /* CODE sub_40102338 4-stage Headset AFE anti-pop power-up ramp */
+        uint16_t ramp[8];
+        memcpy(ramp, cmd20, sizeof(ramp));
+        ramp[0] = 3U;
+        ramp[2] &= ~0x0060U;
+        ramp[3] = (uint16_t)((ramp[3] & ~1U) & 0xF0F1U);
+        ramp[6] &= ~0x00F0U;
+        (void)dsp_send_cmd(DSP_CMD_AFE_CTRL, ramp, 8U);
+
+        ramp[0] = 2U;
+        ramp[2] = (uint16_t)((ramp[2] & ~0x01E1U) | 0x00E0U);
+        ramp[7] |= 0x1000U;
+        (void)dsp_send_cmd(DSP_CMD_AFE_CTRL, ramp, 8U);
+        aud_msleep(100U);
+
+        ramp[3] |= 0x0E02U;
+        (void)dsp_send_cmd(DSP_CMD_AFE_CTRL, ramp, 8U);
+        aud_msleep(10U);
+
+        ramp[6] = (uint16_t)((ramp[6] & ~0x0070U) | 0x0060U);
+        (void)dsp_send_cmd(DSP_CMD_AFE_CTRL, ramp, 8U);
     }
     int rc = dsp_send_cmd(DSP_CMD_AFE_CTRL, cmd20, 8U);
     if (rc != AUDIO_OK) {
@@ -946,7 +976,7 @@ int audio_tone_start(uint16_t freq_hz, uint16_t freq2_hz,
     }
     uint32_t step1 = (uint32_t)freq_hz * 536871U;
     int32_t sin1 = audio_q15_sin_phase(step1);
-    int16_t amp1 = (int16_t)((sin1 * (int32_t)amp_pct * 320) / (32767 * 100));
+    int16_t amp1 = (int16_t)((sin1 * (int32_t)amp_pct) / 100);
     if (amp1 == 0 && amp_pct > 0U) {
         amp1 = 1024;
     }
@@ -955,8 +985,7 @@ int audio_tone_start(uint16_t freq_hz, uint16_t freq2_hz,
     if (freq2_hz >= 50U && freq2_hz <= 3900U) {
         c2 = (uint16_t)audio_q15_cos_hz(freq2_hz);
         uint32_t step2 = (uint32_t)freq2_hz * 536871U;
-        s2 = (uint16_t)(int16_t)((audio_q15_sin_phase(step2) * (int32_t)amp_pct * 320) /
-                                 (32767 * 100));
+        s2 = (uint16_t)(int16_t)((audio_q15_sin_phase(step2) * (int32_t)amp_pct) / 100);
     }
 
     /* Populate DSP tone generator descriptor at 0xE330180A (11 u16s, CODE sub_4022814C) */

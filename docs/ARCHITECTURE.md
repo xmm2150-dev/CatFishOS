@@ -49,14 +49,17 @@ CatFishOS/
       i2c/  i2c.{c,h}         # GPIO bit-bang I2C master (TSP PCL 4/5, PMU PCL 8/44)
       tsp/  tsp.{c,h}         # capacitive touch (0x20), PMU VTOUCH_2.9V (0x25), EINT id=9 (ICU 30)
     kernel/
-      main.c          # kmain: kernel/driver init, IPC wiring, sched_start(), ipc_run()
-      ipc.{c,h}       # IPC bus: ports, 32-byte msg, RPC, soft timers, worker blocking
-      thread.{c,h}    # preemptive priority round-robin threads & 100Hz/IPC wakeup
-      shell.{c,h}     # interactive shell over IPC_PORT_SHELL (help/info/ps/mmu/ipc/icu/rtc/kpd/i2c/tsp/rd/wr/lcd/fb)
+      main.c          # kmain: kernel/driver init, IPC/syscall wiring, sched_start(), ipc_run()
+      cred.h          # uid/gid and least-privilege capability bitmasks (CAP_*)
+      ipc.{c,h}       # IPC bus: ports, 32-byte msg, RPC, soft timers, cap checks, worker blocking
+      thread.{c,h}    # preemptive SVC32/USR32 threads, guarded kstacks, TTBR0 switching
+      syscall.{c,h}   # ARM EABI SWI trap dispatcher, copy_{from,to}_user, USR32 abort hook
+      usrtest.{c,h}   # .user USR32 isolation, SWI IPC, and fault-containment self-test
+      shell.{c,h}     # interactive shell (help/info/ps/usrtest/mmu/ipc/icu/rtc/kpd/i2c/tsp/rd/wr/lcd/fb)
       log.{c,h}       # ring log + klog_{err,info,dbg} levels + USB/fbcon idle hook
       time.{c,h}      # 100 Hz system tick (+ IPC tick hook), uptime_ms, msleep, udelay
-      mm.{c,h}        # coalescing kfree allocator (61 MiB cached heap + 1 MiB uncached DMA pool)
-      mmu.{c,h}       # ARMv5 1:1 L1/L2 MMU + D-Cache + BP setup (0x63E00000 DMA aperture)
+      mm.{c,h}        # coalescing kfree allocator (60 MiB cached heap + 1 MiB uncached DMA pool)
+      mmu.{c,h}       # ARMv5 AP=01/10/11 MMU, guarded kstacks, per-task USR32 TTBR0, D-Cache + BP
       irq.h           # critical sections CPSR.I (irq_save/irq_restore; CATFISHOS_HOST_TEST stubs)
       panic.{c,h}     # panic() + KASSERT(): USB dump and CPU halt
 ```
@@ -77,9 +80,11 @@ CatFishOS/
 
 | Region | Owner | Allowed use |
 |---|---|---|
-| SDRAM `0x60000000–0x6007FFFF` | CatFishOS (image + stacks <=512 KiB, cached WB `0xC1E`) | code, `.vectors` template, data, `.bss` (incl. 16 KiB L1 table), stacks |
-| SDRAM `0x60100000–0x63DFFFFF` | CatFishOS (`kernel/mm`, 61 MiB, cached WB `0xC1E`) | `kmalloc_aligned` (framebuffers, buffers; DMA uses `dcache_*_range`) |
-| SDRAM `0x63E00000–0x63EFFFFF` | CatFishOS (`MMU_DMA_UNCACHED_BASE`, 1 MiB, uncached `0xC12`) | dedicated uncached DMA aperture |
+| SDRAM `0x60000000–0x6007FFFF` | CatFishOS (image + stacks <=512 KiB, L2 `0x55E` / `.user` `0xAAE`) | kernel code/data/stacks (`AP=01`), `.user` RO window (`AP=10`) |
+| SDRAM `0x60100000–0x63CFFFFF` | CatFishOS (`kernel/mm`, 60 MiB, cached WB `0x41E` `AP=01`) | `kmalloc_aligned` (framebuffers, per-task AS backing; DMA uses `dcache_*_range`) |
+| SDRAM `0x63D00000–0x63DFFFFF` | CatFishOS (`mmu_kstack_map`, 1 MiB, L2 `0x55E` `AP=01`) | guarded kernel thread stacks (page 0 unmapped guard per 32 KiB slot) |
+| USR32 `0x20000000–0x20003FFF` | Per-task isolated `TTBR0` (`mmu_user_as`, L2 `0xFFE` `AP=11`) | 4 KiB unmapped stack guard + 8 KiB user stack + 4 KiB private user data |
+| SDRAM `0x63E00000–0x63EFFFFF` | CatFishOS (`MMU_DMA_UNCACHED_BASE`, 1 MiB, uncached `0x412` `AP=01`) | dedicated uncached DMA aperture |
 | SYSRAM `0x00080000–0x000BFFFF` | open_psi agent | **do not write** (agent code/stacks/buffers) |
 | ITCM `0xFFFF0000` | CatFishOS (`SCTLR.V=1`, `.itcm` <=4 KiB) | `icu_install_vector()` copies from `__itcm_load_start__` to `0xFFFF0000`: 64 B `vector_table` + `icu_dispatcher` + `.itcm.text*` |
 | SDRAM staging `0x63F00000` | agent (OFLS batch buffers) | do not use |
@@ -138,6 +143,13 @@ migration:
   MMIO access, direct kernel memory access, or raw pointer sharing into
   another task's buffers bypassing `SWI` syscalls, `IPC` services, and
   capability checks.
+- **Implemented baseline (`2026-12-16`, `../../docs/SECURITY.md`):**
+  `SVC32`/`USR32` 72-byte frame (`ctx_switch.S`, `icu_dispatch.S`, `exc_swi`),
+  `mmu.{c,h}` `AP=01/10/11` + guarded kstacks + per-task `TTBR0` windows,
+  `syscall.{c,h}` (`SYS_EXIT..SYS_IPC_RECV` with `copy_from_user`/`copy_to_user`),
+  `cred.h` (`uid`/`gid`/`caps`) enforcement in `ipc.{c,h}`, and `USR32` fault
+  containment (`exc_user_trampoline` -> `thread_exit(-11)`). Remaining long-term
+  work: `VFS` capability integration and ELF user-binary loader.
 
 ## Code rules and zero architectural debt
 

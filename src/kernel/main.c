@@ -69,6 +69,12 @@ static void on_input_event(const struct ipc_msg *msg, void *ctx) {
         klog_dbg("[TSP] MOVE x=%u y=%u st=%x irq=%u\n",
                  (unsigned)msg->arg[0], (unsigned)msg->arg[1],
                  (unsigned)msg->arg[2], (unsigned)msg->arg[3]);
+    } else if (msg->type == IPC_MSG_TOUCHKEY_DOWN || msg->type == IPC_MSG_TOUCHKEY_UP) {
+        const char *ev = (msg->type == IPC_MSG_TOUCHKEY_DOWN) ? "DOWN" : "UP";
+        klog_info("[TKEY] %s %s (key=%u raw=%x irq=%u)\n",
+                  ev, tsp_key_name((uint8_t)msg->arg[0]),
+                  (unsigned)msg->arg[0], (unsigned)msg->arg[2],
+                  (unsigned)msg->arg[3]);
     }
 }
 

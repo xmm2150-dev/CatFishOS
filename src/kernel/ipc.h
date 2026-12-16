@@ -60,6 +60,8 @@ enum ipc_msg_type {
     IPC_MSG_TOUCH_DOWN  = 8,  /* arg[0]=x, arg[1]=y, arg[2]=status, arg[3]=irq */
     IPC_MSG_TOUCH_MOVE  = 9,  /* arg[0]=x, arg[1]=y, arg[2]=status, arg[3]=irq */
     IPC_MSG_TOUCH_UP    = 10, /* arg[0]=x, arg[1]=y, arg[2]=status, arg[3]=irq */
+    IPC_MSG_TOUCHKEY_DOWN = 11, /* arg[0]=key_id (1=bit0,2=bit1), arg[1]=1, arg[2]=kbuf_le16, arg[3]=irq */
+    IPC_MSG_TOUCHKEY_UP   = 12, /* arg[0]=key_id, arg[1]=0, arg[2]=kbuf_le16, arg[3]=irq */
     IPC_MSG_USER_BASE   = 0x100U
 };
 

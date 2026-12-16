@@ -206,8 +206,22 @@ int tsp_sample_once(uint8_t raw10[10]) {
     s_state.samples++;
 
     if ((status & 0x8000U) != 0U) {
-        uint8_t kbuf[2];
-        (void)tsp_reg_read(0xA0U, kbuf, 2U);
+        uint8_t kbuf[2] = { 0U, 0U };
+        if (tsp_reg_read(0xA0U, kbuf, 2U) == TSP_OK) {
+            uint16_t kraw = read_le16(kbuf);
+            uint8_t down = kbuf[0] & 0x03U;
+            uint8_t prev = s_state.tkey_mask;
+            s_state.last_tkey_raw = kraw;
+            s_state.tkey_mask = down;
+            for (uint8_t bit = 0U; bit < 2U; bit++) {
+                uint8_t m = (uint8_t)(1U << bit);
+                if ((down & m) != 0U && (prev & m) == 0U) {
+                    tsp_emit(IPC_MSG_TOUCHKEY_DOWN, (uint16_t)(bit + 1U), 1U, kraw);
+                } else if ((down & m) == 0U && (prev & m) != 0U) {
+                    tsp_emit(IPC_MSG_TOUCHKEY_UP, (uint16_t)(bit + 1U), 0U, kraw);
+                }
+            }
+        }
         (void)tsp_clear_int();
         return TSP_OK;
     }
@@ -239,6 +253,8 @@ int tsp_init(void) {
     s_state.present = 0U;
     s_state.pressed = 0U;
     s_state.irq_enabled = 0U;
+    s_state.tkey_mask = 0U;
+    s_state.last_tkey_raw = 0U;
     s_state.fw_ver = 0U;
     s_state.samples = 0U;
     s_state.i2c_errors = 0U;
@@ -366,5 +382,13 @@ void tsp_get_state(struct tsp_state *out) {
     if (out != NULL) {
         s_state.irq_hits = s_isr_hits;
         *out = s_state;
+    }
+}
+
+const char *tsp_key_name(uint8_t key) {
+    switch (key) {
+    case TSP_KEY_LEFT:  return "LEFT";
+    case TSP_KEY_RIGHT: return "RIGHT";
+    default:            return "UNKNOWN";
     }
 }

@@ -23,6 +23,14 @@
 #define TSP_WIDTH          240U
 #define TSP_HEIGHT         320U
 
+enum tsp_key {
+    TSP_KEY_NONE  = 0,
+    TSP_KEY_LEFT  = 1, /* reg 0xA0 bit 0 (kbuf=0x0001 down / 0x0100 up) */
+    TSP_KEY_RIGHT = 2  /* reg 0xA0 bit 1 (kbuf=0x0002 down / 0x0200 up) */
+};
+
+const char *tsp_key_name(uint8_t key);
+
 /* Transport/platform hooks injected by kernel/main.c so drivers remain
  * decoupled per docs/ARCHITECTURE.md (zero cross-driver #includes). */
 struct tsp_ops {
@@ -41,10 +49,12 @@ struct tsp_state {
     uint8_t  powered;
     uint8_t  pressed;
     uint8_t  irq_enabled;
+    uint8_t  tkey_mask;
     uint16_t fw_ver;
     uint16_t x;
     uint16_t y;
     uint16_t last_status;
+    uint16_t last_tkey_raw;
     uint32_t irq_hits;
     uint32_t samples;
     uint32_t i2c_errors;

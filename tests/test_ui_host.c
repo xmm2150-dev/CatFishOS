@@ -60,7 +60,15 @@ void lcd_get_dma_stats(uint32_t *irq_cnt, uint32_t *wfi_cnt, int *irq_enabled) {
     if (irq_enabled) *irq_enabled = 1;
 }
 
-int usb_is_configured(void) { return 1; }
+static uint8_t  g_usb_cfg = 1U;
+static uint16_t g_rtc_yr = 2026U;
+static uint8_t  g_rtc_mo = 12U;
+static uint8_t  g_rtc_dy = 16U;
+static uint8_t  g_rtc_hh = 14U;
+static uint8_t  g_rtc_mm = 35U;
+static uint8_t  g_rtc_ss = 0U;
+
+int usb_is_configured(void) { return (int)g_usb_cfg; }
 int dwc2_irq_is_enabled(void) { return 1; }
 uint32_t dwc2_irq_count(void) { return 88U; }
 uint32_t kpd_irq_count(void) { return 4U; }
@@ -104,9 +112,32 @@ uint32_t pm_get_battery_history(struct pm_bat_sample *out, uint32_t max,
 }
 uint32_t rtc_subsec(void) { return 0x4000U; }
 void rtc_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss) {
-    if (hh) *hh = 14U;
-    if (mm) *mm = 35U;
-    if (ss) *ss = (g_now_ms / 1000U) % 60U;
+    if (hh) *hh = g_rtc_hh;
+    if (mm) *mm = g_rtc_mm;
+    if (ss) *ss = (uint32_t)((g_rtc_ss + (g_now_ms / 1000U)) % 60U);
+}
+uint8_t rtc_days_in_month(uint16_t year, uint8_t month) {
+    static const uint8_t k_dim[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (month < 1U || month > 12U) return 30U;
+    uint8_t d = k_dim[month - 1U];
+    if (month == 2U && ((year % 4U) == 0U && ((year % 100U) != 0U || (year % 400U) == 0U))) d = 29U;
+    return d;
+}
+void rtc_get_datetime(uint16_t *year, uint8_t *month, uint8_t *day, uint8_t *wday,
+                      uint8_t *hh, uint8_t *mm, uint8_t *ss) {
+    if (year)  *year = g_rtc_yr;
+    if (month) *month = g_rtc_mo;
+    if (day)   *day = g_rtc_dy;
+    if (wday)  *wday = 3U;
+    if (hh)    *hh = g_rtc_hh;
+    if (mm)    *mm = g_rtc_mm;
+    if (ss)    *ss = (uint8_t)((g_rtc_ss + (g_now_ms / 1000U)) % 60U);
+}
+int rtc_set_datetime(uint16_t year, uint8_t month, uint8_t day,
+                     uint8_t hh, uint8_t mm, uint8_t ss) {
+    g_rtc_yr = year; g_rtc_mo = month; g_rtc_dy = day;
+    g_rtc_hh = hh; g_rtc_mm = mm; g_rtc_ss = ss;
+    return 0;
 }
 uint32_t uptime_ms(void) { return g_now_ms; }
 
@@ -789,6 +820,79 @@ int main(void) {
     step_time(40U);
     send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT); /* Back to Home */
     step_time(240U);
+
+    /* (q) Customizable Bottom Dock: long-press slot 0 -> set Clock -> clear -> restore SysMon */
+    assert(ui_dock_manifest_at(0U) == ui_app_find_by_id("org.catfishos.sysmon"));
+    send_touch(IPC_MSG_TOUCH_DOWN, 24, 296);
+    step_time(480U);
+    send_touch(IPC_MSG_TOUCH_UP, 24, 296); /* Enters HMODE_PICK_DOCK for slot 0 */
+    step_time(40U);
+    tap(64, 118); /* Row 1 = Clock (y = 70 + 1*33 + 15) */
+    step_time(40U);
+    assert(ui_dock_manifest_at(0U) == ui_app_find_by_id("org.catfishos.clock"));
+
+    send_touch(IPC_MSG_TOUCH_DOWN, 24, 296);
+    step_time(480U);
+    send_touch(IPC_MSG_TOUCH_UP, 24, 296);
+    step_time(40U);
+    tap(64, 284); /* Row 6 = Empty (y = 70 + 6*33 + 16 = 284) */
+    step_time(40U);
+    assert(ui_dock_manifest_at(0U) == NULL);
+
+    tap(24, 296); /* Tapping empty outer dock slot opens HMODE_PICK_DOCK */
+    step_time(40U);
+    tap(64, 152); /* Row 2 = SysMon (y = 70 + 2*33 + 16 = 152) */
+    step_time(40U);
+    assert(ui_dock_manifest_at(0U) == ui_app_find_by_id("org.catfishos.sysmon"));
+
+    /* (r) Every notification can be swiped away (including USB/Charging) & CLEAR works */
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 10);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 50);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 50);
+    step_time(240U);
+    uint32_t sys_ncnt = ui_notify_list(nout, UI_NOTIF_MAX);
+    assert(sys_ncnt >= 2U);
+    send_touch(IPC_MSG_TOUCH_DOWN, 160, 82); /* Swipe row 0 (USB connected) left by 80px */
+    send_touch(IPC_MSG_TOUCH_MOVE, 70, 82);
+    send_touch(IPC_MSG_TOUCH_UP, 70, 82);
+    step_time(40U);
+    assert(ui_notify_list(nout, UI_NOTIF_MAX) == sys_ncnt - 1U);
+    tap(170, 38); /* CLEAR remaining */
+    step_time(40U);
+    assert(ui_notify_list(nout, UI_NOTIF_MAX) == 0U);
+    ui_shade_close(0);
+    g_usb_cfg = 0U;
+    (void)ui_notify_list(nout, UI_NOTIF_MAX);
+    g_usb_cfg = 1U;
+    assert(ui_notify_list(nout, UI_NOTIF_MAX) >= 1U); /* Replug restores USB notif */
+
+    /* (s) Settings -> Date & Time manual Time & Date editors + Lockscreen date */
+    ui_settings_jump(6); /* SET_DATETIME */
+    step_time(220U);
+    uint16_t yr0 = 0U; uint8_t mo0 = 0U, dy0 = 0U, wd0 = 0U, hh0 = 0U, mm0 = 0U, ss0 = 0U;
+    ui_srv_get_datetime(&yr0, &mo0, &dy0, &wd0, &hh0, &mm0, &ss0);
+    tap(120, 81); /* Row 0: Set Time (y0=58 + 23) */
+    step_time(40U);
+    tap(68, 108); /* + HOUR */
+    tap(172, 108); /* + MIN */
+    tap(175, 278); /* SET */
+    step_time(40U);
+    uint16_t yr1 = 0U; uint8_t mo1 = 0U, dy1 = 0U, wd1 = 0U, hh1 = 0U, mm1 = 0U, ss1 = 0U;
+    ui_srv_get_datetime(&yr1, &mo1, &dy1, &wd1, &hh1, &mm1, &ss1);
+    assert(hh1 == (uint8_t)((hh0 + 1U) % 24U) && mm1 == (uint8_t)((mm0 + 1U) % 60U));
+
+    tap(120, 127); /* Row 1: Set Date (y0=58 + 46 + 23) */
+    step_time(40U);
+    save_ppm("build/ui_date_edit.ppm");
+    tap(47, 108);  /* + DAY (16 -> 17) */
+    tap(191, 108); /* + YEAR (2026 -> 2027) */
+    tap(175, 278); /* SET */
+    step_time(40U);
+    ui_srv_get_datetime(&yr1, &mo1, &dy1, &wd1, &hh1, &mm1, &ss1);
+    assert(dy1 == (uint8_t)(dy0 + 1U) && yr1 == (uint16_t)(yr0 + 1U));
+
+    ui_open_lockscreen();
+    save_ppm("build/ui_lock.ppm");
 
     printf("[PASS] test_ui_host (presents=%u, sw_500ms_presents=%u, bl_hw_updates=%u, recents=%u)\n",
            (unsigned)g_present_calls, (unsigned)sw_pres_delta,

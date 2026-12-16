@@ -52,6 +52,16 @@ static enum settings_page  s_set_trans_sub = SET_MAIN;
 static uint32_t            s_set_trans_start_ms;
 static int16_t             s_set_trans_ox;
 
+/* Interactive Date & Time picker state */
+static uint8_t             s_dt_edit; /* 0=none, 1=time, 2=date */
+static int8_t              s_dt_hot = -1;
+static uint16_t            s_ed_year = 2026U;
+static uint8_t             s_ed_mon = 12U;
+static uint8_t             s_ed_day = 16U;
+static uint8_t             s_ed_hh = 12U;
+static uint8_t             s_ed_mm = 0U;
+static uint8_t             s_ed_ss = 0U;
+
 static int16_t set_cat_rel_y(int idx) {
     if (idx < 4) {
         return (int16_t)(SET_HDR_H + idx * SET_CAT_H);
@@ -66,7 +76,7 @@ static uint16_t settings_sub_rows(enum settings_page p) {
     case SET_USB:      return 3U;
     case SET_INPUT:    return 3U;
     case SET_MEMORY:   return 4U;
-    case SET_DATETIME: return 4U;
+    case SET_DATETIME: return 5U;
     case SET_ABOUT:    return 6U;
     case SET_LICENSES: return 4U;
     default:           return 7U;
@@ -140,6 +150,7 @@ static void settings_open_page(enum settings_page p, int animate) {
         s_set_main_scroll = s_set_pg.list.scroll_y;
     }
     s_set_page = p;
+    s_dt_edit = 0U;
     s_set_pg.title = settings_page_title(p);
     ui_page_reset_hot(&s_set_pg);
     settings_init_list(p, (p == SET_MAIN) ? s_set_main_scroll : 0);
@@ -212,6 +223,12 @@ static void settings_on_row_tap(void *user, int row) {
         struct ui_sys_stats st;
         ui_srv_get_stats(&st);
         ui_srv_set_charging(st.chg_user_off ? 1 : 0);
+    } else if (s_set_page == SET_DATETIME && (row == 0 || row == 1)) {
+        uint8_t wd = 0U;
+        ui_srv_get_datetime(&s_ed_year, &s_ed_mon, &s_ed_day, &wd,
+                            &s_ed_hh, &s_ed_mm, &s_ed_ss);
+        s_dt_edit = (row == 0) ? 1U : 2U;
+        s_dt_hot = -1;
     } else if (s_set_page == SET_ABOUT && row == 5) {
         settings_open_page(SET_LICENSES, 1);
         return;
@@ -228,6 +245,11 @@ static void settings_on_act(void *user, int hit_id) {
 
 static int settings_on_back_cb(void *user) {
     (void)user;
+    if (s_set_page == SET_DATETIME && s_dt_edit != 0U) {
+        s_dt_edit = 0U;
+        ui_request_render();
+        return 1;
+    }
     if (s_set_page == SET_LICENSES) {
         settings_open_page(SET_ABOUT, 1);
         return 1;
@@ -250,6 +272,7 @@ static void settings_on_reset(void) {
     s_set_main_scroll = 0;
     s_set_trans_active = 0U;
     s_set_trans_ox = 0;
+    s_dt_edit = 0U;
     s_set_page = SET_MAIN;
     ui_page_init(&s_set_pg, "Settings", 1, NULL, &g_ic_menu_refresh);
     s_set_pg.icon = &g_ic_app_settings;
@@ -339,6 +362,123 @@ static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll
         ui_draw_icon_row(ctx, ox, ry, SET_CAT_H, s_set_cats[i].icon,
                          s_set_cats[i].title, sub, s_set_pg.list.hot_row == i, 1);
     }
+}
+
+static void draw_dt_stepper(struct gfx_ctx *ctx, int16_t cx, int16_t w,
+                            const char *val, const char *lbl, int hot_p, int hot_m) {
+    const struct ui_theme *t = ui_theme_cur();
+    ui_kit_draw_key(ctx, cx, 92, w, 34, "+", GFX_RGB(0x1E, 0x20, 0x24), t->accent, hot_p);
+    gfx_fill_rect(ctx, cx, 132, w, 44, GFX_RGB(0x10, 0x10, 0x12));
+    gfx_rect_outline(ctx, cx, 132, w, 44, t->divider);
+    ui_draw_centered_text(ctx, (int16_t)(cx + w / 2), 144, &g_font_ui_xl, val, t->text_pri, t->text_pri);
+    ui_kit_draw_key(ctx, cx, 182, w, 34, "-", GFX_RGB(0x1E, 0x20, 0x24), t->accent, hot_m);
+    ui_draw_centered_text(ctx, (int16_t)(cx + w / 2), 222, &g_font_ui_sm, lbl, t->text_sec, t->text_sec);
+}
+
+static void settings_render_dt_editor(struct gfx_ctx *ctx, int16_t ox) {
+    const struct ui_theme *t = ui_theme_cur();
+    static const char *const k_mon[12] = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
+    char b0[12], b1[12], b2[12];
+    size_t pos;
+
+    if (s_dt_edit == 1U) {
+        pos = 0U; ui_fmt_2d(b0, sizeof(b0), &pos, s_ed_hh);
+        pos = 0U; ui_fmt_2d(b1, sizeof(b1), &pos, s_ed_mm);
+        draw_dt_stepper(ctx, (int16_t)(ox + 32),  72, b0, "HOUR", s_dt_hot == 0, s_dt_hot == 1);
+        ui_draw_centered_text(ctx, (int16_t)(ox + 120), 144, &g_font_ui_xl, ":", t->accent, t->accent);
+        draw_dt_stepper(ctx, (int16_t)(ox + 136), 72, b1, "MIN",  s_dt_hot == 2, s_dt_hot == 3);
+    } else {
+        pos = 0U; ui_fmt_2d(b0, sizeof(b0), &pos, s_ed_day);
+        pos = 0U; ui_fmt_str(b1, sizeof(b1), &pos, k_mon[(s_ed_mon >= 1U && s_ed_mon <= 12U) ? (s_ed_mon - 1U) : 0U]);
+        pos = 0U; ui_fmt_u32(b2, sizeof(b2), &pos, s_ed_year);
+        draw_dt_stepper(ctx, (int16_t)(ox + 14),  66, b0, "DAY",   s_dt_hot == 0, s_dt_hot == 1);
+        draw_dt_stepper(ctx, (int16_t)(ox + 86),  66, b1, "MONTH", s_dt_hot == 2, s_dt_hot == 3);
+        draw_dt_stepper(ctx, (int16_t)(ox + 158), 66, b2, "YEAR",  s_dt_hot == 4, s_dt_hot == 5);
+    }
+
+    ui_kit_draw_key(ctx, (int16_t)(ox + 16),  260, 98, 38, "CANCEL",
+                    GFX_RGB(0x1E, 0x1E, 0x22), t->text_sec, s_dt_hot == 10);
+    ui_kit_draw_key(ctx, (int16_t)(ox + 126), 260, 98, 38, "SET",
+                    t->accent_dark, GFX_RGB(0xFF, 0xFF, 0xFF), s_dt_hot == 11);
+}
+
+static int dt_editor_hit(int16_t x, int16_t y) {
+    if (y >= 260 && y < 298) {
+        if (x >= 16 && x < 114) return 10;
+        if (x >= 126 && x < 224) return 11;
+        return -1;
+    }
+    if (s_dt_edit == 1U) {
+        int col = (x >= 32 && x < 104) ? 0 : ((x >= 136 && x < 208) ? 1 : -1);
+        if (col < 0) return -1;
+        if (y >= 92 && y < 126) return col * 2;
+        if (y >= 182 && y < 216) return col * 2 + 1;
+        return -1;
+    }
+    int col = (x >= 14 && x < 80) ? 0 : ((x >= 86 && x < 152) ? 1 : ((x >= 158 && x < 224) ? 2 : -1));
+    if (col < 0) return -1;
+    if (y >= 92 && y < 126) return col * 2;
+    if (y >= 182 && y < 216) return col * 2 + 1;
+    return -1;
+}
+
+static int dt_editor_input(const struct ipc_msg *msg) {
+    if (msg->type == IPC_MSG_TOUCH_DOWN) {
+        int16_t x = (int16_t)msg->arg[0];
+        int16_t y = (int16_t)msg->arg[1];
+        if (ui_actionbar_hit(x, y, 1, 0, 0) == UI_ACT_HIT_BACK) {
+            s_dt_edit = 0U;
+            ui_request_render();
+            return 1;
+        }
+        s_dt_hot = (int8_t)dt_editor_hit(x, y);
+        if (s_dt_hot >= 0) {
+            ui_request_render();
+        }
+        return 1;
+    }
+    if (msg->type == IPC_MSG_TOUCH_UP) {
+        int16_t x = (int16_t)msg->arg[0];
+        int16_t y = (int16_t)msg->arg[1];
+        int8_t hot = s_dt_hot;
+        s_dt_hot = -1;
+        if (hot >= 0 && dt_editor_hit(x, y) == (int)hot) {
+            if (hot == 10) {
+                s_dt_edit = 0U;
+            } else if (hot == 11) {
+                if (s_dt_edit == 1U) {
+                    s_ed_ss = 0U;
+                }
+                if (ui_srv_set_datetime(s_ed_year, s_ed_mon, s_ed_day, s_ed_hh, s_ed_mm, s_ed_ss) == 0) {
+                    ui_show_toast((s_dt_edit == 1U) ? "Time updated" : "Date updated");
+                }
+                s_dt_edit = 0U;
+            } else if (s_dt_edit == 1U) {
+                if (hot == 0) s_ed_hh = (uint8_t)((s_ed_hh + 1U) % 24U);
+                else if (hot == 1) s_ed_hh = (s_ed_hh == 0U) ? 23U : (uint8_t)(s_ed_hh - 1U);
+                else if (hot == 2) s_ed_mm = (uint8_t)((s_ed_mm + 1U) % 60U);
+                else if (hot == 3) s_ed_mm = (s_ed_mm == 0U) ? 59U : (uint8_t)(s_ed_mm - 1U);
+            } else {
+                uint8_t dim = ui_srv_days_in_month(s_ed_year, s_ed_mon);
+                if (hot == 0) s_ed_day = (s_ed_day >= dim) ? 1U : (uint8_t)(s_ed_day + 1U);
+                else if (hot == 1) s_ed_day = (s_ed_day <= 1U) ? dim : (uint8_t)(s_ed_day - 1U);
+                else if (hot == 2) s_ed_mon = (s_ed_mon >= 12U) ? 1U : (uint8_t)(s_ed_mon + 1U);
+                else if (hot == 3) s_ed_mon = (s_ed_mon <= 1U) ? 12U : (uint8_t)(s_ed_mon - 1U);
+                else if (hot == 4 && s_ed_year < 2099U) s_ed_year++;
+                else if (hot == 5 && s_ed_year > 2000U) s_ed_year--;
+                dim = ui_srv_days_in_month(s_ed_year, s_ed_mon);
+                if (s_ed_day > dim) {
+                    s_ed_day = dim;
+                }
+            }
+        }
+        ui_request_render();
+        return 1;
+    }
+    return 0;
 }
 
 static void settings_render_battery_chart(struct gfx_ctx *ctx, int16_t ox,
@@ -656,23 +796,31 @@ static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, i
         ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "NVRAM Protection",
                          "Calibration & IMEI locked", "LOCKED", 1, UI_ROW_PLAIN, 0);
     } else if (page == SET_DATETIME) {
-        uint32_t hh = 0U, mm = 0U, ss = 0U, sub = 0U;
-        ui_srv_get_hms(&hh, &mm, &ss, &sub);
-        pos = 0U;
-        ui_fmt_2d(l0, sizeof(l0), &pos, hh);
-        ui_fmt_ch(l0, sizeof(l0), &pos, ':');
-        ui_fmt_2d(l0, sizeof(l0), &pos, mm);
-        ui_fmt_ch(l0, sizeof(l0), &pos, ':');
-        ui_fmt_2d(l0, sizeof(l0), &pos, ss);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "System Time", l0, NULL, 1, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Clock Source", "32.768 kHz RTC",
-                         NULL, 0, UI_ROW_PLAIN, 0);
-        pos = 0U;
-        ui_fmt_u32(l0, sizeof(l0), &pos, st.uptime_ms / 1000U);
-        ui_fmt_str(l0, sizeof(l0), &pos, " s");
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "System Uptime", l0, NULL, 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "System Tick", "250 Hz (4 ms)",
-                         NULL, 0, UI_ROW_PLAIN, 0);
+        if (s_dt_edit != 0U) {
+            settings_render_dt_editor(ctx, ox);
+        } else {
+            uint16_t yr = 2026U;
+            uint8_t mo = 12U, dy = 16U, wd = 3U, bh = 0U, bm = 0U, bs = 0U;
+            ui_srv_get_datetime(&yr, &mo, &dy, &wd, &bh, &bm, &bs);
+            pos = 0U;
+            ui_fmt_2d(l0, sizeof(l0), &pos, bh);
+            ui_fmt_ch(l0, sizeof(l0), &pos, ':');
+            ui_fmt_2d(l0, sizeof(l0), &pos, bm);
+            ui_fmt_ch(l0, sizeof(l0), &pos, ':');
+            ui_fmt_2d(l0, sizeof(l0), &pos, bs);
+            ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Set Time", l0, "EDIT", 1, UI_ROW_PLAIN, 0);
+
+            ui_srv_fmt_date(l0, sizeof(l0), yr, mo, dy, wd);
+            ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Set Date", l0, "EDIT", 1, UI_ROW_PLAIN, 0);
+            ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Clock Source", "32.768 kHz RTC",
+                             NULL, 0, UI_ROW_PLAIN, 0);
+            pos = 0U;
+            ui_fmt_u32(l0, sizeof(l0), &pos, st.uptime_ms / 1000U);
+            ui_fmt_str(l0, sizeof(l0), &pos, " s");
+            ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "System Uptime", l0, NULL, 0, UI_ROW_PLAIN, 0);
+            ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "System Tick", "250 Hz (4 ms)",
+                             NULL, 0, UI_ROW_PLAIN, 0);
+        }
     } else if (page == SET_ABOUT) {
         struct ui_thread_snap th[UI_THREAD_MAX_SNAP];
         uint32_t nth = ui_srv_get_threads(th, UI_THREAD_MAX_SNAP);
@@ -706,7 +854,7 @@ static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, i
                          "Apache License 2.0 (AOSP)", NULL, 0, UI_ROW_PLAIN, 0);
     }
 
-    if (page == s_set_page) {
+    if (page == s_set_page && !(page == SET_DATETIME && s_dt_edit != 0U)) {
         ui_list_draw_chrome(ctx, ox, &s_set_pg.list);
     }
     gfx_reset_clip(ctx);
@@ -725,6 +873,9 @@ static void settings_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
 }
 
 static int settings_on_input(const struct ipc_msg *msg) {
+    if (s_set_page == SET_DATETIME && s_dt_edit != 0U) {
+        return dt_editor_input(msg);
+    }
     return ui_page_handle_input(&s_set_pg, msg);
 }
 

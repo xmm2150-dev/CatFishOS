@@ -240,6 +240,13 @@ void     ui_srv_notify_post(const struct ui_notification *n);
 void     ui_srv_notify_clear(const char *id);
 uint32_t ui_srv_get_threads(struct ui_thread_snap *out, uint32_t max);
 void     ui_srv_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss, uint32_t *sub);
+void     ui_srv_get_datetime(uint16_t *year, uint8_t *month, uint8_t *day, uint8_t *wday,
+                             uint8_t *hh, uint8_t *mm, uint8_t *ss);
+int      ui_srv_set_datetime(uint16_t year, uint8_t month, uint8_t day,
+                             uint8_t hh, uint8_t mm, uint8_t ss);
+uint8_t  ui_srv_days_in_month(uint16_t year, uint8_t month);
+void     ui_srv_fmt_date(char *dst, size_t cap, uint16_t year, uint8_t month,
+                         uint8_t day, uint8_t wday);
 uint32_t ui_srv_uptime_ms(void);
 uint32_t ui_srv_log_seq(void);
 size_t   ui_srv_log_tail(char *dst, size_t cap, uint32_t *out_seq);

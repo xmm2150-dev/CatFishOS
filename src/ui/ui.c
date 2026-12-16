@@ -118,6 +118,8 @@ static int16_t                      s_trans_oy;
 static struct ui_notification       s_notifs[UI_NOTIF_MAX];
 static uint8_t                      s_notif_count;
 static uint8_t                      s_low_bat_dismissed;
+static uint8_t                      s_usb_notif_dismissed;
+static uint8_t                      s_chg_notif_dismissed;
 
 /* Backlight live-throttling */
 static uint8_t          s_backlight = 100U;
@@ -452,52 +454,58 @@ static void ui_notify_sync_system(void) {
     pmu_get_state(&pst);
 
     if (usb_cfg) {
-        struct ui_notification un = {0};
-        str_copy_safe(un.id, sizeof(un.id), "sys.usb");
-        str_copy_safe(un.app_id, sizeof(un.app_id), "org.catfishos.settings");
-        un.app_cmd = UI_CMD_SETTINGS_JUMP;
-        un.app_arg = 3; /* SET_USB */
-        un.icon = &g_ic_set_usb;
-        un.accent = t->accent;
-        str_copy_safe(un.title, sizeof(un.title), "USB connected");
-        str_copy_safe(un.sub, sizeof(un.sub), "Tap for USB settings");
-        un.flags = UI_NOTIF_ONGOING;
-        ui_srv_notify_post(&un);
+        if (!s_usb_notif_dismissed) {
+            struct ui_notification un = {0};
+            str_copy_safe(un.id, sizeof(un.id), "sys.usb");
+            str_copy_safe(un.app_id, sizeof(un.app_id), "org.catfishos.settings");
+            un.app_cmd = UI_CMD_SETTINGS_JUMP;
+            un.app_arg = 3; /* SET_USB */
+            un.icon = &g_ic_set_usb;
+            un.accent = t->accent;
+            str_copy_safe(un.title, sizeof(un.title), "USB connected");
+            str_copy_safe(un.sub, sizeof(un.sub), "Tap for USB settings");
+            un.flags = 0U;
+            ui_srv_notify_post(&un);
+        }
     } else {
+        s_usb_notif_dismissed = 0U;
         ui_srv_notify_clear("sys.usb");
     }
 
     if (pst.charging || pst.charge_full) {
         s_low_bat_dismissed = 0U;
         ui_srv_notify_clear("sys.batlow");
-        struct ui_notification bn = {0};
-        str_copy_safe(bn.id, sizeof(bn.id), "sys.chg");
-        str_copy_safe(bn.app_id, sizeof(bn.app_id), "org.catfishos.settings");
-        bn.app_cmd = UI_CMD_SETTINGS_JUMP;
-        bn.app_arg = 2; /* SET_BATTERY */
-        bn.icon = &g_ic_set_battery;
-        bn.accent = GFX_RGB(0x99, 0xCC, 0x00);
-        size_t pos = 0U;
-        if (pst.charge_full) {
-            ui_fmt_str(bn.title, sizeof(bn.title), &pos, "Battery full (100%)");
-        } else {
-            ui_fmt_str(bn.title, sizeof(bn.title), &pos, "Charging");
-            if (pst.vbat_valid) {
-                ui_fmt_str(bn.title, sizeof(bn.title), &pos, " (");
-                ui_fmt_u32(bn.title, sizeof(bn.title), &pos, pst.battery_pct);
-                ui_fmt_str(bn.title, sizeof(bn.title), &pos, "%)");
+        if (!s_chg_notif_dismissed) {
+            struct ui_notification bn = {0};
+            str_copy_safe(bn.id, sizeof(bn.id), "sys.chg");
+            str_copy_safe(bn.app_id, sizeof(bn.app_id), "org.catfishos.settings");
+            bn.app_cmd = UI_CMD_SETTINGS_JUMP;
+            bn.app_arg = 2; /* SET_BATTERY */
+            bn.icon = &g_ic_set_battery;
+            bn.accent = GFX_RGB(0x99, 0xCC, 0x00);
+            size_t pos = 0U;
+            if (pst.charge_full) {
+                ui_fmt_str(bn.title, sizeof(bn.title), &pos, "Battery full (100%)");
+            } else {
+                ui_fmt_str(bn.title, sizeof(bn.title), &pos, "Charging");
+                if (pst.vbat_valid) {
+                    ui_fmt_str(bn.title, sizeof(bn.title), &pos, " (");
+                    ui_fmt_u32(bn.title, sizeof(bn.title), &pos, pst.battery_pct);
+                    ui_fmt_str(bn.title, sizeof(bn.title), &pos, "%)");
+                }
             }
+            pos = 0U;
+            if (pst.vbat_valid) {
+                ui_fmt_u32(bn.sub, sizeof(bn.sub), &pos, pst.vbat_mv);
+                ui_fmt_str(bn.sub, sizeof(bn.sub), &pos, " mV | ");
+            }
+            ui_fmt_str(bn.sub, sizeof(bn.sub), &pos,
+                       (pst.charger_type == PMU_CHG_TA) ? "AC Adapter" : "USB Charger");
+            bn.flags = 0U;
+            ui_srv_notify_post(&bn);
         }
-        pos = 0U;
-        if (pst.vbat_valid) {
-            ui_fmt_u32(bn.sub, sizeof(bn.sub), &pos, pst.vbat_mv);
-            ui_fmt_str(bn.sub, sizeof(bn.sub), &pos, " mV | ");
-        }
-        ui_fmt_str(bn.sub, sizeof(bn.sub), &pos,
-                   (pst.charger_type == PMU_CHG_TA) ? "AC Adapter" : "USB Charger");
-        bn.flags = UI_NOTIF_ONGOING;
-        ui_srv_notify_post(&bn);
     } else {
+        s_chg_notif_dismissed = 0U;
         ui_srv_notify_clear("sys.chg");
         if (pst.vbat_valid && pst.battery_pct <= 15U && !s_low_bat_dismissed) {
             struct ui_notification ln = {0};
@@ -534,13 +542,21 @@ uint32_t ui_notify_list(struct ui_notification *out, uint32_t max) {
     return n;
 }
 
+static void mark_notif_dismissed(const char *id) {
+    if (str_eq(id, "sys.batlow")) {
+        s_low_bat_dismissed = 1U;
+    } else if (str_eq(id, "sys.usb")) {
+        s_usb_notif_dismissed = 1U;
+    } else if (str_eq(id, "sys.chg")) {
+        s_chg_notif_dismissed = 1U;
+    }
+}
+
 void ui_notify_dismiss_idx(uint32_t idx) {
-    if (idx >= s_notif_count || (s_notifs[idx].flags & UI_NOTIF_ONGOING) != 0U) {
+    if (idx >= s_notif_count) {
         return;
     }
-    if (str_eq(s_notifs[idx].id, "sys.batlow")) {
-        s_low_bat_dismissed = 1U;
-    }
+    mark_notif_dismissed(s_notifs[idx].id);
     for (uint32_t j = idx; j + 1U < s_notif_count; j++) {
         s_notifs[j] = s_notifs[j + 1U];
     }
@@ -549,15 +565,10 @@ void ui_notify_dismiss_idx(uint32_t idx) {
 }
 
 void ui_notify_clear_all(void) {
-    uint8_t w = 0U;
     for (uint8_t i = 0U; i < s_notif_count; i++) {
-        if ((s_notifs[i].flags & UI_NOTIF_ONGOING) != 0U) {
-            s_notifs[w++] = s_notifs[i];
-        } else if (str_eq(s_notifs[i].id, "sys.batlow")) {
-            s_low_bat_dismissed = 1U;
-        }
+        mark_notif_dismissed(s_notifs[i].id);
     }
-    s_notif_count = w;
+    s_notif_count = 0U;
     ui_request_render();
 }
 
@@ -666,6 +677,45 @@ void ui_srv_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss, uint32_t *sub) {
     if (sub != NULL) {
         *sub = rtc_subsec();
     }
+}
+
+void ui_srv_get_datetime(uint16_t *year, uint8_t *month, uint8_t *day, uint8_t *wday,
+                         uint8_t *hh, uint8_t *mm, uint8_t *ss) {
+    rtc_get_datetime(year, month, day, wday, hh, mm, ss);
+}
+
+int ui_srv_set_datetime(uint16_t year, uint8_t month, uint8_t day,
+                        uint8_t hh, uint8_t mm, uint8_t ss) {
+    int rc = rtc_set_datetime(year, month, day, hh, mm, ss);
+    if (rc == 0) {
+        s_last_min = 0xFFFFFFFFU;
+        ui_request_render();
+    }
+    return rc;
+}
+
+uint8_t ui_srv_days_in_month(uint16_t year, uint8_t month) {
+    return rtc_days_in_month(year, month);
+}
+
+void ui_srv_fmt_date(char *dst, size_t cap, uint16_t year, uint8_t month,
+                     uint8_t day, uint8_t wday) {
+    static const char *const k_wday[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    static const char *const k_mon[12] = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
+    if (dst == NULL || cap == 0U) {
+        return;
+    }
+    size_t pos = 0U;
+    ui_fmt_str(dst, cap, &pos, k_wday[(wday < 7U) ? wday : 0U]);
+    ui_fmt_str(dst, cap, &pos, ", ");
+    ui_fmt_str(dst, cap, &pos, k_mon[(month >= 1U && month <= 12U) ? (month - 1U) : 0U]);
+    ui_fmt_ch(dst, cap, &pos, ' ');
+    ui_fmt_u32(dst, cap, &pos, day);
+    ui_fmt_str(dst, cap, &pos, ", ");
+    ui_fmt_u32(dst, cap, &pos, year);
 }
 
 uint32_t ui_srv_uptime_ms(void) {
@@ -1847,6 +1897,8 @@ int ui_init(void) {
     s_screen = UI_SCR_HOME;
     s_notif_count = 0U;
     s_low_bat_dismissed = 0U;
+    s_usb_notif_dismissed = 0U;
+    s_chg_notif_dismissed = 0U;
     ui_notify_sync_system();
     ui_shade_reset();
     s_hw_backlight = s_backlight;

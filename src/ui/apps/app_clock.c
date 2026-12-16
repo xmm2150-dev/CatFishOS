@@ -56,7 +56,7 @@ static void clock_sync_notif(void) {
         pos++;
     }
     ui_fmt_str(n.sub, sizeof(n.sub), &pos, " | Tap to open");
-    n.flags = UI_NOTIF_ONGOING;
+    n.flags = 0U;
     ui_srv_notify_post(&n);
 }
 
@@ -261,9 +261,6 @@ static int clock_on_anim(uint32_t now_ms) {
 }
 
 static void clock_on_tick_1s(void) {
-    if (s_sw_running) {
-        clock_sync_notif();
-    }
     if (s_clk_tab == 0U) {
         ui_request_render();
     }

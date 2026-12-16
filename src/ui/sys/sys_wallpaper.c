@@ -129,8 +129,8 @@ static int wp_on_input(const struct ipc_msg *msg) {
         } else if (bh >= 0 && wp_hit_btn(x, y) == (int)bh) {
             if (bh == 10) {
                 ui_srv_set_wallpaper(s_wp_sel);
-                ui_show_toast("Wallpaper applied");
                 ui_go_back();
+                ui_show_toast("Wallpaper applied");
             } else {
                 s_wp_sel = (enum ui_wallpaper_id)bh;
                 ui_request_render();

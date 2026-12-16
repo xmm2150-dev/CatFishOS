@@ -61,6 +61,44 @@
 
 static void (*s_delay_ms)(uint32_t ms);
 static void (*s_udelay)(uint32_t us);
+static uint16_t s_rtc_year = 2026U;
+static uint32_t s_rtc_days_base = RTC_DAYS_INIT_WORD;
+static uint32_t s_rtc_last_doy;
+
+static int is_leap_year(uint16_t y) {
+    return ((y % 4U) == 0U && ((y % 100U) != 0U || (y % 400U) == 0U)) ? 1 : 0;
+}
+
+uint8_t rtc_days_in_month(uint16_t year, uint8_t month) {
+    static const uint8_t k_dim[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (month < 1U || month > 12U) {
+        return 30U;
+    }
+    uint8_t d = k_dim[month - 1U];
+    if (month == 2U && is_leap_year(year)) {
+        d = 29U;
+    }
+    return d;
+}
+
+static uint16_t ymd_to_doy(uint16_t year, uint8_t month, uint8_t day) {
+    uint16_t doy = 0U;
+    for (uint8_t m = 1U; m < month && m <= 12U; m++) {
+        doy = (uint16_t)(doy + rtc_days_in_month(year, m));
+    }
+    if (day >= 1U) {
+        doy = (uint16_t)(doy + (day - 1U));
+    }
+    return doy;
+}
+
+static uint8_t calc_wday(uint16_t y, uint8_t m, uint8_t d) {
+    static const uint8_t t[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    if (m < 3U) {
+        y--;
+    }
+    return (uint8_t)((y + y / 4U - y / 100U + y / 400U + t[m - 1U] + d) % 7U);
+}
 
 void rtc_set_delay_hook(void (*delay_ms_fn)(uint32_t ms)) {
     s_delay_ms = delay_ms_fn;
@@ -169,10 +207,15 @@ int rtc_init(void) {
     wr32(RTC_CTRL, ctrl);
     mmio_barrier();
 
+    uint32_t init_doy = ymd_to_doy(2026U, 12U, 16U);
+    s_rtc_year = 2026U;
+    s_rtc_days_base = RTC_DAYS_INIT_WORD;
+    s_rtc_last_doy = init_doy;
+
     wr32(RTC_SUBSEC, 0x8000U);
     wr32(RTC_SUBSEC_RELOAD, 0x8000U);
     wr32(RTC_SEC, RTC_TIME_INIT_WORD);
-    wr32(RTC_DAYS, RTC_DAYS_INIT_WORD);
+    wr32(RTC_DAYS, s_rtc_days_base + init_doy);
     wr32(RTC_SEC_INIT, RTC_TIME_INIT_WORD);
     wr32(RTC_DAYS_INIT, RTC_DAYS_INIT_WORD);
     wr32(RTC_TRIM_A, 0x0555U);
@@ -222,6 +265,106 @@ void rtc_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss) {
     if (ss != NULL) {
         *ss = s;
     }
+}
+
+void rtc_get_datetime(uint16_t *year, uint8_t *month, uint8_t *day, uint8_t *wday,
+                      uint8_t *hh, uint8_t *mm, uint8_t *ss) {
+    uint32_t h = 0U, m = 0U, s = 0U;
+    rtc_get_hms(&h, &m, &s);
+
+    uint32_t raw_days = rd32(RTC_DAYS) & 0xFFFFU;
+    uint32_t doy = (raw_days >= s_rtc_days_base) ? (raw_days - s_rtc_days_base) : 0U;
+    if (doy < s_rtc_last_doy && raw_days < s_rtc_days_base + 10U) {
+        s_rtc_year++;
+        s_rtc_days_base = is_leap_year(s_rtc_year) ? (65536U - 366U) : (65536U - 365U);
+        doy = (raw_days >= RTC_DAYS_INIT_WORD) ? (raw_days - RTC_DAYS_INIT_WORD) : 0U;
+    }
+    s_rtc_last_doy = doy;
+
+    uint16_t yr = s_rtc_year;
+    uint16_t diy = is_leap_year(yr) ? 366U : 365U;
+    while (doy >= diy) {
+        doy -= diy;
+        yr++;
+        diy = is_leap_year(yr) ? 366U : 365U;
+    }
+
+    uint8_t mo = 1U;
+    while (mo < 12U) {
+        uint8_t dim = rtc_days_in_month(yr, mo);
+        if (doy < dim) {
+            break;
+        }
+        doy -= dim;
+        mo++;
+    }
+    uint8_t dy = (uint8_t)(doy + 1U);
+
+    if (year != NULL) {
+        *year = yr;
+    }
+    if (month != NULL) {
+        *month = mo;
+    }
+    if (day != NULL) {
+        *day = dy;
+    }
+    if (wday != NULL) {
+        *wday = calc_wday(yr, mo, dy);
+    }
+    if (hh != NULL) {
+        *hh = (uint8_t)h;
+    }
+    if (mm != NULL) {
+        *mm = (uint8_t)m;
+    }
+    if (ss != NULL) {
+        *ss = (uint8_t)s;
+    }
+}
+
+int rtc_set_datetime(uint16_t year, uint8_t month, uint8_t day,
+                     uint8_t hh, uint8_t mm, uint8_t ss) {
+    if (year < 2000U || year > 2099U || month < 1U || month > 12U) {
+        return -1;
+    }
+    uint8_t max_d = rtc_days_in_month(year, month);
+    if (day < 1U || day > max_d || hh > 23U || mm > 59U || ss > 59U) {
+        return -1;
+    }
+
+    wr32(SCU_RTC_UNLOCK, 0xAAU);
+    mmio_barrier();
+
+    uint32_t ctrl = rd32(RTC_CTRL);
+    wr32(RTC_SYNC_TRIG, 1U);
+    mmio_barrier();
+    wr32(RTC_CTRL, ctrl & ~RTC_CTRL_SYNC);
+    mmio_barrier();
+
+    uint32_t sec_word = ((RTC_HR_BASE + hh) << 16) |
+                        ((RTC_MIN_BASE + mm) << 10) |
+                        (RTC_SEC_BASE + ss);
+    uint16_t doy = ymd_to_doy(year, month, day);
+    uint32_t day_base = is_leap_year(year) ? (65536U - 366U) : (65536U - 365U);
+
+    s_rtc_year = year;
+    s_rtc_days_base = day_base;
+    s_rtc_last_doy = doy;
+
+    wr32(RTC_SUBSEC, 0x8000U);
+    wr32(RTC_SEC, sec_word);
+    wr32(RTC_DAYS, day_base + doy);
+    wr32(RTC_SEC_INIT, RTC_TIME_INIT_WORD);
+    wr32(RTC_DAYS_INIT, RTC_DAYS_INIT_WORD);
+    mmio_barrier();
+
+    wr32(RTC_CTRL, ctrl | RTC_CTRL_SYNC | RTC_CTRL_RUN);
+    mmio_barrier();
+    if (rtc_wait_sync_clear() != 0) {
+        return RTC_ERR_TIMEOUT;
+    }
+    return RTC_OK;
 }
 
 void rtc_read_counters(uint32_t *subsec, uint32_t *sec) {

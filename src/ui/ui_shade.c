@@ -559,11 +559,10 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
             int16_t dy = (int16_t)(y - s_shade_down_y);
             if (ui_abs16(dx) > UI_DRAG_SLOP || ui_abs16(dy) > UI_DRAG_SLOP) {
                 if (s_shade_page == 0U && s_shade_hot >= 0 &&
-                    ui_abs16(dx) > ui_abs16(dy)) {
+                    ui_abs16(dx) >= ui_abs16(dy)) {
                     struct ui_notification nlist[UI_NOTIF_MAX];
                     uint32_t ncnt = ui_notify_list(nlist, UI_NOTIF_MAX);
-                    if ((uint32_t)s_shade_hot < ncnt &&
-                        (nlist[s_shade_hot].flags & UI_NOTIF_ONGOING) == 0U) {
+                    if ((uint32_t)s_shade_hot < ncnt) {
                         s_shade_drag = 4U;
                         s_notif_swipe_idx = s_shade_hot;
                         s_notif_swipe_dx = dx;
@@ -626,7 +625,7 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
             return 1;
         }
         if (drag == 4U) {
-            if (ui_abs16(s_notif_swipe_dx) >= 64 && s_notif_swipe_idx >= 0) {
+            if (ui_abs16(s_notif_swipe_dx) >= 48 && s_notif_swipe_idx >= 0) {
                 ui_notify_dismiss_idx((uint32_t)s_notif_swipe_idx);
             }
             s_notif_swipe_idx = -1;
@@ -967,14 +966,7 @@ void ui_shade_render(struct gfx_ctx *ctx, int translucent) {
         if (s_shade_page == 0U) {
             struct ui_notification nlist[UI_NOTIF_MAX];
             uint32_t cnt = ui_notify_list(nlist, UI_NOTIF_MAX);
-            int has_clr = 0;
-            for (uint32_t i = 0U; i < cnt; i++) {
-                if ((nlist[i].flags & UI_NOTIF_ONGOING) == 0U) {
-                    has_clr = 1;
-                    break;
-                }
-            }
-            if (has_clr) {
+            if (cnt > 0U) {
                 ui_kit_draw_key(ctx, 146, (int16_t)(base_y + 8), 48, 22, "CLEAR",
                                 GFX_RGB(0x20, 0x20, 0x24), t->text_pri, 0);
             }

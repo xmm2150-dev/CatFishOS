@@ -26,7 +26,8 @@ enum home_mode {
     HMODE_MENU,
     HMODE_PICK_APP,
     HMODE_PICK_WIDGET,
-    HMODE_PAGES
+    HMODE_PAGES,
+    HMODE_PICK_DOCK
 };
 
 struct home_item {
@@ -58,6 +59,7 @@ static int8_t           s_dock_hot = -1;
 static int16_t          s_tap_item = -1;
 static uint8_t          s_menu_hot = 0xFFU;
 static uint8_t          s_pick_scroll;
+static uint8_t          s_dock_edit_slot;
 
 /* Touch & hold tracking */
 static uint8_t          s_touch_down;
@@ -573,6 +575,36 @@ static void render_modal_overlay(struct gfx_ctx *ctx, int16_t ox) {
                                   &g_font_ui_sm, sub, t->text_sec);
             gfx_fill_rect(ctx, (int16_t)(mx + 8), (int16_t)(ry + 44), (int16_t)(mw - 16), 1, t->divider);
         }
+        } else if (s_mode == HMODE_PICK_DOCK) {
+        char dtit[20];
+        size_t pos = 0U;
+        ui_fmt_str(dtit, sizeof(dtit), &pos, "Dock Slot ");
+        ui_fmt_u32(dtit, sizeof(dtit), &pos, (uint32_t)(s_dock_edit_slot + 1U));
+        gfx_draw_text(ctx, (int16_t)(mx + 12), (int16_t)(my + 8), &g_font_ui_md,
+                      dtit, t->accent);
+        gfx_fill_rect(ctx, mx, (int16_t)(my + 28), mw, 1, t->divider);
+
+        const struct ui_app_manifest *cur_d = ui_dock_manifest_at(s_dock_edit_slot);
+        uint32_t cnt = ui_app_count();
+        for (uint32_t i = 0U; i <= cnt && i < 7U; i++) {
+            int16_t ry = (int16_t)(my + 30 + (int16_t)i * 33);
+            const struct ui_app_manifest *m = (i < cnt) ? ui_app_manifest_at(i) : NULL;
+            int is_cur = (m == cur_d);
+            if (s_menu_hot == (uint8_t)i) {
+                gfx_fill_rect_a4(ctx, mx, ry, mw, 32, t->accent, 4U);
+            }
+            if (m != NULL) {
+                if (m->icon != NULL) {
+                    gfx_blit_rgb565_a4_half(ctx, (int16_t)(mx + 10), (int16_t)(ry + 7), m->icon);
+                }
+                gfx_draw_text(ctx, (int16_t)(mx + 36), (int16_t)(ry + 8), &g_font_ui_md,
+                              m->label, is_cur ? t->accent : t->text_pri);
+            } else {
+                gfx_draw_text(ctx, (int16_t)(mx + 14), (int16_t)(ry + 8), &g_font_ui_md,
+                              "Empty (Clear slot)", GFX_RGB(0xEE, 0x77, 0x66));
+            }
+            gfx_fill_rect(ctx, (int16_t)(mx + 8), (int16_t)(ry + 32), (int16_t)(mw - 16), 1, t->divider);
+        }
     } else if (s_mode == HMODE_PAGES) {
         gfx_draw_text(ctx, (int16_t)(mx + 12), (int16_t)(my + 8), &g_font_ui_md,
                       "Home Screens", t->accent);
@@ -659,14 +691,19 @@ static void home_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
                                  22, t->accent, 9);
         }
         const struct ui_app_manifest *dapp = ui_dock_manifest_at(i);
-        if (dapp == NULL) {
+        if (i == 2U) {
             gfx_blit_a4(ctx, (int16_t)(dx + (48 - (int16_t)g_ic_all_apps.w) / 2),
                         (int16_t)(UI_DOCK_Y0 + (UI_DOCK_H - (int16_t)g_ic_all_apps.h) / 2),
                         &g_ic_all_apps, t->text_pri);
-        } else {
+        } else if (dapp != NULL && dapp->icon != NULL) {
             const struct gfx_icon_rgb565 *ic = dapp->icon;
             gfx_blit_rgb565_a4(ctx, (int16_t)(dx + (48 - (int16_t)ic->w) / 2),
                                (int16_t)(UI_DOCK_Y0 + (UI_DOCK_H - (int16_t)ic->h) / 2), ic);
+        } else {
+            gfx_round_rect_outline(ctx, (int16_t)(dx + 10), (int16_t)(UI_DOCK_Y0 + 10),
+                                   28, 28, 6, t->divider);
+            ui_draw_centered_text(ctx, (int16_t)(dx + 24), (int16_t)(UI_DOCK_Y0 + 16),
+                                  &g_font_ui_md, "+", t->text_sec, GFX_RGB(0, 0, 0));
         }
     }
 
@@ -830,6 +867,15 @@ static int modal_on_input(const struct ipc_msg *msg) {
                     ui_request_render();
                 }
             }
+        } else if (s_mode == HMODE_PICK_DOCK) {
+            uint32_t cnt = ui_app_count();
+            if (x >= 12 && x < UI_W - 12 && y >= 70 && y < 301) {
+                uint8_t r = (uint8_t)((y - 70) / 33);
+                if (r <= cnt && r < 7U) {
+                    s_menu_hot = r;
+                    ui_request_render();
+                }
+            }
         } else if (s_mode == HMODE_PICK_WIDGET) {
             if (x >= 12 && x < UI_W - 12 && y >= 72 && y < 297) {
                 s_menu_hot = (uint8_t)((y - 72) / 45);
@@ -876,6 +922,26 @@ static int modal_on_input(const struct ipc_msg *msg) {
                     ui_show_toast("Shortcut added");
                 } else {
                     ui_show_toast("No space on screens");
+                }
+                s_mode = HMODE_NORMAL;
+            }
+            ui_request_render();
+            return 1;
+        }
+
+        if (s_mode == HMODE_PICK_DOCK) {
+            uint32_t cnt = ui_app_count();
+            if (x < 12 || x >= UI_W - 12 || y < 40 || y >= 304) {
+                s_mode = HMODE_NORMAL;
+            } else if (hot <= cnt && hot < 7U && y >= 70 &&
+                       (uint8_t)((y - 70) / 33) == hot) {
+                if (hot < cnt) {
+                    const struct ui_app_manifest *m = ui_app_manifest_at(hot);
+                    ui_dock_set_slot(s_dock_edit_slot, m);
+                    ui_show_toast("Dock updated");
+                } else {
+                    ui_dock_set_slot(s_dock_edit_slot, NULL);
+                    ui_show_toast("Dock slot cleared");
                 }
                 s_mode = HMODE_NORMAL;
             }
@@ -1036,6 +1102,11 @@ static int home_on_input(const struct ipc_msg *msg) {
         if (y >= UI_DOCK_Y0) {
             uint32_t slot = (uint32_t)x / 48U;
             s_dock_hot = (slot < 5U) ? (int8_t)slot : -1;
+            if (slot != 2U && slot < 5U) {
+                s_hold_armed = 1U;
+                s_hold_start_ms = ui_srv_uptime_ms();
+                ui_request_anim();
+            }
             if (s_dock_hot >= 0) {
                 ui_request_render();
             }
@@ -1171,10 +1242,14 @@ static int home_on_input(const struct ipc_msg *msg) {
         if (dhot >= 0 && y >= UI_DOCK_Y0 && (int)(x / 48) == (int)dhot) {
             struct ui_rect dr = { (int16_t)(dhot * 48), UI_DOCK_Y0, 48, UI_DOCK_H };
             const struct ui_app_manifest *dapp = ui_dock_manifest_at((uint32_t)dhot);
-            if (dapp == NULL) {
+            if (dhot == 2) {
                 ui_push_screen(UI_SCR_DRAWER);
-            } else {
+            } else if (dapp != NULL) {
                 ui_launch_app_from_rect(dapp, &dr);
+            } else {
+                s_dock_edit_slot = (uint8_t)dhot;
+                s_mode = HMODE_PICK_DOCK;
+                ui_request_render();
             }
             return 1;
         }
@@ -1229,7 +1304,14 @@ static int home_on_anim(uint32_t now_ms) {
             s_tap_item = -1;
             s_dock_hot = -1;
             int hit = home_item_at(s_cur_page, s_down_x, s_down_y);
-            if (hit >= 0) {
+            if (s_down_y >= UI_DOCK_Y0) {
+                uint32_t dslot = (uint32_t)s_down_x / 48U;
+                s_touch_down = 0U;
+                if (dslot < 5U && dslot != 2U) {
+                    s_dock_edit_slot = (uint8_t)dslot;
+                    s_mode = HMODE_PICK_DOCK;
+                }
+            } else if (hit >= 0) {
                 s_selected_idx = (int16_t)hit;
                 s_mode = HMODE_DRAG_ITEM;
                 update_drag_target(s_down_x, s_down_y);

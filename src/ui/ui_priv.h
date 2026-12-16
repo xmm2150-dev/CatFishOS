@@ -49,6 +49,7 @@ const struct ui_app_manifest *ui_app_find_by_id(const char *id);
 const struct ui_app_manifest *ui_app_for_screen(enum ui_screen scr);
 enum ui_screen                ui_app_screen(const struct ui_app_manifest *app);
 const struct ui_app_manifest *ui_dock_manifest_at(uint32_t slot);
+void                          ui_dock_set_slot(uint32_t slot, const struct ui_app_manifest *app);
 
 void ui_launch_app(uint8_t idx);
 void ui_launch_app_manifest(const struct ui_app_manifest *app);

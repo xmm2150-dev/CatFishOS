@@ -77,18 +77,35 @@ enum ui_screen ui_app_screen(const struct ui_app_manifest *app) {
     return UI_SCR_HOME;
 }
 
+static const struct ui_app_manifest *s_dock_apps[5];
+static uint8_t                       s_dock_init;
+
+static void dock_ensure_init(void) {
+    if (s_dock_init) {
+        return;
+    }
+    s_dock_init = 1U;
+    s_dock_apps[0] = ui_app_find_by_id("org.catfishos.sysmon");
+    s_dock_apps[1] = ui_app_find_by_id("org.catfishos.console");
+    s_dock_apps[2] = NULL; /* Center All-Apps drawer slot */
+    s_dock_apps[3] = ui_app_find_by_id("org.catfishos.calc");
+    s_dock_apps[4] = ui_app_find_by_id("org.catfishos.settings");
+}
+
 const struct ui_app_manifest *ui_dock_manifest_at(uint32_t slot) {
-    static const char *const s_dock_ids[5] = {
-        "org.catfishos.sysmon",
-        "org.catfishos.console",
-        NULL, /* Center All-Apps drawer slot */
-        "org.catfishos.calc",
-        "org.catfishos.settings"
-    };
-    if (slot >= 5U || s_dock_ids[slot] == NULL) {
+    dock_ensure_init();
+    if (slot >= 5U || slot == 2U) {
         return NULL;
     }
-    return ui_app_find_by_id(s_dock_ids[slot]);
+    return s_dock_apps[slot];
+}
+
+void ui_dock_set_slot(uint32_t slot, const struct ui_app_manifest *app) {
+    dock_ensure_init();
+    if (slot >= 5U || slot == 2U) {
+        return;
+    }
+    s_dock_apps[slot] = app;
 }
 
 const struct ui_screen_ops *ui_get_screen_ops(enum ui_screen scr) {

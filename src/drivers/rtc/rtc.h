@@ -31,6 +31,17 @@ void rtc_read_counters(uint32_t *subsec, uint32_t *sec);
 /* Decode current hardware HH:MM:SS fields from RTC +0x28. */
 void rtc_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss);
 
+/* Decode calendar date (year, month 1..12, day 1..31, wday 0=Sun..6=Sat) + HMS. */
+void rtc_get_datetime(uint16_t *year, uint8_t *month, uint8_t *day, uint8_t *wday,
+                      uint8_t *hh, uint8_t *mm, uint8_t *ss);
+
+/* Set hardware RTC calendar date and time cleanly via async write-sync. */
+int rtc_set_datetime(uint16_t year, uint8_t month, uint8_t day,
+                     uint8_t hh, uint8_t mm, uint8_t ss);
+
+/* Return days in month (1..12) accounting for leap years. */
+uint8_t rtc_days_in_month(uint16_t year, uint8_t month);
+
 /* Return 32.768 kHz subsecond counter (0xE4300020). */
 uint32_t rtc_subsec(void);
 

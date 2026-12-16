@@ -75,8 +75,10 @@ static void lock_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
                          "CatFishOS", GFX_RGB(0xEE, 0xEE, 0xEE), GFX_RGB(0, 0, 0));
 
     /* Left-aligned big Gingerbread clock + seconds */
-    uint32_t hh = 0U, mm = 0U, ss = 0U;
-    ui_srv_get_hms(&hh, &mm, &ss, NULL);
+    uint16_t yr = 2026U;
+    uint8_t mo = 12U, dy = 16U, wd = 3U, bh = 0U, bm = 0U, bs = 0U;
+    ui_srv_get_datetime(&yr, &mo, &dy, &wd, &bh, &bm, &bs);
+    uint32_t hh = bh, mm = bm, ss = bs;
     char hm[8];
     size_t pos = 0U;
     ui_fmt_2d(hm, sizeof(hm), &pos, hh);
@@ -93,8 +95,13 @@ static void lock_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     gfx_draw_text_shadow(ctx, (int16_t)(16 + hmw + 5), 62, &g_font_ui_sm,
                          sb, GFX_RGB(0xDD, 0xDD, 0xDD), GFX_RGB(0, 0, 0));
 
-    gfx_draw_text_shadow(ctx, 18, 86, &g_font_ui_md, "GT-S5222",
-                         GFX_RGB(0xEE, 0xEE, 0xEE), GFX_RGB(0, 0, 0));
+    char dbuf[28];
+    ui_srv_fmt_date(dbuf, sizeof(dbuf), yr, mo, dy, wd);
+    gfx_draw_text_shadow(ctx, 18, 84, &g_font_ui_md, dbuf,
+                         GFX_RGB(0xF2, 0xF2, 0xF2), GFX_RGB(0, 0, 0));
+
+    gfx_draw_text_shadow(ctx, 18, 102, &g_font_ui_sm, "GT-S5222",
+                         GFX_RGB(0xB8, 0xBE, 0xC6), GFX_RGB(0, 0, 0));
 
     struct ui_sys_stats st;
     ui_srv_get_stats(&st);
@@ -115,7 +122,7 @@ static void lock_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     } else {
         ui_fmt_str(sbuf, sizeof(sbuf), &pos, st.battery_ok ? "Battery --%" : "No Battery");
     }
-    gfx_draw_text_shadow(ctx, 18, 106, &g_font_ui_md, sbuf,
+    gfx_draw_text_shadow(ctx, 18, 120, &g_font_ui_md, sbuf,
                          GFX_RGB(0xD8, 0xD8, 0xD8), GFX_RGB(0, 0, 0));
 
     /* AOSP 2.3 Gingerbread dual SlidingTabs */

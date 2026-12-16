@@ -1054,6 +1054,21 @@ static void audio_print_status(void) {
           (unsigned)st.loopback, (unsigned)st.mic_peak_q15, (unsigned)st.mic_rms_q15,
           (unsigned)st.dsp_irqs, (unsigned)st.cmd_count, (unsigned)st.cmd_errors,
           (unsigned)st.fail_stage, (unsigned)st.fail_detail, (unsigned)st.last_d2a_stat);
+    if (st.fail_stage == 1U) {
+        klogf("[SHELL] audio_scu rst=%x 10a0=%x 10b0=%x 10b4=%x 10b8=%x 10c0=%x "
+              "20a8=%x 20b0=%x 20b4=%x dsp0=%x probe=%x\n",
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x0018U),
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10A0U),
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U),
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B4U),
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B8U),
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C0U),
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x20A8U),
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x20B0U),
+              (unsigned)shell_mmio_rd32(SCU_BASE + 0x20B4U),
+              (unsigned)shell_mmio_rd32(0xE3300000U),
+              (unsigned)st.fail_ram_probe);
+    }
 }
 
 static int cmd_audio(int argc, char *argv[]) {

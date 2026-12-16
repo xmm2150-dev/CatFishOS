@@ -461,6 +461,21 @@ void kmain(void) {
         klog_info("[AUDIO] DSP init failed (rc=%d stage=%u detail=%x id=%x stat=%x)\n",
                   aud_rc, (unsigned)ast.fail_stage, (unsigned)ast.fail_detail,
                   (unsigned)ast.dsp_id, (unsigned)ast.last_d2a_stat);
+        if (ast.fail_stage == 1U) {
+            klog_info("[AUDIO] scu rst=%x 10a0=%x 10b0=%x 10b4=%x 10b8=%x 10c0=%x "
+                      "20a8=%x 20b0=%x 20b4=%x dsp0=%x probe=%x\n",
+                      (unsigned)rd32(SCU_BASE + 0x0018U),
+                      (unsigned)rd32(SCU_BASE + 0x10A0U),
+                      (unsigned)rd32(SCU_BASE + 0x10B0U),
+                      (unsigned)rd32(SCU_BASE + 0x10B4U),
+                      (unsigned)rd32(SCU_BASE + 0x10B8U),
+                      (unsigned)rd32(SCU_BASE + 0x10C0U),
+                      (unsigned)rd32(SCU_BASE + 0x20A8U),
+                      (unsigned)rd32(SCU_BASE + 0x20B0U),
+                      (unsigned)rd32(SCU_BASE + 0x20B4U),
+                      (unsigned)rd32(0xE3300000U),
+                      (unsigned)ast.fail_ram_probe);
+        }
     }
 #if LCD_BRINGUP_STEP >= 5 && LCD_BRINGUP_STEP != 9
     if (lcd_framebuffer() != NULL && ui_init() != 0) {

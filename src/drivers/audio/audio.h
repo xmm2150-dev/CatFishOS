@@ -77,6 +77,7 @@ struct audio_state {
     uint32_t fw_bytes;
     uint8_t  fail_stage;
     uint16_t fail_detail;
+    uint16_t fail_ram_probe;
     uint32_t last_d2a_stat;
     uint16_t tone_freq_hz;
     uint16_t tone_ms_left;

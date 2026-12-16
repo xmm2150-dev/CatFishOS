@@ -15,9 +15,11 @@ static uint32_t g_scu_18;
 static uint32_t g_scu_30;
 static uint32_t g_scu_60 = 0x1700U;
 static uint32_t g_scu_10a0 = 0x00071313U;
+static uint32_t g_scu_10b0 = 0x0303000AU;
 static uint32_t g_scu_10b4 = 0x00000003U;
+static uint32_t g_scu_10b8;
 static uint32_t g_scu_10bc;
-static uint32_t g_scu_10c0 = 0x81E11492U;
+static uint32_t g_scu_10c0 = 0x81E11692U;
 static uint32_t g_scu_20a8 = 0x0000000CU;
 static uint32_t g_scu_20b0;
 static uint32_t g_scu_dsp_ien;
@@ -33,6 +35,7 @@ static uint32_t g_dsp_ctrl;
 static uint32_t g_dsp_d2a_stat;
 static uint32_t g_dsp_d2a_clr;
 static uint16_t g_dsp_last_cmd;
+static uint32_t g_dsp_suppress_boot_id;
 static uint32_t g_dsp_cmd_hist[32];
 static uint32_t g_dsp_cmd_cnt;
 static uint32_t g_evt_tone_done;
@@ -47,9 +50,11 @@ static void reset_hw_mocks(void) {
     g_scu_30 = 0U;
     g_scu_60 = 0x1700U;
     g_scu_10a0 = 0x00071313U;
+    g_scu_10b0 = 0x0303000AU;
     g_scu_10b4 = 0x00000003U;
+    g_scu_10b8 = 0U;
     g_scu_10bc = 0U;
-    g_scu_10c0 = 0x81E11492U;
+    g_scu_10c0 = 0x81E11692U;
     g_scu_20a8 = 0x0000000CU;
     g_scu_20b0 = 0U;
     g_scu_dsp_ien = 0U;
@@ -64,6 +69,7 @@ static void reset_hw_mocks(void) {
     g_dsp_d2a_stat = 0U;
     g_dsp_d2a_clr = 0U;
     g_dsp_last_cmd = 0U;
+    g_dsp_suppress_boot_id = 0U;
     memset(g_dsp_cmd_hist, 0, sizeof(g_dsp_cmd_hist));
     g_dsp_cmd_cnt = 0U;
     g_evt_tone_done = 0U;
@@ -79,7 +85,9 @@ static uint32_t mock_rd32(uint32_t addr) {
     case SCU_DSP_IRQ0:   return g_scu_30;
     case SCU_CHIP_REV:   return g_scu_60;
     case SCU_CLK_10A0:   return g_scu_10a0;
+    case SCU_CLK_10B0:   return g_scu_10b0;
     case SCU_CLK_10B4:   return g_scu_10b4;
+    case SCU_CLK_10B8:   return g_scu_10b8;
     case SCU_CLK_10BC:   return g_scu_10bc;
     case SCU_CLK_10C0:   return g_scu_10c0;
     case SCU_PWR_20A8:   return g_scu_20a8;
@@ -102,14 +110,16 @@ static void mock_wr32(uint32_t addr, uint32_t val) {
     switch (addr) {
     case SCU_RST_CTRL:
         g_scu_18 = val;
-        if ((val & 1U) == 0U) {
+        if ((val & 1U) == 0U && g_dsp_suppress_boot_id == 0U) {
             g_dsp_ram[(DSP_ID_REG - DSP_BASE) >> 1] = DSP_BOOT_ID;
             g_dsp_ram[(DSP_VER_REG - DSP_BASE) >> 1] = 0x3728U;
         }
         break;
     case SCU_DSP_IRQ0:   g_scu_30 = val; break;
     case SCU_CLK_10A0:   g_scu_10a0 = val; break;
+    case SCU_CLK_10B0:   g_scu_10b0 = val; break;
     case SCU_CLK_10B4:   g_scu_10b4 = val; break;
+    case SCU_CLK_10B8:   g_scu_10b8 = val; break;
     case SCU_CLK_10BC:   g_scu_10bc = val; break;
     case SCU_CLK_10C0:   g_scu_10c0 = val; break;
     case SCU_PWR_20A8:   g_scu_20a8 = val; break;
@@ -301,9 +311,12 @@ int main(void) {
 
     assert(audio_init() == AUDIO_OK);
     assert(g_nand_reads == 0U); /* Embedded firmware does not touch OneNAND */
-    assert((g_scu_10a0 & 0x0404U) == 0x0404U);
+    assert((g_scu_10a0 & 0x0505U) == 0x0505U);
     assert((g_scu_20a8 & 0x00000004U) == 0U);
-    assert((g_scu_10b4 & 0x007F0000U) == 0x00490000U);
+    assert((g_scu_10b0 & 0x00070000U) == 0x00020000U);
+    assert((g_scu_10b4 & 0x007F0000U) == 0x00410000U);
+    assert((g_scu_10b8 & 0x3F000000U) == 0x0A000000U);
+    assert((g_scu_10c0 & 0x80801600U) == 0x80801400U);
     assert((g_scu_20b0 & 0xC03F0000U) == 0xC03F0000U);
     assert((g_scu_dsp_ien & 0xCC00U) == 0xCC00U);
     assert(g_dsp_ram[(DSP_FILTER_TBL_BASE + 324U - DSP_BASE) >> 1] == 0x02C4U);
@@ -405,6 +418,15 @@ int main(void) {
     place_nand_stream(15U, 2U, 2040U, fw, fw_len); /* Split across page 2 -> page 3! */
     assert(audio_init_nand() == AUDIO_OK);
     assert(g_nand_max_blk < AUDIO_NAND_GUARD_BLOCK);
+
+    /* 6. Stage-1 Boot ID timeout must capture shared-RAM R/W probe telemetry cleanly */
+    reset_hw_mocks();
+    audio_host_reset();
+    audio_host_set_io(mock_rd32, mock_wr32, mock_rd16, mock_wr16);
+    g_dsp_suppress_boot_id = 1U;
+    assert(audio_boot_dsp(fw, fw_len, NULL, 0U) == AUDIO_ERR_TIMEOUT);
+    audio_get_state(&st);
+    assert(st.fail_stage == 1U && st.dsp_id == 0U && st.fail_ram_probe == 0xA55AU);
 
     printf("[PASS] test_audio (nand_reads=%u, max_blk=%u, cmds=%u)\n",
            (unsigned)g_nand_reads, (unsigned)g_nand_max_blk, (unsigned)g_dsp_cmd_cnt);

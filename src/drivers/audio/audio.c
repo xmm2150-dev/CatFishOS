@@ -382,10 +382,10 @@ void audio_afe_build_words(enum audio_route route, enum audio_mic mic,
 }
 
 static void audio_hw_clocks_enable(void) {
-    /* Ensure src=3 PLL (104 MHz / 52 MHz source) is enabled (CODE 0x4020C578: SCU+0x10A0 |= 0x404) */
+    /* Ensure PLL0 (0x0101) and src=3 PLL5 (0x0404) are enabled (CODE 0x4020C3FC / 0x4020C578) */
     uint32_t c10a0 = audio_mmio_rd32(SCU_CLK_10A0);
-    if ((c10a0 & 0x0404U) != 0x0404U) {
-        audio_mmio_wr32(SCU_CLK_10A0, c10a0 | 0x0404U);
+    if ((c10a0 & 0x0505U) != 0x0505U) {
+        audio_mmio_wr32(SCU_CLK_10A0, c10a0 | 0x0505U);
     }
 
     /* Power ON DSP domain 0xD: SCU+0x20A8 bit 2 = 0 (CODE 0x400A7510(0xD,1) -> 0x400B2794(0)) */
@@ -395,23 +395,39 @@ static void audio_hw_clocks_enable(void) {
         aud_udelay(50U);
     }
 
-    /* Enable audio & DSP clock gates (clk 0x16, 3, 4, 6, 10 in SCU+0x20B0) */
+    /* Enable audio & DSP clock gates (clk 0x16, 3, 4, 6, 10 in SCU+0x20B0, CODE 0x40148004) */
     uint32_t c20b0 = audio_mmio_rd32(SCU_CLK_20B0);
     audio_mmio_wr32(SCU_CLK_20B0, c20b0 | 0xC03F0000U);
 
-    /* DSP clk (0xD = 104 MHz: div=1 [21:19], mux=1 [17:16], en=1 [22] -> 0x00490000, table 0x6006C4DC) */
+    /* Dom 0 (cid 0x58..0x5e,0x29,0x60,0x13 -> 104 MHz: [18:16]=2, CODE 0x4020AE20 / 0x63469330) */
+    uint32_t c10b0 = audio_mmio_rd32(SCU_CLK_10B0);
+    c10b0 = (c10b0 & ~0x00070000U) | 0x00020000U;
+    audio_mmio_wr32(SCU_CLK_10B0, c10b0);
+
+    /* Dom 13 (104 MHz: div=0 [21:19], mux=1 [17:16], en=1 [22] -> 0x00410000, table 0x6006C4DC[8]) */
     uint32_t c10b4 = audio_mmio_rd32(SCU_CLK_10B4);
-    c10b4 = (c10b4 & ~0x007F0000U) | 0x00490000U;
+    c10b4 = (c10b4 & ~0x00380000U);
     audio_mmio_wr32(SCU_CLK_10B4, c10b4);
+    c10b4 = (c10b4 & ~0x00030000U) | 0x00010000U;
+    audio_mmio_wr32(SCU_CLK_10B4, c10b4);
+    audio_mmio_wr32(SCU_CLK_10B4, c10b4 | 0x00400000U);
+
+    /* Dom 10 (cid 0x28 -> 52 MHz: div=1 [29:27], mux=2 [26:24] -> 0x0A000000, table 0x63468FC8[2]) */
+    uint32_t c10b8 = audio_mmio_rd32(SCU_CLK_10B8);
+    c10b8 = (c10b8 & ~0x38000000U) | (1U << 27);
+    audio_mmio_wr32(SCU_CLK_10B8, c10b8);
+    c10b8 = (c10b8 & ~0x07000000U) | (2U << 24);
+    audio_mmio_wr32(SCU_CLK_10B8, c10b8);
 
     /* Audio clk 4 (48 MHz) & clk 6 (52 MHz) */
     uint32_t c10bc = audio_mmio_rd32(SCU_CLK_10BC);
     c10bc = (c10bc & ~0x003F003BU) | 0x000B000AU;
     audio_mmio_wr32(SCU_CLK_10BC, c10bc);
 
-    /* Clk 0x16 (104 MHz bit 10), clk 3 (bit 12), clk 0x20 (bit 31) */
+    /* Dom 22 (cid 0x5f 104 MHz: [10:9]=2 = 0x400, NOT |= 0x400!), Dom 30 (cid 0x61: bit 23),
+     * plus clk 3 (bit 12) & clk 0x20 (bit 31) */
     uint32_t c10c0 = audio_mmio_rd32(SCU_CLK_10C0);
-    c10c0 |= 0x80001400U;
+    c10c0 = (c10c0 & ~0x00000600U) | 0x80801400U;
     audio_mmio_wr32(SCU_CLK_10C0, c10c0);
 }
 
@@ -663,6 +679,7 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
                    const uint16_t *init_tbl, uint32_t init_words) {
     s_aud.st.fail_stage = 0U;
     s_aud.st.fail_detail = 0U;
+    s_aud.st.fail_ram_probe = 0U;
     s_aud.st.last_d2a_stat = 0U;
 
     uint16_t secs = 0U, entry = 0U;
@@ -689,6 +706,10 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
         }
     }
     if (id != DSP_BOOT_ID) {
+        uint16_t saved = audio_mmio_rd16(DSP_ID_REG + 2U);
+        audio_mmio_wr16(DSP_ID_REG + 2U, 0xA55AU);
+        s_aud.st.fail_ram_probe = audio_mmio_rd16(DSP_ID_REG + 2U);
+        audio_mmio_wr16(DSP_ID_REG + 2U, saved);
         s_aud.st.dsp_id = id;
         return dsp_fail(1U, id);
     }

@@ -322,6 +322,12 @@ int ipc_recv(ipc_port_t port, struct ipc_msg *out, uint32_t timeout_ms) {
     if (out == NULL || !port_valid_active(port)) {
         return IPC_ERR_ARG;
     }
+    uint32_t flags = irq_save();
+    int self_dispatching = ((s_dispatching_mask & (1U << port)) != 0U) ? 1 : 0;
+    irq_restore(flags);
+    if (self_dispatching != 0) {
+        return IPC_ERR_BUSY;
+    }
     int first_rc = ipc_try_recv(port, out);
     if (first_rc != IPC_ERR_EMPTY) {
         return first_rc;

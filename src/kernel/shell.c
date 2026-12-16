@@ -1076,11 +1076,12 @@ static void audio_print_dbg(void) {
     struct audio_debug dbg;
     audio_get_debug(&dbg);
     audio_print_status();
-    klogf("[SHELL] audio_hw dsp_ctrl=%x d2a=%x pcm_stat=%x 10c0=%x 2100=%x 2104=%x "
+    klogf("[SHELL] audio_hw dsp_ctrl=%x d2a=%x pcm_stat=%x/%x 10c0=%x 2100=%x 2104=%x "
           "pmu=%x/%x/%x/%x pcl43=%x\n",
           (unsigned)shell_mmio_rd32(0xE3300000U),
           (unsigned)shell_mmio_rd32(0xE3300018U),
           (unsigned)(shell_mmio_rd32(0xE3302748U) >> 16),
+          (unsigned)(shell_mmio_rd32(0xE330274CU) & 0xFFFFU),
           (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C0U),
           (unsigned)shell_mmio_rd32(SCU_BASE + 0x2100U),
           (unsigned)shell_mmio_rd32(SCU_BASE + 0x2104U),
@@ -1088,7 +1089,7 @@ static void audio_print_dbg(void) {
           (unsigned)shell_mmio_rd32(0xE4A00224U),
           (unsigned)shell_mmio_rd32(0xE4A00228U),
           (unsigned)shell_mmio_rd32(0xE4A0022CU),
-          (unsigned)shell_mmio_rd32(0xE48000ACU));
+          (unsigned)shell_mmio_rd32(0xE48000CCU));
     klogf("[SHELL] audio_icu g=%u thr=%u m1=%x p36..41=%u/%u/%u/%u hits=%u/%u/%u/%u\n",
           (unsigned)icu_read_global(),
           (unsigned)icu_read_threshold(),

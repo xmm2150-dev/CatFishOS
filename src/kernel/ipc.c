@@ -102,6 +102,7 @@ void ipc_init(void) {
     init_well_known_port(IPC_PORT_USB,    "usb",    CAP_IPC_KERNEL);
     init_well_known_port(IPC_PORT_INPUT,  "input",  CAP_IPC_INPUT);
     init_well_known_port(IPC_PORT_SHELL,  "shell",  CAP_IPC_KERNEL);
+    init_well_known_port(IPC_PORT_AUDIO,  "audio",  CAP_IPC_KERNEL);
 
     s_initialized = 1;
     irq_restore(flags);

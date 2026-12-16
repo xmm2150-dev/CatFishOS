@@ -396,12 +396,14 @@ int main(void) {
     audio_stop_all();
     assert((g_pmu_224 & 0x10U) == 0x10U); /* LDO disabled at idle */
 
-    /* DSP IRQ dispatcher clears SCU & DSP ack bits and emits IPC notice */
+    /* DSP IRQ dispatcher clears SCU & DSP ack bits (including DSP_INT2 D2A bits 8..9) and emits IPC notice */
     g_scu_dsp_iclr = 0U;
     g_dsp_d2a_clr = 0U;
+    g_dsp_d2a_stat = 0x0300U;
     audio_dsp_irq_handler(DSP_ICU_BASE + 2U);
     assert((g_scu_dsp_iclr & (0x0100U << 2)) != 0U);
-    assert((g_dsp_d2a_clr & (1U << 2)) != 0U);
+    assert((g_dsp_d2a_clr & ((1U << 2) | 0x0300U)) == ((1U << 2) | 0x0300U));
+    g_dsp_ram[(DSP_PCM_STAT_REG - DSP_BASE) >> 1] = AUDIO_PCM_FRAME_SAMPLES;
     assert(audio_set_loopback(1) == AUDIO_OK);
     audio_dsp_irq_handler(DSP_ICU_BASE + 2U);
     assert(g_evt_pcm >= 1U);

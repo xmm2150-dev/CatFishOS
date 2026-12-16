@@ -20,6 +20,14 @@ static uint32_t g_ticks;
 static int      g_usb_cfg;
 static int      g_fb_ready = 1;
 static uint32_t g_fb_bytes;
+static uint32_t g_audio_alarms;
+
+static void on_test_audio_evt(const struct ipc_msg *msg, void *ctx) {
+    (void)ctx;
+    if (msg != NULL && msg->type == IPC_MSG_TIMER_ALARM && msg->arg[1] == 0x4155U) {
+        g_audio_alarms++;
+    }
+}
 
 uint32_t time_ticks(void) { return g_ticks; }
 uint32_t uptime_ms(void) { return g_ticks * TIME_TICK_MS; }
@@ -76,6 +84,17 @@ int main(void) {
     assert(ipc_try_recv(p, &rx) == IPC_ERR_EMPTY);
     assert(ipc_timer_cancel(tid) == IPC_OK);
     assert(ipc_port_free(p) == IPC_OK);
+
+    /* 2b. IPC_PORT_AUDIO must be pre-registered by ipc_init() so audio timer/IRQ IPC runs */
+    g_audio_alarms = 0U;
+    assert(ipc_port_bind(IPC_PORT_AUDIO, on_test_audio_evt, NULL) == IPC_OK);
+    uint32_t aud_tid = 0U;
+    assert(ipc_timer_add(IPC_PORT_AUDIO, TIME_TICK_MS, 1, 0x4155U, &aud_tid) == IPC_OK);
+    g_ticks++;
+    ipc_on_tick_from_isr(g_ticks);
+    assert(ipc_pump() >= 1U);
+    assert(g_audio_alarms == 1U);
+    assert(ipc_timer_cancel(aud_tid) == IPC_OK);
 
     /* 3. klog circular overwrite must stay alive without USB (>32 KiB logged) */
     log_init();

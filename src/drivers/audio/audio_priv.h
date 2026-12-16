@@ -59,7 +59,8 @@
 #define DSP_PCM_RX_BUF        (DSP_BASE + 0x1BE6U)
 #define DSP_PCM_TX_BUF        (DSP_BASE + 0x2226U)
 #define DSP_FILTER_TBL_BASE   (DSP_BASE + 0x2604U)
-#define DSP_PCM_STAT_REG      (DSP_BASE + 0x274AU)
+#define DSP_PCM_STAT_REG      (DSP_BASE + 0x274AU) /* RX sample count (CODE sub_401EE3B0) */
+#define DSP_PCM_TX_STAT_REG   (DSP_BASE + 0x274CU) /* TX frame slots (CODE sub_401EF168) */
 #define DSP_VER_REG           (DSP_BASE + 0x27FCU)
 
 #define DSP_FILTER_TBL_WORDS  163U

@@ -43,6 +43,7 @@ static struct {
     struct audio_state st;
     struct audio_debug dbg;
     uint16_t pcm_cfg_words[6];
+    uint32_t pcm_irqs;
     uint32_t tx_head;
     uint32_t tx_tail;
     uint32_t rx_head;
@@ -640,6 +641,16 @@ static void synth_chime_note(uint16_t freq_hz, uint32_t ms, uint16_t peak_q15) {
     }
 }
 
+static void dsp_write_pcm_tx_buf(const int16_t *frame, uint32_t count) {
+    if (!s_aud.st.dsp_booted) {
+        return;
+    }
+    /* CODE sub_401EF4F0 / sub_401EFB36 writes 1 frame directly to DSP_PCM_TX_BUF (0xE3302226). */
+    for (uint32_t i = 0U; i < count; i++) {
+        audio_mmio_wr16(DSP_PCM_TX_BUF + i * 2U, (uint16_t)frame[i]);
+    }
+}
+
 static void pump_pcm_tx_frame(void) {
     if (!s_aud.st.pcm_tx_active && !s_aud.st.loopback) {
         return;
@@ -662,11 +673,11 @@ static void pump_pcm_tx_frame(void) {
         }
     }
     if (s_aud.st.dsp_booted) {
-        uint16_t bank = audio_mmio_rd16(DSP_PCM_STAT_REG) & 1U;
-        uint32_t dst = DSP_PCM_TX_BUF + (uint32_t)bank * AUDIO_PCM_FRAME_SAMPLES * 2U;
-        for (uint32_t i = 0U; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
-            audio_mmio_wr16(dst + i * 2U, (uint16_t)frame[i]);
-        }
+        (void)audio_mmio_rd16(DSP_PCM_TX_STAT_REG); /* CODE sub_401EF168 reads 0xE330274C */
+        dsp_write_pcm_tx_buf(frame, AUDIO_PCM_FRAME_SAMPLES);
+        /* CODE sub_401EE99C -> sub_401EF548(0, 2) -> cmd 58 w0=2 pushes TX frame */
+        static const uint16_t ack_tx[6] = { 2U, 0U, 0U, 0U, 0U, 0U };
+        (void)dsp_send_cmd(DSP_CMD_PCM_CFG, ack_tx, 6U);
     }
     s_aud.st.tx_frames++;
 }
@@ -677,10 +688,16 @@ static void pump_pcm_rx_frame(void) {
     }
     int16_t frame[AUDIO_PCM_FRAME_SAMPLES];
     if (s_aud.st.dsp_booted) {
-        uint16_t bank = audio_mmio_rd16(DSP_PCM_STAT_REG) & 1U;
-        uint32_t src = DSP_PCM_RX_BUF + (uint32_t)bank * AUDIO_PCM_FRAME_SAMPLES * 2U;
-        for (uint32_t i = 0U; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
-            frame[i] = (int16_t)audio_mmio_rd16(src + i * 2U);
+        /* CODE sub_401ED370 / sub_401EE3B0: 0xE330274A holds sample count at DSP_PCM_RX_BUF */
+        uint16_t cnt = audio_mmio_rd16(DSP_PCM_STAT_REG);
+        uint32_t n = (cnt >= 1U && cnt <= AUDIO_PCM_FRAME_SAMPLES)
+                   ? (uint32_t)cnt
+                   : AUDIO_PCM_FRAME_SAMPLES;
+        for (uint32_t i = 0U; i < n; i++) {
+            frame[i] = (int16_t)audio_mmio_rd16(DSP_PCM_RX_BUF + i * 2U);
+        }
+        for (uint32_t i = n; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
+            frame[i] = 0;
         }
     } else {
         memset(frame, 0, sizeof(frame));
@@ -988,13 +1005,24 @@ int audio_pcm_tx_start(void) {
         return AUDIO_OK;
     }
     s_aud.st.pcm_tx_active = 1U;
+    s_aud.pcm_irqs = 0U;
     int rc = dsp_apply_afe();
     if (rc != AUDIO_OK) {
         s_aud.st.pcm_tx_active = 0U;
         return rc;
     }
-    /* Configure DSP PCM TX stream (CODE cmd 58 sub_401EFDCC: 6 halfwords, rate=0 -> 8 kHz, rate=9 -> stop) */
-    uint16_t cfg[6] = { 0U, 0U, 0U, 0U, 1U, 0U };
+    /* Prefill initial TX frame before starting (CODE sub_401EF88C) */
+    int16_t prefill[AUDIO_PCM_FRAME_SAMPLES];
+    uint32_t got = audio_ring_pop(s_aud.tx_ring, AUDIO_TX_RING_SAMPLES,
+                                  s_aud.tx_head, &s_aud.tx_tail,
+                                  prefill, AUDIO_PCM_FRAME_SAMPLES);
+    for (uint32_t i = got; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
+        prefill[i] = 0;
+    }
+    dsp_write_pcm_tx_buf(prefill, AUDIO_PCM_FRAME_SAMPLES);
+
+    /* Start DSP PCM TX stream (CODE cmd 58 sub_401EF548(0,1) -> sub_401EFDCC(1): {1,0,0,0,0,0}) */
+    uint16_t cfg[6] = { 1U, 0U, 0U, 0U, 0U, 0U };
     memcpy(s_aud.pcm_cfg_words, cfg, sizeof(cfg));
     rc = dsp_send_cmd(DSP_CMD_PCM_CFG, cfg, 6U);
     return rc;
@@ -1003,7 +1031,8 @@ int audio_pcm_tx_start(void) {
 int audio_pcm_tx_stop(void) {
     s_aud.st.pcm_tx_active = 0U;
     if (s_aud.st.dsp_booted) {
-        uint16_t cfg[6] = { 0U, 1U, 9U, 0U, 1U, 0U };
+        /* Stop DSP PCM TX stream (CODE cmd 58 sub_401EF9EC -> sub_401EF548(0,0) -> {0,0,0,0,0,0}) */
+        uint16_t cfg[6] = { 0U, 0U, 0U, 0U, 0U, 0U };
         (void)dsp_send_cmd(DSP_CMD_PCM_CFG, cfg, 6U);
     }
     return dsp_apply_afe();
@@ -1047,6 +1076,7 @@ int audio_pcm_rx_start(enum audio_mic mic) {
     }
     s_aud.st.mic = (uint8_t)mic;
     s_aud.st.pcm_rx_active = 1U;
+    s_aud.pcm_irqs = 0U;
     s_aud.rx_head = 0U;
     s_aud.rx_tail = 0U;
     audio_reset_mic_meter();
@@ -1056,9 +1086,13 @@ int audio_pcm_rx_start(enum audio_mic mic) {
         s_aud.st.pcm_rx_active = 0U;
         return rc;
     }
-    /* Configure DSP PCM RX stream (CODE cmd 59 sub_401EFE98: 3 halfwords, {0,0,0} start, {0,1,9} stop) */
-    uint16_t ctrl[3] = { 0U, 0U, 0U };
-    rc = dsp_send_cmd(DSP_CMD_PCM_CTRL, ctrl, 3U);
+    /* Start DSP PCM RX stream (CODE cmd 59 sub_401EE6B8 -> sub_401EFE98(1): {1,0,0} then {2,0,0}) */
+    uint16_t ctrl1[3] = { 1U, 0U, 0U };
+    rc = dsp_send_cmd(DSP_CMD_PCM_CTRL, ctrl1, 3U);
+    if (rc == AUDIO_OK) {
+        uint16_t ctrl2[3] = { 2U, 0U, 0U };
+        rc = dsp_send_cmd(DSP_CMD_PCM_CTRL, ctrl2, 3U);
+    }
     return rc;
 }
 
@@ -1066,7 +1100,8 @@ int audio_pcm_rx_stop(void) {
     s_aud.st.pcm_rx_active = 0U;
     s_aud.st.loopback = 0U;
     if (s_aud.st.dsp_booted) {
-        uint16_t ctrl[3] = { 0U, 1U, 9U };
+        /* Stop DSP PCM RX stream (CODE cmd 59 sub_401EE82C -> sub_401EFE98(0): {0,0,0}) */
+        uint16_t ctrl[3] = { 0U, 0U, 0U };
         (void)dsp_send_cmd(DSP_CMD_PCM_CTRL, ctrl, 3U);
     }
     return dsp_apply_afe();
@@ -1117,8 +1152,8 @@ void audio_stop_all(void) {
     s_aud.rx_head = s_aud.rx_tail = 0U;
     if (s_aud.st.dsp_booted) {
         (void)dsp_send_cmd(DSP_CMD_TONE_STOP, NULL, 0U);
-        uint16_t cfg[6] = { 0U, 1U, 9U, 0U, 1U, 0U };
-        uint16_t ctrl[3] = { 0U, 1U, 9U };
+        uint16_t cfg[6] = { 0U, 0U, 0U, 0U, 0U, 0U };
+        uint16_t ctrl[3] = { 0U, 0U, 0U };
         (void)dsp_send_cmd(DSP_CMD_PCM_CFG, cfg, 6U);
         (void)dsp_send_cmd(DSP_CMD_PCM_CTRL, ctrl, 3U);
     }
@@ -1134,8 +1169,12 @@ void audio_poll_5ms(void) {
             s_aud.st.tone_ms_left -= 5U;
         }
     }
-    pump_pcm_rx_frame();
-    pump_pcm_tx_frame();
+    /* When DSP PCM interrupts are active, let AUDIO_EVT_PCM_FRAME pace TX/RX at exact 8 kHz;
+     * otherwise poll as a timer fallback (and for host unit tests). */
+    if (s_aud.pcm_irqs == 0U) {
+        pump_pcm_rx_frame();
+        pump_pcm_tx_frame();
+    }
 }
 
 void audio_handle_event(uint32_t evt) {
@@ -1154,7 +1193,13 @@ void audio_dsp_irq_handler(uint32_t icu_src) {
         return;
     }
     uint32_t dsp_int = icu_src - DSP_ICU_BASE;
-    audio_mmio_wr32(DSP_D2A_CLR, 1U << dsp_int);
+    uint32_t d2a = audio_mmio_rd32(DSP_D2A_STAT);
+    uint32_t clr = (1U << dsp_int);
+    if (dsp_int == 2U) {
+        /* CODE sub_401EF17C checks & clears DSP_D2A bits 8..9 (0x0300) on DSP_INT2 */
+        clr |= (d2a & 0x0300U);
+    }
+    audio_mmio_wr32(DSP_D2A_CLR, clr);
     if (dsp_int == 1U) {
         audio_mmio_wr16(DSP_IRQ1_CLR_REG, audio_mmio_rd16(DSP_IRQ1_CLR_REG) | 2U);
     }
@@ -1165,6 +1210,7 @@ void audio_dsp_irq_handler(uint32_t icu_src) {
         aud_notify(AUDIO_EVT_TONE_DONE, dsp_int);
     } else if ((dsp_int == 2U || dsp_int == 6U || dsp_int == 7U) &&
                (s_aud.st.pcm_tx_active || s_aud.st.pcm_rx_active || s_aud.st.loopback)) {
+        s_aud.pcm_irqs++;
         aud_notify(AUDIO_EVT_PCM_FRAME, dsp_int);
     }
 }

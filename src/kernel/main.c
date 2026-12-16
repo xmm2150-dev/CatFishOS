@@ -172,8 +172,11 @@ static void audio_sync_timer(void) {
     audio_get_state(&st);
     int need_timer = (st.tone_active || st.pcm_tx_active || st.pcm_rx_active || st.loopback);
     if (need_timer && s_audio_timer_id == 0U) {
-        (void)ipc_timer_add(IPC_PORT_AUDIO, 5U, 1,
-                            KERNEL_TIMER_COOKIE_AUDIO, &s_audio_timer_id);
+        int trc = ipc_timer_add(IPC_PORT_AUDIO, TIME_TICK_MS, 1,
+                                KERNEL_TIMER_COOKIE_AUDIO, &s_audio_timer_id);
+        if (trc != IPC_OK) {
+            klogf("[AUDIO] ipc_timer_add failed rc=%d\n", trc);
+        }
     } else if (!need_timer && s_audio_timer_id != 0U) {
         (void)ipc_timer_cancel(s_audio_timer_id);
         s_audio_timer_id = 0U;
@@ -439,7 +442,10 @@ void kmain(void) {
     } else {
         klog_err("[PMU] init failed (%d)\n", pmu_rc);
     }
-    (void)ipc_port_bind(IPC_PORT_AUDIO, on_audio_event, NULL);
+    int aud_bind_rc = ipc_port_bind(IPC_PORT_AUDIO, on_audio_event, NULL);
+    if (aud_bind_rc != IPC_OK) {
+        klogf("[AUDIO] ipc_port_bind failed rc=%d\n", aud_bind_rc);
+    }
     audio_set_ops(&s_audio_ops);
     int aud_rc = audio_init();
     if (aud_rc == AUDIO_OK) {

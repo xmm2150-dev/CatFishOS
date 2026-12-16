@@ -30,6 +30,7 @@
 #include "panic.h"
 #include "rtc.h"
 #include "shell.h"
+#include "syscall.h"
 #include "thread.h"
 #include "time.h"
 #include "tsp.h"
@@ -198,6 +199,7 @@ void kmain(void) {
     }
     irq_enable();
     sched_start();
+    syscall_init();
 
     (void)ipc_port_bind(IPC_PORT_USB, on_usb_event, &usb_state);
     dwc2_set_event_port(IPC_PORT_USB);

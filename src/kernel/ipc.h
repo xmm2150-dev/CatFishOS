@@ -38,7 +38,8 @@ enum ipc_status {
     IPC_ERR_EMPTY   = -3,
     IPC_ERR_NO_PORT = -4,
     IPC_ERR_TIMEOUT = -5,
-    IPC_ERR_BUSY    = -6
+    IPC_ERR_BUSY    = -6,
+    IPC_ERR_PERM    = -7
 };
 
 enum ipc_msg_flags {
@@ -131,5 +132,9 @@ void ipc_step_or_wfi(void);
 void __attribute__((noreturn)) ipc_run(void);
 
 void ipc_get_stats(struct ipc_stats *out);
+
+int ipc_port_set_req_caps(ipc_port_t port, uint32_t req_caps);
+int ipc_port_is_owner(ipc_port_t port, uint32_t tid);
+void ipc_ports_cleanup_tid(uint32_t tid);
 
 #endif /* CATFISHOS_IPC_H */

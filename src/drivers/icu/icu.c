@@ -38,6 +38,16 @@ extern const uint32_t __itcm_end__[];
 volatile uint32_t exc_info[6];
 static volatile uint32_t exc_seen;
 static volatile uint32_t exc_stage;
+static icu_usr_fault_fn s_usr_fault_fn;
+static icu_kstack_fn_t s_usr_kstack_fn;
+
+extern void exc_user_trampoline(uint32_t kstack_top, const struct icu_fault_ctx *ctx,
+                                icu_usr_fault_fn fn) __attribute__((noreturn));
+
+void icu_set_usr_fault_handler(icu_usr_fault_fn fn, icu_kstack_fn_t kstack_fn) {
+    s_usr_fault_fn = fn;
+    s_usr_kstack_fn = kstack_fn;
+}
 
 void exc_set_stage(uint32_t stage) {
     exc_stage = stage;
@@ -45,12 +55,19 @@ void exc_set_stage(uint32_t stage) {
 }
 
 void exc_report(uint32_t kind, uint32_t spsr, uint32_t lr, uint32_t far) {
+    uint32_t dfsr = cp15_read_dfsr();
+    uint32_t ifsr = cp15_read_ifsr();
+    if ((spsr & 0x1FU) == 0x10U && s_usr_fault_fn != NULL && s_usr_kstack_fn != NULL) {
+        uint32_t ktop = s_usr_kstack_fn();
+        if (ktop != 0U) {
+            struct icu_fault_ctx ctx = { kind, spsr, lr, far, dfsr, ifsr };
+            exc_user_trampoline(ktop, &ctx, s_usr_fault_fn);
+        }
+    }
     if (exc_seen != 0U) {
         for (;;) {}
     }
     exc_seen = 1U;
-    uint32_t dfsr = cp15_read_dfsr();
-    uint32_t ifsr = cp15_read_ifsr();
     exc_info[0] = kind;
     exc_info[1] = spsr;
     exc_info[2] = lr;

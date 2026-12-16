@@ -3,6 +3,7 @@
  */
 
 #include "ipc.h"
+#include "cred.h"
 #include "irq.h"
 #include "mm.h"
 #include "mmio.h"
@@ -23,6 +24,8 @@ struct ipc_port_slot {
     uint32_t      head;
     uint32_t      tail;
     uint32_t      dropped;
+    thread_id_t   owner_tid;
+    uint32_t      req_caps;
     struct ipc_msg ring[IPC_PORT_Q_LEN];
 };
 
@@ -68,8 +71,10 @@ static void copy_port_name(char *dst, const char *src) {
     dst[i] = '\0';
 }
 
-static void init_well_known_port(ipc_port_t port, const char *name) {
+static void init_well_known_port(ipc_port_t port, const char *name, uint32_t req_caps) {
     s_ports[port].in_use = 1U;
+    s_ports[port].owner_tid = THREAD_MAIN_ID;
+    s_ports[port].req_caps = req_caps;
     copy_port_name(s_ports[port].name, name);
     s_used_mask |= (1U << port);
 }
@@ -92,14 +97,33 @@ void ipc_init(void) {
     s_idle_hook = NULL;
     s_idle_ctx = NULL;
 
-    init_well_known_port(IPC_PORT_KERNEL, "kernel");
-    init_well_known_port(IPC_PORT_TIMER,  "timer");
-    init_well_known_port(IPC_PORT_USB,    "usb");
-    init_well_known_port(IPC_PORT_INPUT,  "input");
-    init_well_known_port(IPC_PORT_SHELL,  "shell");
+    init_well_known_port(IPC_PORT_KERNEL, "kernel", CAP_IPC_KERNEL);
+    init_well_known_port(IPC_PORT_TIMER,  "timer",  CAP_IPC_KERNEL);
+    init_well_known_port(IPC_PORT_USB,    "usb",    CAP_IPC_KERNEL);
+    init_well_known_port(IPC_PORT_INPUT,  "input",  CAP_IPC_INPUT);
+    init_well_known_port(IPC_PORT_SHELL,  "shell",  CAP_IPC_KERNEL);
 
     s_initialized = 1;
     irq_restore(flags);
+}
+
+static int ipc_caller_allowed(uint32_t req_caps) {
+    if (req_caps == 0U) {
+        return 1;
+    }
+    const struct cred *c = thread_current_cred();
+    if (c == NULL) {
+        return 1;
+    }
+    return cred_has(c, req_caps);
+}
+
+static int ipc_caller_owns(const struct ipc_port_slot *slot) {
+    thread_id_t tid = thread_current_id();
+    if (slot->owner_tid == THREAD_INVALID_ID || slot->owner_tid == tid) {
+        return 1;
+    }
+    return ipc_caller_allowed(CAP_SYS_ADMIN);
 }
 
 int ipc_is_initialized(void) {
@@ -114,11 +138,13 @@ int ipc_port_alloc(const char *name, ipc_port_t *out_port) {
     if (out_port == NULL) {
         return IPC_ERR_ARG;
     }
+    thread_id_t owner = thread_current_id();
     uint32_t flags = irq_save();
     for (uint32_t p = IPC_PORT_DYN_BASE; p < IPC_MAX_PORTS; p++) {
         if (s_ports[p].in_use == 0U) {
             mm_zero(&s_ports[p], sizeof(s_ports[p]));
             s_ports[p].in_use = 1U;
+            s_ports[p].owner_tid = owner;
             copy_port_name(s_ports[p].name, name);
             s_used_mask |= (1U << p);
             *out_port = (ipc_port_t)p;
@@ -139,6 +165,10 @@ int ipc_port_free(ipc_port_t port) {
         irq_restore(flags);
         return IPC_ERR_ARG;
     }
+    if (!ipc_caller_owns(&s_ports[port])) {
+        irq_restore(flags);
+        return IPC_ERR_PERM;
+    }
     s_used_mask  &= ~(1U << port);
     s_bound_mask &= ~(1U << port);
     s_ready_mask &= ~(1U << port);
@@ -151,10 +181,17 @@ int ipc_port_bind(ipc_port_t port, ipc_handler_t handler, void *ctx) {
     if (handler == NULL) {
         return IPC_ERR_ARG;
     }
+    if (port < IPC_PORT_DYN_BASE && !ipc_caller_allowed(CAP_IPC_BIND_SYS)) {
+        return IPC_ERR_PERM;
+    }
     uint32_t flags = irq_save();
     if (!port_valid_active(port)) {
         irq_restore(flags);
         return IPC_ERR_ARG;
+    }
+    if (!ipc_caller_owns(&s_ports[port])) {
+        irq_restore(flags);
+        return IPC_ERR_PERM;
     }
     s_ports[port].handler = handler;
     s_ports[port].ctx = ctx;
@@ -165,10 +202,17 @@ int ipc_port_bind(ipc_port_t port, ipc_handler_t handler, void *ctx) {
 }
 
 int ipc_port_unbind(ipc_port_t port) {
+    if (port < IPC_PORT_DYN_BASE && !ipc_caller_allowed(CAP_IPC_BIND_SYS)) {
+        return IPC_ERR_PERM;
+    }
     uint32_t flags = irq_save();
     if (!port_valid_active(port)) {
         irq_restore(flags);
         return IPC_ERR_ARG;
+    }
+    if (!ipc_caller_owns(&s_ports[port])) {
+        irq_restore(flags);
+        return IPC_ERR_PERM;
     }
     s_ports[port].handler = NULL;
     s_ports[port].ctx = NULL;
@@ -188,6 +232,10 @@ static int ipc_enqueue(ipc_port_t dst, const struct ipc_msg *msg, uint32_t extra
         return IPC_ERR_ARG;
     }
     struct ipc_port_slot *slot = &s_ports[dst];
+    if ((extra_flags & IPC_FLAG_FROM_ISR) == 0U && !ipc_caller_allowed(slot->req_caps)) {
+        irq_restore(flags);
+        return IPC_ERR_PERM;
+    }
     if ((slot->head - slot->tail) >= IPC_PORT_Q_LEN) {
         slot->dropped++;
         s_stats.dropped++;
@@ -246,6 +294,9 @@ static int ipc_try_recv_locked(ipc_port_t port, struct ipc_msg *out) {
         return IPC_ERR_ARG;
     }
     struct ipc_port_slot *slot = &s_ports[port];
+    if (!ipc_caller_owns(slot)) {
+        return IPC_ERR_PERM;
+    }
     if (slot->head == slot->tail) {
         return IPC_ERR_EMPTY;
     }
@@ -271,8 +322,9 @@ int ipc_recv(ipc_port_t port, struct ipc_msg *out, uint32_t timeout_ms) {
     if (out == NULL || !port_valid_active(port)) {
         return IPC_ERR_ARG;
     }
-    if (ipc_try_recv(port, out) == IPC_OK) {
-        return IPC_OK;
+    int first_rc = ipc_try_recv(port, out);
+    if (first_rc != IPC_ERR_EMPTY) {
+        return first_rc;
     }
     if (timeout_ms == 0U) {
         return IPC_ERR_TIMEOUT;
@@ -571,5 +623,43 @@ void ipc_get_stats(struct ipc_stats *out) {
     }
     uint32_t flags = irq_save();
     *out = s_stats;
+    irq_restore(flags);
+}
+
+int ipc_port_set_req_caps(ipc_port_t port, uint32_t req_caps) {
+    uint32_t flags = irq_save();
+    if (!port_valid_active(port)) {
+        irq_restore(flags);
+        return IPC_ERR_ARG;
+    }
+    if (!ipc_caller_owns(&s_ports[port])) {
+        irq_restore(flags);
+        return IPC_ERR_PERM;
+    }
+    s_ports[port].req_caps = req_caps;
+    irq_restore(flags);
+    return IPC_OK;
+}
+
+int ipc_port_is_owner(ipc_port_t port, uint32_t tid) {
+    uint32_t flags = irq_save();
+    int owns = (port_valid_active(port) && s_ports[port].owner_tid == tid) ? 1 : 0;
+    irq_restore(flags);
+    return owns;
+}
+
+void ipc_ports_cleanup_tid(uint32_t tid) {
+    if (tid == THREAD_INVALID_ID || tid == THREAD_MAIN_ID) {
+        return;
+    }
+    uint32_t flags = irq_save();
+    for (uint32_t p = IPC_PORT_DYN_BASE; p < IPC_MAX_PORTS; p++) {
+        if (s_ports[p].in_use != 0U && s_ports[p].owner_tid == tid) {
+            s_used_mask &= ~(1U << p);
+            s_bound_mask &= ~(1U << p);
+            s_ready_mask &= ~(1U << p);
+            mm_zero(&s_ports[p], sizeof(s_ports[p]));
+        }
+    }
     irq_restore(flags);
 }

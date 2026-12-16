@@ -95,4 +95,17 @@ uint32_t icu_read_active_source_raw(void);
 /* Diagnostic stage breadcrumb printed by exc_report() on fault. */
 void exc_set_stage(uint32_t stage);
 
+struct icu_fault_ctx {
+    uint32_t kind;
+    uint32_t spsr;
+    uint32_t lr;
+    uint32_t far;
+    uint32_t dfsr;
+    uint32_t ifsr;
+};
+
+typedef void (*icu_usr_fault_fn)(const struct icu_fault_ctx *ctx);
+typedef uint32_t (*icu_kstack_fn_t)(void);
+void icu_set_usr_fault_handler(icu_usr_fault_fn fn, icu_kstack_fn_t kstack_fn);
+
 #endif /* CATFISHOS_ICU_H */

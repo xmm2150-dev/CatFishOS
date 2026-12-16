@@ -10,6 +10,9 @@
 #ifndef CATFISHOS_THREAD_H
 #define CATFISHOS_THREAD_H
 
+#include "cred.h"
+#include "mmu.h"
+
 #include <stdint.h>
 
 typedef uint32_t thread_id_t;
@@ -45,9 +48,13 @@ struct thread_info {
     thread_id_t id;
     uint8_t     state;
     uint8_t     prio;
+    uint8_t     is_user;
     char        name[THREAD_NAME_LEN];
     uint32_t    stack_size;
     uint32_t    switches;
+    uint32_t    uid;
+    uint32_t    gid;
+    uint32_t    caps;
     int32_t     exit_code;
 };
 
@@ -61,10 +68,19 @@ int sched_is_running(void);
 int thread_create(const char *name, thread_fn_t entry, void *arg,
                   enum thread_prio prio, uint32_t stack_size,
                   thread_id_t *out_id);
+int thread_create_user(const char *name, thread_fn_t entry, void *arg,
+                       enum thread_prio prio, uint32_t uid, uint32_t gid,
+                       uint32_t caps, thread_id_t *out_id);
 void __attribute__((noreturn)) thread_exit(int32_t code);
 int thread_join(thread_id_t id, int32_t *out_code, uint32_t timeout_ms);
 void thread_detach(thread_id_t id);
 uint32_t thread_reap(void);
+
+const struct cred *thread_current_cred(void);
+int thread_drop_caps(uint32_t keep_mask);
+uint32_t thread_current_kstack_top(void);
+int thread_is_user_mode(void);
+void __attribute__((noreturn)) thread_kill_current_user(void);
 
 void thread_yield(void);
 void thread_sleep_ms(uint32_t ms);

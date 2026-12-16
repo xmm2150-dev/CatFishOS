@@ -573,8 +573,16 @@ void ui_notify_clear_all(void) {
     ui_request_render();
 }
 
+int ui_is_locked(void) {
+    return (s_screen == UI_SCR_LOCK) ? 1 : 0;
+}
+
 void ui_notify_activate(const struct ui_notification *n) {
     if (n == NULL) {
+        return;
+    }
+    if (ui_is_locked()) {
+        ui_show_toast("Unlock device first");
         return;
     }
     char id[28];
@@ -1021,6 +1029,9 @@ void ui_push_screen_from_rect(enum ui_screen target, const struct ui_rect *src) 
     if (target >= UI_SCR_COUNT) {
         return;
     }
+    if (s_screen == UI_SCR_LOCK && target != UI_SCR_LOCK) {
+        return;
+    }
     if (target == UI_SCR_HOME) {
         ui_go_home();
         return;
@@ -1079,6 +1090,9 @@ static void ui_send_cmd(enum ui_screen scr, int cmd, int arg) {
 }
 
 void ui_settings_jump(int page_id) {
+    if (s_screen == UI_SCR_LOCK) {
+        return;
+    }
     ui_send_cmd(UI_SCR_SETTINGS, UI_CMD_SETTINGS_JUMP, page_id);
     if (s_screen == UI_SCR_SETTINGS && !s_trans_active) {
         s_toast[0] = '\0';

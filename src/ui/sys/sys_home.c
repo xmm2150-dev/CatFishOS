@@ -363,17 +363,23 @@ static int resize_handle_hit(const struct home_item *it, int16_t x, int16_t y) {
         return -1;
     }
     struct ui_rect r = item_rect_at(it, 0);
-    if (ui_kit_pt_in(x, y, (int16_t)(r.x - 10), (int16_t)(r.y + r.h / 2 - 12), 20, 24)) {
-        return 0; /* Left */
+    int can_w = (it->widget->min_cols < it->widget->max_cols);
+    int can_h = (it->widget->min_rows < it->widget->max_rows);
+    if (can_w) {
+        if (ui_kit_pt_in(x, y, (int16_t)(r.x - 10), (int16_t)(r.y + r.h / 2 - 12), 20, 24)) {
+            return 0; /* Left */
+        }
+        if (ui_kit_pt_in(x, y, (int16_t)(r.x + r.w - 10), (int16_t)(r.y + r.h / 2 - 12), 20, 24)) {
+            return 1; /* Right */
+        }
     }
-    if (ui_kit_pt_in(x, y, (int16_t)(r.x + r.w - 10), (int16_t)(r.y + r.h / 2 - 12), 20, 24)) {
-        return 1; /* Right */
-    }
-    if (ui_kit_pt_in(x, y, (int16_t)(r.x + r.w / 2 - 12), (int16_t)(r.y - 10), 24, 20)) {
-        return 2; /* Top */
-    }
-    if (ui_kit_pt_in(x, y, (int16_t)(r.x + r.w / 2 - 12), (int16_t)(r.y + r.h - 10), 24, 20)) {
-        return 3; /* Bottom */
+    if (can_h) {
+        if (ui_kit_pt_in(x, y, (int16_t)(r.x + r.w / 2 - 12), (int16_t)(r.y - 10), 24, 20)) {
+            return 2; /* Top */
+        }
+        if (ui_kit_pt_in(x, y, (int16_t)(r.x + r.w / 2 - 12), (int16_t)(r.y + r.h - 10), 24, 20)) {
+            return 3; /* Bottom */
+        }
     }
     return -1;
 }
@@ -387,15 +393,19 @@ static void render_edit_frame(struct gfx_ctx *ctx, const struct home_item *it, i
     gfx_rect_outline(ctx, (int16_t)(r.x + 1), (int16_t)(r.y + 1),
                      (int16_t)(r.w - 2), (int16_t)(r.h - 2), t->accent);
 
-    if (it->kind == (uint8_t)HITEM_WIDGET && it->widget != NULL &&
-        (it->widget->min_cols < it->widget->max_cols ||
-         it->widget->min_rows < it->widget->max_rows)) {
+    if (it->kind == (uint8_t)HITEM_WIDGET && it->widget != NULL) {
+        int can_w = (it->widget->min_cols < it->widget->max_cols);
+        int can_h = (it->widget->min_rows < it->widget->max_rows);
         int16_t mx = (int16_t)(r.x + r.w / 2);
         int16_t my = (int16_t)(r.y + r.h / 2);
-        gfx_fill_circle(ctx, r.x, my, 5, t->accent);
-        gfx_fill_circle(ctx, (int16_t)(r.x + r.w), my, 5, t->accent);
-        gfx_fill_circle(ctx, mx, r.y, 5, t->accent);
-        gfx_fill_circle(ctx, mx, (int16_t)(r.y + r.h), 5, t->accent);
+        if (can_w) {
+            gfx_fill_circle(ctx, r.x, my, 5, t->accent);
+            gfx_fill_circle(ctx, (int16_t)(r.x + r.w), my, 5, t->accent);
+        }
+        if (can_h) {
+            gfx_fill_circle(ctx, mx, r.y, 5, t->accent);
+            gfx_fill_circle(ctx, mx, (int16_t)(r.y + r.h), 5, t->accent);
+        }
     }
 }
 
@@ -1201,8 +1211,31 @@ static int home_on_input(const struct ipc_msg *msg) {
                         s_items[s_selected_idx].page = s_drag_target_page;
                         s_items[s_selected_idx].col = (uint8_t)s_drag_target_col;
                         s_items[s_selected_idx].row = (uint8_t)s_drag_target_row;
+                    } else if (s_cur_page != s_items[s_selected_idx].page) {
+                        s_cur_page = s_items[s_selected_idx].page;
+                        s_pan_tgt = (int16_t)(-(int16_t)s_cur_page * UI_W);
+                        s_pan_x = s_pan_tgt;
                     }
                     s_mode = HMODE_EDIT_ITEM;
+                }
+                while (s_page_count > 1U) {
+                    int has_item = 0;
+                    uint8_t last = (uint8_t)(s_page_count - 1U);
+                    for (int k = 0; k < (int)UI_HOME_MAX_ITEMS; k++) {
+                        if (s_items[k].used && s_items[k].page == last) {
+                            has_item = 1;
+                            break;
+                        }
+                    }
+                    if (has_item) {
+                        break;
+                    }
+                    s_page_count--;
+                }
+                if (s_cur_page >= s_page_count) {
+                    s_cur_page = (uint8_t)(s_page_count - 1U);
+                    s_pan_tgt = (int16_t)(-(int16_t)s_cur_page * UI_W);
+                    s_pan_x = s_pan_tgt;
                 }
             } else {
                 s_mode = HMODE_NORMAL;

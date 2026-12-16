@@ -177,6 +177,24 @@ int main(void) {
     /* 5. Invalid inputs rejected cleanly */
     assert(rtc_set_datetime(2026U, 2U, 29U, 12U, 0U, 0U) < 0);
 
+    /* 6. Multi-year rollover (2027-12-31 -> 2028-01-01 -> 2028-12-31 -> 2029-01-01)
+     * and atomic midnight read when RTC_DAYS increments between reads. */
+    assert(rtc_set_datetime(2027U, 12U, 31U, 23U, 59U, 59U) == RTC_OK);
+    assert(g_hw.days == 65535U);
+    g_hw.days = g_hw.days_init; /* simulate hardware 16-bit wrap 65535 -> 65171 */
+    g_hw.sec = (40U << 16) | (4U << 10) | 964U;
+    rtc_get_datetime(&yr, &mo, &dy, &wd, &hh, &mm, &ss);
+    assert(yr == 2028U && mo == 1U && dy == 1U);
+    g_hw.days = 65535U;
+    rtc_get_datetime(&yr, &mo, &dy, &wd, &hh, &mm, &ss);
+    assert(yr == 2028U && mo == 12U && dy == 30U);
+    g_hw.days = g_hw.days_init; /* 2nd hardware wrap (365-day hw span inside leap year 2028) */
+    rtc_get_datetime(&yr, &mo, &dy, &wd, &hh, &mm, &ss);
+    assert(yr == 2028U && mo == 12U && dy == 31U);
+    g_hw.days = g_hw.days_init + 1U;
+    rtc_get_datetime(&yr, &mo, &dy, &wd, &hh, &mm, &ss);
+    assert(yr == 2029U && mo == 1U && dy == 1U);
+
     printf("[PASS] test_rtc (build=%s, type=%s, cc=%s, opt=%s)\n",
            bi->build_datetime, bi->build_type, bi->compiler, bi->opt_flags);
     return 0;

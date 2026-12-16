@@ -475,11 +475,7 @@ int thread_join(thread_id_t id, int32_t *out_code, uint32_t timeout_ms) {
     }
 
     uint32_t start = time_ticks();
-    uint32_t wait_ticks = (timeout_ms == 0U) ? 0U :
-                          ((timeout_ms + TIME_TICK_MS - 1U) / TIME_TICK_MS);
-    if (timeout_ms != 0U && wait_ticks == 0U) {
-        wait_ticks = 1U;
-    }
+    uint32_t wait_ticks = time_ms_to_ticks(timeout_ms);
 
     for (;;) {
         uint32_t flags = irq_save();
@@ -564,10 +560,7 @@ void thread_sleep_ms(uint32_t ms) {
     if (ms == 0U || !s_running || s_current == NULL || !irq_enabled()) {
         return;
     }
-    uint32_t wait_ticks = (ms + TIME_TICK_MS - 1U) / TIME_TICK_MS;
-    if (wait_ticks == 0U) {
-        wait_ticks = 1U;
-    }
+    uint32_t wait_ticks = time_ms_to_ticks(ms);
     uint32_t flags = irq_save();
     s_current->wakeup_tick = time_ticks() + wait_ticks;
     s_current->has_timeout = 1U;

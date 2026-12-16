@@ -13,6 +13,8 @@
 #include "log.h"
 #include "mmio.h"
 
+#include <stddef.h>
+
 #define DWC2_GOTGCTL        (DWC2_BASE + 0x000U)
 #define DWC2_GOTGINT        (DWC2_BASE + 0x004U)
 #define DWC2_GAHBCFG        (DWC2_BASE + 0x008U)
@@ -127,6 +129,11 @@ static uint32_t s_usb_progress = 0U;
  * so a broken control transfer is visible even with DEBUG=0. */
 static uint32_t s_ep0_timeouts;
 static uint32_t s_ep0_overruns;
+static dwc2_uptime_fn_t s_uptime_fn;
+
+void dwc2_set_uptime_hook(dwc2_uptime_fn_t fn) {
+    s_uptime_fn = fn;
+}
 
 static void ep0_timeout(void) {
     if (s_ep0_timeouts++ == 0U) {
@@ -301,6 +308,23 @@ static int ep0_link_aborted(void) {
     return 0;
 }
 
+static void ep0_wait_xact(uint32_t reg, uint32_t done_bit) {
+    uint32_t t0_ms = (s_uptime_fn != NULL) ? s_uptime_fn() : 0U;
+    volatile uint32_t t = EP0_POLL_TIMEOUT;
+    while (((dwc2_rd32(reg) & done_bit) == 0U) && --t) {
+        if (ep0_link_aborted()) {
+            return;
+        }
+        if (s_uptime_fn != NULL && (t & 0xFFU) == 0U &&
+            (uint32_t)(s_uptime_fn() - t0_ms) >= 20U) {
+            break;
+        }
+    }
+    if ((dwc2_rd32(reg) & done_bit) == 0U) {
+        ep0_timeout();
+    }
+}
+
 static void ep0_status_out(void) {
     dwc2_dcache_inval(ep0_data_buf, 64U);
     dwc2_wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
@@ -310,15 +334,7 @@ static void ep0_status_out(void) {
     uint32_t ctl = dwc2_rd32(DWC2_DOEPCTL(0U)) & ~(DEPCTL_STALL | DEPCTL_SNAK | 0x3U);
     dwc2_wr32(DWC2_DOEPCTL(0U), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
 
-    volatile uint32_t t = EP0_POLL_TIMEOUT;
-    while (((dwc2_rd32(DWC2_DOEPINT(0U)) & DOEPINT_XFERCOMPL) == 0U) && --t) {
-        if (ep0_link_aborted()) {
-            break;
-        }
-    }
-    if (t == 0U) {
-        ep0_timeout();
-    }
+    ep0_wait_xact(DWC2_DOEPINT(0U), DOEPINT_XFERCOMPL);
     dwc2_wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
     dwc2_dcache_inval(ep0_data_buf, 64U);
 }
@@ -345,15 +361,7 @@ static void ep0_send_data(const void *buf, uint32_t len) {
     uint32_t ctl = dwc2_rd32(DWC2_DIEPCTL(0U)) & ~(DEPCTL_STALL | DEPCTL_SNAK | DEPCTL_EPDIS | 0x3U);
     dwc2_wr32(DWC2_DIEPCTL(0U), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
 
-    volatile uint32_t t = EP0_POLL_TIMEOUT;
-    while (((dwc2_rd32(DWC2_DIEPINT(0U)) & DIEPINT_XFERCOMPL) == 0U) && --t) {
-        if (ep0_link_aborted()) {
-            break;
-        }
-    }
-    if (t == 0U) {
-        ep0_timeout();
-    }
+    ep0_wait_xact(DWC2_DIEPINT(0U), DIEPINT_XFERCOMPL);
     dwc2_wr32(DWC2_DIEPINT(0U), 0xFFFFFFFFU);
 }
 

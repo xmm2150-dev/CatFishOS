@@ -111,7 +111,9 @@ int lcd_bringup_probe(void);
  * driver falls back to a bounded busy-wait (documented approximation,
  * sufficient for a reset pulse in D-cache-off ram-boot). */
 typedef void (*lcd_delay_fn_t)(uint32_t ms);
+typedef void (*lcd_udelay_fn_t)(uint32_t us);
 void lcd_set_delay_hook(lcd_delay_fn_t fn);
+void lcd_set_udelay_hook(lcd_udelay_fn_t fn);
 
 /* Full panel bring-up (CGU + DBI_CLC -> DBI init -> RST -> seq A -> window
  * + test pattern).  Staged via LCD_BRINGUP_STEP (Makefile) so individual steps

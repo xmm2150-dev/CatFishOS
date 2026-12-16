@@ -336,10 +336,7 @@ int ipc_recv(ipc_port_t port, struct ipc_msg *out, uint32_t timeout_ms) {
         return IPC_ERR_TIMEOUT;
     }
 
-    uint32_t wait_ticks = (timeout_ms + TIME_TICK_MS - 1U) / TIME_TICK_MS;
-    if (wait_ticks == 0U) {
-        wait_ticks = 1U;
-    }
+    uint32_t wait_ticks = time_ms_to_ticks(timeout_ms);
     uint32_t start = time_ticks();
 
     /* Worker threads block directly on the destination port until enqueued or
@@ -426,10 +423,7 @@ int ipc_timer_add(ipc_port_t dst, uint32_t interval_ms, int periodic,
     if (interval_ms == 0U) {
         return IPC_ERR_ARG;
     }
-    uint32_t period_ticks = (interval_ms + TIME_TICK_MS - 1U) / TIME_TICK_MS;
-    if (period_ticks == 0U) {
-        period_ticks = 1U;
-    }
+    uint32_t period_ticks = time_ms_to_ticks(interval_ms);
 
     uint32_t flags = irq_save();
     if (!port_valid_active(dst)) {
@@ -590,10 +584,14 @@ uint32_t ipc_pump(void) {
     return total;
 }
 
+static int ipc_can_sleep_locked(void) {
+    return (s_isr_tick_pending == 0U &&
+            ((s_ready_mask & s_bound_mask) & ~s_dispatching_mask) == 0U) ? 1 : 0;
+}
+
 static int ipc_has_dispatchable(void) {
     uint32_t flags = irq_save();
-    int pending = (s_isr_tick_pending != 0U ||
-                   ((s_ready_mask & s_bound_mask) & ~s_dispatching_mask) != 0U);
+    int pending = !ipc_can_sleep_locked();
     irq_restore(flags);
     return pending;
 }
@@ -612,11 +610,17 @@ void ipc_step_or_wfi(void) {
                 return;
             }
         }
-        s_stats.wfi_sleeps++;
 #ifdef CATFISHOS_HOST_TEST
-        cpu_wfi();
+        uint32_t flags = irq_save();
+        if (ipc_can_sleep_locked()) {
+            s_stats.wfi_sleeps++;
+            cpu_wfi();
+        }
+        irq_restore(flags);
 #else
-        time_cpu_idle_wfi();
+        if (time_cpu_idle_wfi_if(ipc_can_sleep_locked)) {
+            s_stats.wfi_sleeps++;
+        }
 #endif
     }
 }

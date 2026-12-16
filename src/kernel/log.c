@@ -29,6 +29,7 @@ static uint32_t s_dropped_bytes;
 
 static uint8_t s_dma_buf[LOG_DMA_BYTES] __attribute__((aligned(32)));
 static uint32_t s_dma_len;
+static uint32_t s_dma_end;
 static int s_dma_busy;
 static uint32_t s_busy_polls;
 static uint32_t s_busy_start_ms;
@@ -47,6 +48,7 @@ void log_init(void) {
     s_fb_tail = 0U;
     s_dropped_bytes = 0U;
     s_dma_len = 0U;
+    s_dma_end = 0U;
     s_dma_busy = 0;
     s_busy_polls = 0U;
     s_busy_start_ms = 0U;
@@ -106,14 +108,12 @@ uint32_t log_copy_tail(char *dst, uint32_t cap) {
     return want;
 }
 
-static uint32_t ring_free(void) {
-    return LOG_RING_BYTES - (s_head - s_tail);
-}
-
 static void ring_putc(char c) {
-    if (ring_free() <= 1U) {
+    /* True circular overwrite: never freeze s_head when USB is detached so
+     * fbcon, app_console, and log_copy_tail always retain the latest logs. */
+    if ((uint32_t)(s_head - s_tail) >= LOG_RING_BYTES) {
+        s_tail++;
         s_dropped_bytes++;
-        return;
     }
     s_ring[s_head % LOG_RING_BYTES] = (uint8_t)c;
     s_head++;
@@ -305,8 +305,11 @@ static void log_flush_poll_locked(void) {
         }
         if (dwc2_bulk_in_done()) {
             uint32_t flags = irq_save();
-            s_tail += s_dma_len;
+            if ((int32_t)(s_dma_end - s_tail) > 0) {
+                s_tail = s_dma_end;
+            }
             s_dma_len = 0U;
+            s_dma_end = 0U;
             s_dma_busy = 0;
             s_busy_polls = 0U;
             irq_restore(flags);
@@ -320,14 +323,18 @@ static void log_flush_poll_locked(void) {
                 uint32_t dropped_len = s_dma_len;
                 dwc2_bulk_in_abort();
                 uint32_t flags = irq_save();
-                s_dropped_bytes += s_dma_len;
-                s_tail += s_dma_len;
+                if ((int32_t)(s_dma_end - s_tail) > 0) {
+                    s_dropped_bytes += (uint32_t)(s_dma_end - s_tail);
+                    s_tail = s_dma_end;
+                }
+                uint32_t total_dropped = s_dropped_bytes;
                 s_dma_len = 0U;
+                s_dma_end = 0U;
                 s_dma_busy = 0;
                 s_busy_polls = 0U;
                 irq_restore(flags);
                 klogf("[LOG] wedged chunk dropped len=%u total_dropped=%u\n",
-                      (unsigned)dropped_len, (unsigned)s_dropped_bytes);
+                      (unsigned)dropped_len, (unsigned)total_dropped);
             }
         }
         return;
@@ -350,6 +357,7 @@ static void log_flush_poll_locked(void) {
         mm_copy(&s_dma_buf[first], &s_ring[0], n - first);
     }
     s_dma_len = n;
+    s_dma_end = s_tail + n;
     irq_restore(flags);
 
     if (dwc2_bulk_in_start(s_dma_buf, n) == 0) {
@@ -358,6 +366,7 @@ static void log_flush_poll_locked(void) {
         s_busy_start_ms = uptime_ms();
     } else {
         s_dma_len = 0U;
+        s_dma_end = 0U;
     }
 }
 

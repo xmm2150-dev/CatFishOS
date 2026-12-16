@@ -246,8 +246,11 @@ void ui_draw_radio_dot(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int selected
 
 void ui_draw_slider_bar(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t w, uint8_t val_pct) {
     const struct ui_theme *t = ui_theme_cur();
-    uint32_t pct = (val_pct > 100U) ? 100U : (uint32_t)val_pct;
-    int16_t fill = (int16_t)(((pct * 656U) * (uint32_t)w) >> 16);
+    /* Match ui_slider_pct_from_x() [20..100%] scale across [0..w] so knob
+     * position and touch hit-coordinate align everywhere on the track. */
+    uint32_t pct = (val_pct < 20U) ? 20U : ((val_pct > 100U) ? 100U : (uint32_t)val_pct);
+    uint32_t span = pct - 20U;
+    int16_t fill = (int16_t)((((span * (uint32_t)w) * 3277U) + 131072U) >> 18);
     if (fill > w) {
         fill = w;
     }

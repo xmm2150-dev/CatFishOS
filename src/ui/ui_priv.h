@@ -82,6 +82,7 @@ void            ui_push_screen_from_rect(enum ui_screen target, const struct ui_
 void            ui_go_home(void);
 void            ui_close_to_home(void);
 void            ui_open_lockscreen(void);
+int             ui_is_locked(void);
 void            ui_step_backlight(int delta);
 void            ui_settings_jump(int page_id);
 void            ui_srv_sleep_display(void);

@@ -353,7 +353,9 @@ static void clock_w_digital_render(struct gfx_ctx *ctx, const struct ui_rect *r,
         ui_fmt_ch(buf, sizeof(buf), &pos, ':');
         ui_fmt_2d(buf, sizeof(buf), &pos, ss);
     }
-    ui_draw_centered_text(ctx, (int16_t)(r->x + r->w / 2), (int16_t)(r->y + 12),
+    int16_t clk_cx = (cols == 3U && s_sw_running)
+                   ? (int16_t)(r->x + 56) : (int16_t)(r->x + r->w / 2);
+    ui_draw_centered_text(ctx, clk_cx, (int16_t)(r->y + 12),
                           &g_font_ui_xl, buf, t->text_pri, GFX_RGB(0, 0, 0));
     if (cols >= 3U && s_sw_running) {
         char sw[12];

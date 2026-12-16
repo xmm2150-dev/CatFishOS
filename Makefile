@@ -146,6 +146,12 @@ check: $(BUILD_DIR)/CatFishOS.elf
 		&& { echo "[-] forbidden instruction found in CatFishOS.elf (see AGENTS.md §1/§7)"; \
 		     $(OBJDUMP) -d $< | grep -Ei '\b(movw|movt|bfc|bfi|ubfx|sbfx|rbit|mls|dmb|dsb|isb|sdiv|udiv|ldrexb|strexb|ldrexh|strexh)\b' | head -n 20; exit 1; } \
 		|| echo "[+] check: no forbidden ARMv6T2/ARMv7 instructions"
+	@$(CROSS_COMPILE)nm $< | grep -Eq '__aeabi_(f|d)' \
+		&& { echo "[-] soft-float helper found in CatFishOS.elf (see AGENTS.md §7.16)"; exit 1; } \
+		|| echo "[+] check: no soft-float __aeabi_f*/__aeabi_d* symbols"
+	@grep -rnE '#include\s+"(ui_priv|lcd|dwc2|tsp|kpd|rtc|mm|thread|log)\.h"' src/ui/apps/ \
+		&& { echo "[-] UI layer violation in src/ui/apps/ (see AGENTS.md §7.15)"; exit 1; } \
+		|| echo "[+] check: src/ui/apps/ layer isolation clean"
 	@size $<
 
 dis: $(BUILD_DIR)/CatFishOS.elf
@@ -164,6 +170,7 @@ test: | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_pmu.c src/drivers/pmu/pmu.c -o $(BUILD_DIR)/test_pmu
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_pm.c src/kernel/pm.c -o $(BUILD_DIR)/test_pm
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c -o $(BUILD_DIR)/test_rtc
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c -o $(BUILD_DIR)/test_kernel_edge
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/build_info.c $(SRCS_UI) -o $(BUILD_DIR)/test_ui_host
 	./$(BUILD_DIR)/test_mm
 	./$(BUILD_DIR)/test_mmu
@@ -171,6 +178,7 @@ test: | $(BUILD_DIR)
 	./$(BUILD_DIR)/test_pmu
 	./$(BUILD_DIR)/test_pm
 	./$(BUILD_DIR)/test_rtc
+	./$(BUILD_DIR)/test_kernel_edge
 	cd . && ./$(BUILD_DIR)/test_ui_host
 
 clean:

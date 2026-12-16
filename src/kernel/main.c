@@ -56,7 +56,13 @@ static void on_input_event(const struct ipc_msg *msg, void *ctx) {
     if (msg == NULL) {
         return;
     }
-    if (!pm_is_sleeping()) {
+    if (pm_is_sleeping()) {
+        if (!ui_is_active() && msg->type == IPC_MSG_KEY_DOWN &&
+            (msg->arg[0] == KPD_KEY_POWER || msg->arg[0] == KPD_KEY_HOME)) {
+            pm_wake();
+            return;
+        }
+    } else {
         pm_note_activity();
     }
     if (log_get_input_trace()) {
@@ -125,11 +131,12 @@ static void lcd_wait_dcc_irq(volatile const int *done_flag) {
     if (!irq_enabled()) {
         return;
     }
-    for (uint32_t i = 0U; i < 50U; i++) {
-        if (*done_flag != 0) {
+    uint32_t start_ms = uptime_ms();
+    while (*done_flag == 0) {
+        if ((rd32(LCD_DBI_BASE + 0x38U) & 3U) == 0U && (uint32_t)(uptime_ms() - start_ms) > 0U) {
             return;
         }
-        if (i > 0U && (rd32(LCD_DBI_BASE + 0x38U) & 3U) == 0U) {
+        if ((uint32_t)(uptime_ms() - start_ms) >= 100U) {
             return;
         }
         uint32_t flags = irq_save();
@@ -271,6 +278,7 @@ void kmain(void) {
     if (time_init() != 0) {
         panic("time_init failed\n");
     }
+    dwc2_set_uptime_hook(uptime_ms);
     irq_enable();
     sched_start();
     syscall_init();
@@ -311,6 +319,7 @@ void kmain(void) {
         klog_err("[LCD] probe failed, continuing without panel\n");
     }
     lcd_set_delay_hook(msleep);
+    lcd_set_udelay_hook(udelay);
     lcd_set_dma_wait_hook(lcd_wait_dcc_irq);
     uint16_t *lcd_fb = (uint16_t *)kmalloc_aligned(LCD_FRAMEBUFFER_BYTES, 32U);
     if (lcd_fb != NULL) {

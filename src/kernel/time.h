@@ -32,6 +32,20 @@ uint8_t  time_cpu_load_pct(void);
 uint32_t time_cpu_khz(void);
 uint32_t time_scu_cpu_khz(void);
 void     time_cpu_idle_wfi(void);
+/* Atomically test idle_ok() with IRQs masked before executing cpu_wfi().
+ * Returns 1 if WFI executed, 0 if idle_ok() returned 0. */
+int      time_cpu_idle_wfi_if(int (*idle_ok)(void));
+
+/* Saturating ceiling conversion ms -> ticks, capped at INT32_MAX so wrap-safe
+ * signed deadline comparisons ((int32_t)(now - deadline) >= 0) stay valid. */
+static inline uint32_t time_ms_to_ticks(uint32_t ms) {
+    if (ms == 0U) {
+        return 0U;
+    }
+    uint32_t q = (ms - 1U) / TIME_TICK_MS;
+    uint32_t ticks = (q >= 0x7FFFFFFEU) ? 0x7FFFFFFFU : (q + 1U);
+    return ticks;
+}
 void     time_set_deep_idle(int enable);
 int      time_is_deep_idle(void);
 void     time_sync_ticks(void);

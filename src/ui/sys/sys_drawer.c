@@ -91,6 +91,16 @@ static struct ui_rect drawer_slot_rect(uint32_t slot) {
     return r;
 }
 
+static uint32_t drawer_visible_count(uint32_t total) {
+    return (s_drawer_search && total > 6U) ? 6U : total;
+}
+
+static void drawer_clear_search(void) {
+    s_drawer_search = 0U;
+    s_query_len = 0U;
+    s_query[0] = '\0';
+}
+
 static int drawer_hit_app(int16_t x, int16_t y) {
     int16_t y0 = s_drawer_search ? (int16_t)(UI_CONTENT_Y0 + 34) : (int16_t)(UI_CONTENT_Y0 + 18);
     int16_t ymax = s_drawer_search ? SEARCH_KBD_Y0 : UI_H;
@@ -102,7 +112,7 @@ static int drawer_hit_app(int16_t x, int16_t y) {
     uint32_t row = (uint32_t)(y - y0) / (uint32_t)rh;
     uint32_t slot = row * 3U + col;
     uint32_t vis[16];
-    uint32_t cnt = collect_filtered(vis, 16U);
+    uint32_t cnt = drawer_visible_count(collect_filtered(vis, 16U));
     if (col < 3U && slot < cnt) {
         return (int)vis[slot];
     }
@@ -194,8 +204,8 @@ static void drawer_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
         ui_draw_centered_text(ctx, (int16_t)(ox + 120), (int16_t)(oy + 140),
                               &g_font_ui_sm, "No matching apps", t->text_sec, GFX_RGB(0, 0, 0));
     } else {
-        uint32_t limit = s_drawer_search ? 6U : count;
-        for (uint32_t s = 0U; s < count && s < limit; s++) {
+        uint32_t limit = drawer_visible_count(count);
+        for (uint32_t s = 0U; s < limit; s++) {
             uint32_t app_idx = vis[s];
             struct ui_rect sr = drawer_slot_rect(s);
             ui_draw_app_shortcut(ctx, (int16_t)(ox + sr.x), (int16_t)(oy + sr.y), sr.w,
@@ -315,9 +325,7 @@ static int drawer_on_input(const struct ipc_msg *msg) {
                     break;
                 }
             }
-            s_drawer_search = 0U;
-            s_query_len = 0U;
-            s_query[0] = '\0';
+            drawer_clear_search();
             ui_launch_app_from_rect(m, &sr);
         } else {
             ui_request_render();
@@ -329,9 +337,7 @@ static int drawer_on_input(const struct ipc_msg *msg) {
 
 static int drawer_on_back(void) {
     if (s_drawer_search) {
-        s_drawer_search = 0U;
-        s_query_len = 0U;
-        s_query[0] = '\0';
+        drawer_clear_search();
         ui_request_render();
         return 1;
     }
@@ -346,6 +352,7 @@ static int drawer_on_anim(uint32_t now_ms) {
             s_drawer_hold_armed = 0U;
             s_drawer_hot = -1;
             if (ui_home_add_app_shortcut(m) == 0) {
+                drawer_clear_search();
                 ui_show_toast("Added to Home");
                 ui_go_home();
             } else {

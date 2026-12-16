@@ -202,42 +202,7 @@ void pm_note_activity(void) {
     }
 }
 
-void pm_set_auto_dim_ms(uint32_t ms) {
-    if (s_auto_sleep_ms > 0U && ms >= s_auto_sleep_ms) {
-        ms = 0U;
-    }
-    s_auto_dim_ms = ms;
-    if (s_state == PM_DIM) {
-        pm_note_activity();
-    } else if (s_state == PM_ACTIVE) {
-        pm_arm_idle_timer(pm_next_idle_delay_ms());
-    }
-}
-
-uint32_t pm_get_auto_dim_ms(void) {
-    return s_auto_dim_ms;
-}
-
-void pm_set_auto_sleep_ms(uint32_t ms) {
-    s_auto_sleep_ms = ms;
-    if (ms > 0U && s_auto_dim_ms >= ms) {
-        s_auto_dim_ms = (ms >= 10000U) ? (ms - 5000U) : (ms / 2U);
-    }
-    if (s_state != PM_SLEEP) {
-        pm_arm_idle_timer(pm_next_idle_delay_ms());
-    }
-}
-
-uint32_t pm_get_auto_sleep_ms(void) {
-    return s_auto_sleep_ms;
-}
-
-void pm_handle_timer(const struct ipc_msg *msg) {
-    if (msg == NULL || msg->type != IPC_MSG_TIMER_ALARM ||
-        msg->arg[1] != PM_TIMER_COOKIE_IDLE) {
-        return;
-    }
-    s_idle_timer_id = 0U;
+static void pm_sync_idle_timer(void) {
     if (s_state == PM_SLEEP) {
         return;
     }
@@ -250,19 +215,56 @@ void pm_handle_timer(const struct ipc_msg *msg) {
             pm_enter_dim();
         } else {
             uint32_t target = (eff_dim > 0U) ? eff_dim : s_auto_sleep_ms;
-            if (target > elapsed) {
-                pm_arm_idle_timer(target - elapsed);
-            }
+            pm_arm_idle_timer((target > elapsed) ? (target - elapsed) : 0U);
         }
         return;
     }
-    if (s_state == PM_DIM && s_auto_sleep_ms > 0U) {
-        if (elapsed >= s_auto_sleep_ms) {
+    if (s_state == PM_DIM) {
+        if (s_auto_sleep_ms == 0U) {
+            pm_arm_idle_timer(0U);
+        } else if (elapsed >= s_auto_sleep_ms) {
             pm_enter_sleep();
         } else {
             pm_arm_idle_timer(s_auto_sleep_ms - elapsed);
         }
     }
+}
+
+void pm_set_auto_dim_ms(uint32_t ms) {
+    if (s_auto_sleep_ms > 0U && ms >= s_auto_sleep_ms) {
+        ms = 0U;
+    }
+    s_auto_dim_ms = ms;
+    if (s_state == PM_DIM) {
+        pm_note_activity();
+    } else if (s_state == PM_ACTIVE) {
+        pm_sync_idle_timer();
+    }
+}
+
+uint32_t pm_get_auto_dim_ms(void) {
+    return s_auto_dim_ms;
+}
+
+void pm_set_auto_sleep_ms(uint32_t ms) {
+    s_auto_sleep_ms = ms;
+    if (ms > 0U && s_auto_dim_ms >= ms) {
+        s_auto_dim_ms = (ms >= 10000U) ? (ms - 5000U) : (ms / 2U);
+    }
+    pm_sync_idle_timer();
+}
+
+uint32_t pm_get_auto_sleep_ms(void) {
+    return s_auto_sleep_ms;
+}
+
+void pm_handle_timer(const struct ipc_msg *msg) {
+    if (msg == NULL || msg->type != IPC_MSG_TIMER_ALARM ||
+        msg->arg[1] != PM_TIMER_COOKIE_IDLE) {
+        return;
+    }
+    s_idle_timer_id = 0U;
+    pm_sync_idle_timer();
 }
 
 void pm_get_stats(struct pm_stats *out) {

@@ -662,7 +662,7 @@ static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, i
     gfx_set_clip(ctx, ox, UI_STATUSBAR_H, UI_W, UI_H);
     ui_draw_actionbar(ctx, ox, 0, settings_page_title(page),
                       (page == SET_MAIN) ? &g_ic_app_settings : NULL,
-                      1, NULL, &g_ic_menu_refresh,
+                      1, NULL, (s_dt_edit != 0U) ? NULL : &g_ic_menu_refresh,
                       (page == s_set_page) ? s_set_pg.act_hot : UI_ACT_HIT_NONE);
 
     gfx_set_clip(ctx, ox, UI_CONTENT_Y0, UI_W, UI_H);

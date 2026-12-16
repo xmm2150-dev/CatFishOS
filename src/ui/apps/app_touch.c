@@ -104,6 +104,9 @@ static int touch_on_input(const struct ipc_msg *msg) {
             ui_request_render();
             return 1;
         }
+        if (y >= UI_CONTENT_Y0) {
+            return 1;
+        }
     } else if (msg->type == IPC_MSG_TOUCH_MOVE && s_t_down) {
         int16_t x = (int16_t)msg->arg[0];
         int16_t y = (int16_t)msg->arg[1];
@@ -119,6 +122,8 @@ static int touch_on_input(const struct ipc_msg *msg) {
             s_t_x = x;
             s_t_y = y;
             ui_request_render();
+        } else {
+            s_t_down = 0U;
         }
         return 1;
     } else if (msg->type == IPC_MSG_TOUCH_UP && s_t_down) {

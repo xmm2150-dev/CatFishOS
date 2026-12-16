@@ -16,6 +16,7 @@
  */
 
 #include "lcd.h"
+#include "irq.h"
 #include "log.h"
 #include "mmio.h"
 
@@ -178,6 +179,7 @@ static const struct lcd_cgu_res s_cgu_res[LCD_CGU_RES_COUNT] = {
 /* Installed by kernel/main.c (docs/ARCHITECTURE.md: drivers do not
  * include kernel headers other than log.h).  NULL = busy-wait fallback. */
 static lcd_delay_fn_t s_delay_fn;
+static lcd_udelay_fn_t s_udelay_fn;
 static lcd_dma_wait_fn_t s_dma_wait_fn;
 static volatile int s_dcc_irq_enabled;
 static volatile int s_dcc_frame_done;
@@ -186,6 +188,10 @@ static volatile uint32_t s_dcc_wfi_waits;
 
 void lcd_set_delay_hook(lcd_delay_fn_t fn) {
     s_delay_fn = fn;
+}
+
+void lcd_set_udelay_hook(lcd_udelay_fn_t fn) {
+    s_udelay_fn = fn;
 }
 
 void lcd_set_dma_wait_hook(lcd_dma_wait_fn_t fn) {
@@ -1327,7 +1333,13 @@ int lcd_fill(uint16_t rgb565) {
 }
 
 static int gra_exec_cmd(const uint32_t *words, uint32_t count) {
-    wr32(LCD_DBI_GRA_CTRL, (rd32(LCD_DBI_GRA_CTRL) & ~(1U << 9)) | (1U << 10));
+    uint32_t ctrl = rd32(LCD_DBI_GRA_CTRL) & ~(1U << 9);
+    if (s_dcc_irq_enabled != 0 && s_dma_wait_fn != NULL) {
+        ctrl |= (1U << 10);
+    } else {
+        ctrl &= ~(1U << 10);
+    }
+    wr32(LCD_DBI_GRA_CTRL, ctrl);
     mmio_barrier();
     for (uint32_t i = 0U; i < count; i++) {
         if (lcd_push32(words[i]) != LCD_OK) {
@@ -1441,7 +1453,7 @@ static int lcd_dma_blit_impl(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                     s_dma_wait_fn(&s_dcc_frame_done);
                 }
                 wr32(LCD_DBI_GRA_CTRL, rd32(LCD_DBI_GRA_CTRL) & ~(1U << 10));
-                rc = lcd_wait_not_busy(LCD_SPIN_BUSY);
+                rc = lcd_wait_not_busy(LCD_SPIN_DMA);
             } else {
                 rc = lcd_wait_not_busy(LCD_SPIN_DMA);
             }
@@ -1531,17 +1543,12 @@ int lcd_display_on(int on) {
 
 int lcd_sleep(int sleep) {
     /* Vendor seq C = {0x10, delay 120ms}, wake = {0x11, delay 120ms}. */
-    if (sleep != 0) {
-        s_panel_sleeping = 1;
-    }
     int rc = lcd_write_cmd(sleep ? 0x10U : 0x11U);
     if (rc != LCD_OK) {
         return rc;
     }
     lcd_delay_ms(120U);
-    if (sleep == 0) {
-        s_panel_sleeping = 0;
-    }
+    s_panel_sleeping = (sleep != 0) ? 1 : 0;
     return LCD_OK;
 }
 
@@ -1553,7 +1560,11 @@ int lcd_sleep(int sleep) {
 #define LCD_BL_PCL_LOW      0x4500U
 #define LCD_BL_PCL_HIGH     0x4700U
 
-static void lcd_delay_us_approx(uint32_t us) {
+static void lcd_delay_us(uint32_t us) {
+    if (s_udelay_fn != NULL) {
+        s_udelay_fn(us);
+        return;
+    }
     while (us-- > 0U) {
         for (volatile uint32_t i = 0U; i < 40U; i++) {
         }
@@ -1613,19 +1624,23 @@ int lcd_set_backlight(uint8_t percent) {
     }
 
     if (s_bl_pulses != pulses || (before & LCD_BL_PCL_HIGH) != LCD_BL_PCL_HIGH) {
-        /* Reset single-wire controller with >=2ms LOW if not already idle-low. */
+        /* Reset single-wire controller with >=2ms LOW, then mask IRQs only for
+         * the ~62 us pulse burst so preemption/IRQs cannot exceed the 2ms reset
+         * threshold or vary with 26/208 MHz DVFS. */
         wr32(LCD_BL_PCL_REG, LCD_BL_PCL_LOW);
         mmio_barrier();
         lcd_delay_ms(3U);
 
+        uint32_t flags = irq_save();
         for (uint8_t i = 0U; i < pulses; i++) {
             wr32(LCD_BL_PCL_REG, LCD_BL_PCL_LOW);
             mmio_barrier();
-            lcd_delay_us_approx(1U);
+            lcd_delay_us(1U);
             wr32(LCD_BL_PCL_REG, LCD_BL_PCL_HIGH);
             mmio_barrier();
-            lcd_delay_us_approx(1U);
+            lcd_delay_us(1U);
         }
+        irq_restore(flags);
         lcd_delay_ms(1U);
         s_bl_pulses = pulses;
     }

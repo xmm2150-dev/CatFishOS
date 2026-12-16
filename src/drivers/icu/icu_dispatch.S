@@ -69,8 +69,13 @@ icu_dispatcher:
     cmp     r1, #0
     beq     .Licu_skip_call
     push    {r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, sl, fp, ip, lr}
+    mov     r3, sp
+    bic     sp, sp, #7              /* ensure 8-byte AAPCS SP_svc alignment for C ISR */
+    push    {r2, r3}                /* preserve unaligned SP in r3; keep sp 8B-aligned */
     mov     r0, r4                  /* arg: source number */
     blx     r1
+    pop     {r2, r3}
+    mov     sp, r3
     pop     {r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, sl, fp, ip, lr}
 .Licu_skip_call:
     ldmfd   sp!, {r2}

@@ -907,17 +907,71 @@ int main(void) {
     ui_open_lockscreen();
     save_ppm("build/ui_lock.ppm");
 
-    /* (t) Pull down translucent shade directly on Lockscreen and close with Back */
+    /* (t) Pull down translucent shade directly on Lockscreen and verify security gate */
+    assert(ui_is_locked() == 1);
+    uint16_t sb_snap[LCD_WIDTH * UI_STATUSBAR_H];
+    memcpy(sb_snap, g_fb, sizeof(sb_snap));
+    /* Partial pull (10 px < 14 px handle height) must NOT overwrite StatusBar */
     send_touch(IPC_MSG_TOUCH_DOWN, 120, 10);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 20);
+    assert(memcmp(sb_snap, g_fb, sizeof(sb_snap)) == 0);
     send_touch(IPC_MSG_TOUCH_MOVE, 120, 50);
     send_touch(IPC_MSG_TOUCH_UP, 120, 50);
     step_time(240U);
     assert(ui_shade_is_open() == 1);
     assert(ui_shade_is_opaque(1) == 0);
     save_ppm("build/ui_shade_lock.ppm");
+
+    /* Tapping a notification or Quick Settings launch tile must NOT bypass Lockscreen */
+    tap(120, 80); /* notif card 0 */
+    step_time(40U);
+    assert(ui_is_locked() == 1);
+    tap(120, 272); /* "Pull or tap for Quick Settings" */
+    step_time(40U);
+    tap(60, 84);   /* QS_BATTERY */
+    tap(60, 132);  /* QS_USB */
+    assert(ui_is_locked() == 1);
+    ui_settings_jump(0);
+    ui_push_screen(UI_SCR_CONSOLE);
+    assert(ui_is_locked() == 1);
+
+    /* Brightness slider midpoint (x=120 on [12..228]) sets 60% matching knob draw scale */
+    tap(120, 276);
+    assert(g_bl_hw == 60U);
+
     send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT);
     step_time(240U);
     assert(ui_shade_is_open() == 0);
+    assert(ui_is_locked() == 1);
+
+    /* (u) >4 notifications scroll & tap access on unlocked Home */
+    send_touch(IPC_MSG_TOUCH_DOWN, 36, 256);
+    send_touch(IPC_MSG_TOUCH_MOVE, 180, 256);
+    send_touch(IPC_MSG_TOUCH_UP, 180, 256);
+    step_time(40U);
+    assert(ui_is_locked() == 0);
+    for (uint32_t i = 0U; i < 6U; i++) {
+        struct ui_notification nn;
+        memset(&nn, 0, sizeof(nn));
+        snprintf(nn.id, sizeof(nn.id), "n_%u", (unsigned)i);
+        snprintf(nn.title, sizeof(nn.title), "Alert %u", (unsigned)i);
+        snprintf(nn.sub, sizeof(nn.sub), "Body");
+        nn.hh = 14U;
+        nn.mm = 35U;
+        ui_srv_notify_post(&nn);
+    }
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 10);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 50);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 50);
+    step_time(240U);
+    assert(ui_shade_is_open() == 1);
+    /* Scroll notifications list upward and verify shade remains responsive */
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 180);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 90);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 90);
+    tap(120, 272); /* Tap "Pull or tap for Quick Settings" -> closes/switches */
+    step_time(40U);
+    ui_shade_close(0);
 
     printf("[PASS] test_ui_host (presents=%u, sw_500ms_presents=%u, bl_hw_updates=%u, recents=%u)\n",
            (unsigned)g_present_calls, (unsigned)sw_pres_delta,

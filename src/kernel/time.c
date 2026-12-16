@@ -332,12 +332,17 @@ void time_dvfs_on_sched(int going_idle) {
     set_cpu_26m_locked(going_idle ? 1 : 0);
 }
 
-void time_cpu_idle_wfi(void) {
+int time_cpu_idle_wfi_if(int (*idle_ok)(void)) {
+    uint32_t flags = irq_save();
+    if (idle_ok != NULL && !idle_ok()) {
+        irq_restore(flags);
+        return 0;
+    }
     if (!s_time_ready) {
         cpu_wfi();
-        return;
+        irq_restore(flags);
+        return 1;
     }
-    uint32_t flags = irq_save();
     int drop_wfi = (s_dvfs_mode == CPU_DVFS_IDLE && s_cpu_26m == 0U) ? 1 : 0;
     if (drop_wfi) {
         set_cpu_26m_locked(1);
@@ -350,6 +355,11 @@ void time_cpu_idle_wfi(void) {
     }
     s_win_idle_26m += (uint32_t)(t1 - t0);
     irq_restore(flags);
+    return 1;
+}
+
+void time_cpu_idle_wfi(void) {
+    (void)time_cpu_idle_wfi_if(NULL);
 }
 
 void time_sync_ticks(void) {

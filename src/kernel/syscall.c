@@ -50,7 +50,7 @@ static int sys_log_write(uint32_t ptr, uint32_t len) {
 static int sys_ipc_alloc(uint32_t name_ptr, uint32_t name_len, uint32_t out_ptr) {
     char name[SYSCALL_IPC_NAME_MAX];
     mm_zero(name, sizeof(name));
-    if (name_ptr != 0U && name_len > 0U) {
+    if (name_len > 0U) {
         uint32_t n = (name_len < sizeof(name) - 1U) ? name_len : (sizeof(name) - 1U);
         if (copy_from_user(name, (const void *)(uintptr_t)name_ptr, n) != SYSCALL_OK) {
             return SYSCALL_EFAULT;

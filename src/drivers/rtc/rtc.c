@@ -64,7 +64,8 @@ static void (*s_delay_ms)(uint32_t ms);
 static void (*s_udelay)(uint32_t us);
 static uint16_t s_rtc_year = 2026U;
 static uint32_t s_rtc_days_base = RTC_DAYS_INIT_WORD;
-static uint32_t s_rtc_last_doy;
+static uint32_t s_rtc_day_offset;
+static uint32_t s_rtc_last_raw;
 
 static int is_leap_year(uint16_t y) {
     return ((y % 4U) == 0U && ((y % 100U) != 0U || (y % 400U) == 0U)) ? 1 : 0;
@@ -199,7 +200,8 @@ static void rtc_write_datetime_regs(uint16_t year, uint8_t month, uint8_t day,
 
     s_rtc_year = year;
     s_rtc_days_base = day_base;
-    s_rtc_last_doy = doy;
+    s_rtc_day_offset = 0U;
+    s_rtc_last_raw = (day_base + doy) & 0xFFFFU;
 
     wr32(RTC_SUBSEC_RELOAD, 0x8000U);
     wr32(RTC_SUBSEC, 0x8000U);
@@ -344,16 +346,29 @@ void rtc_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss) {
 void rtc_get_datetime(uint16_t *year, uint8_t *month, uint8_t *day, uint8_t *wday,
                       uint8_t *hh, uint8_t *mm, uint8_t *ss) {
     uint32_t h = 0U, m = 0U, s = 0U;
-    rtc_get_hms(&h, &m, &s);
-
     uint32_t raw_days = rd32(RTC_DAYS) & 0xFFFFU;
-    uint32_t doy = (raw_days >= s_rtc_days_base) ? (raw_days - s_rtc_days_base) : 0U;
-    if (doy < s_rtc_last_doy && raw_days < s_rtc_days_base + 10U) {
-        s_rtc_year++;
-        s_rtc_days_base = is_leap_year(s_rtc_year) ? (65536U - 366U) : (65536U - 365U);
-        doy = (raw_days >= RTC_DAYS_INIT_WORD) ? (raw_days - RTC_DAYS_INIT_WORD) : 0U;
+    rtc_get_hms(&h, &m, &s);
+    uint32_t raw_days2 = rd32(RTC_DAYS) & 0xFFFFU;
+    if (raw_days2 != raw_days) {
+        /* Midnight rollover raced between RTC_DAYS and RTC_SEC reads: resample atomically. */
+        raw_days = raw_days2;
+        rtc_get_hms(&h, &m, &s);
     }
-    s_rtc_last_doy = doy;
+
+    if (raw_days < s_rtc_last_raw && s_rtc_last_raw >= s_rtc_days_base) {
+        /* Hardware 16-bit day counter wrapped 65535 -> RTC_DAYS_INIT: accumulate
+         * full hardware period so leap and non-leap rollovers stay exact. */
+        uint32_t hw_init = rd32(RTC_DAYS_INIT) & 0xFFFFU;
+        if (hw_init < 65000U) {
+            hw_init = RTC_DAYS_INIT_WORD;
+        }
+        s_rtc_day_offset += 65536U - s_rtc_days_base;
+        s_rtc_days_base = hw_init;
+    }
+    s_rtc_last_raw = raw_days;
+
+    uint32_t doy = s_rtc_day_offset +
+                   ((raw_days >= s_rtc_days_base) ? (raw_days - s_rtc_days_base) : 0U);
 
     uint16_t yr = s_rtc_year;
     uint16_t diy = is_leap_year(yr) ? 366U : 365U;

@@ -61,6 +61,19 @@ int main(void) {
     assert(n <= PM_BAT_HIST_MAX);
     assert((meta.span_end_s - out[0].uptime_s) <= PM_BAT_HIST_WINDOW_S);
 
+    /* Changing auto_sleep_ms while already in PM_DIM must respect elapsed time */
+    pm_init();
+    pm_set_auto_dim_ms(5000U);
+    pm_set_auto_sleep_ms(30000U);
+    g_now_ms = 10000U;
+    pm_note_activity();
+    g_now_ms = 16000U;
+    pm_enter_dim();
+    assert(pm_is_dimmed() == 1 && pm_is_sleeping() == 0);
+    g_now_ms = 26000U; /* 16s elapsed since activity */
+    pm_set_auto_sleep_ms(12000U); /* elapsed (16s) >= new timeout (12s) -> sleeps now */
+    assert(pm_is_sleeping() == 1);
+
     printf("[PASS] test_pm (24h battery ring n=%u, span=%us, oldest=%us)\n",
            (unsigned)n, (unsigned)(meta.span_end_s - meta.span_start_s),
            (unsigned)out[0].uptime_s);

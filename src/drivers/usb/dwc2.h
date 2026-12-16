@@ -21,6 +21,10 @@ int usb_log_init(void);
  * bulk-IN completion check, mirroring the open_psi polling pattern). */
 void usb_poll_ep0(void);
 
+/* Optional monotonic millisecond source (uptime_ms) for EP0 poll deadlines. */
+typedef uint32_t (*dwc2_uptime_fn_t)(void);
+void dwc2_set_uptime_hook(dwc2_uptime_fn_t fn);
+
 /* 1 once the host issued SET_CONFIGURATION with our config value. */
 int usb_is_configured(void);
 

@@ -72,6 +72,8 @@ static int16_t s_shade_down_y;
 static int16_t s_shade_start_y;
 static int16_t s_qs_start_scroll;
 static int16_t s_notif_scroll;
+static int16_t s_notif_start_scroll;
+static int16_t s_notif_max_scroll;
 static int8_t  s_notif_swipe_idx = -1;
 static int16_t s_notif_swipe_dx;
 static int8_t  s_shade_hot = -1;
@@ -218,6 +220,11 @@ static void qs_describe_tile(enum qs_tile_id id, const struct ui_sys_stats *st,
 }
 
 static void qs_exec_tile(enum qs_tile_id id) {
+    if (ui_is_locked() && id != QS_BRIGHT && id != QS_THEME &&
+        id != QS_LOCK && id != QS_SLEEP) {
+        ui_show_toast("Unlock device first");
+        return;
+    }
     struct ui_sys_stats st;
     ui_srv_get_stats(&st);
 
@@ -354,6 +361,7 @@ void ui_shade_reset(void) {
     s_shade_y = 0;
     s_shade_tgt = 0;
     s_notif_scroll = 0;
+    s_notif_max_scroll = 0;
     s_notif_swipe_idx = -1;
     s_notif_swipe_dx = 0;
     s_shade_hot = -1;
@@ -436,6 +444,10 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
                 return 1;
             }
             if (s_shade_page == 1U && x >= 150 && x < 196) {
+                if (ui_is_locked()) {
+                    ui_show_toast("Unlock device first");
+                    return 1;
+                }
                 s_qs_edit = 1U;
                 s_qs_sel = -1;
                 s_qs_scroll = 0;
@@ -443,6 +455,10 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
                 return 1;
             }
             if (s_shade_page == 0U && x >= 146 && x < 194) {
+                if (ui_is_locked()) {
+                    ui_show_toast("Unlock device first");
+                    return 1;
+                }
                 ui_notify_clear_all();
                 ui_request_render();
                 return 1;
@@ -479,7 +495,7 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
             }
         }
 
-        if (y >= bot - ((s_shade_page == 0U) ? SHADE_HANDLE_HIT : 24)) {
+        if (y >= bot - 24) {
             s_shade_drag = 1U;
             s_shade_down_y = y;
             s_shade_start_y = s_shade_y;
@@ -490,17 +506,22 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
         s_shade_down_x = x;
         s_shade_down_y = y;
         s_qs_start_scroll = s_qs_scroll;
+        s_notif_start_scroll = s_notif_scroll;
         s_notif_swipe_idx = -1;
         s_notif_swipe_dx = 0;
 
         if (s_shade_page == 0U) {
-            int16_t ny = (int16_t)(y - (base_y + SHADE_NOTIF_Y - s_notif_scroll));
-            if (ny >= 0) {
-                int idx = (int)(ny / SHADE_NOTIF_H);
-                struct ui_notification nlist[UI_NOTIF_MAX];
-                uint32_t ncnt = ui_notify_list(nlist, UI_NOTIF_MAX);
-                if (idx >= 0 && (uint32_t)idx < ncnt) {
-                    s_shade_hot = (int8_t)idx;
+            if (y >= base_y + 244) {
+                s_shade_hot = -2;
+            } else {
+                int16_t ny = (int16_t)(y - (base_y + SHADE_NOTIF_Y - s_notif_scroll));
+                if (y >= base_y + SHADE_NOTIF_Y && ny >= 0) {
+                    int idx = (int)(ny / SHADE_NOTIF_H);
+                    struct ui_notification nlist[UI_NOTIF_MAX];
+                    uint32_t ncnt = ui_notify_list(nlist, UI_NOTIF_MAX);
+                    if (idx >= 0 && (uint32_t)idx < ncnt) {
+                        s_shade_hot = (int8_t)idx;
+                    }
                 }
             }
         } else {
@@ -543,14 +564,25 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
             return 1;
         }
         if (s_shade_drag == 5U) {
-            int32_t ns = (int32_t)s_qs_start_scroll - (y - s_shade_down_y);
-            if (ns < 0) {
-                ns = 0;
+            if (s_shade_page == 0U) {
+                int32_t ns = (int32_t)s_notif_start_scroll - (y - s_shade_down_y);
+                if (ns < 0) {
+                    ns = 0;
+                }
+                if (ns > s_notif_max_scroll) {
+                    ns = s_notif_max_scroll;
+                }
+                s_notif_scroll = (int16_t)ns;
+            } else {
+                int32_t ns = (int32_t)s_qs_start_scroll - (y - s_shade_down_y);
+                if (ns < 0) {
+                    ns = 0;
+                }
+                if (ns > s_qs_max_scroll) {
+                    ns = s_qs_max_scroll;
+                }
+                s_qs_scroll = (int16_t)ns;
             }
-            if (ns > s_qs_max_scroll) {
-                ns = s_qs_max_scroll;
-            }
-            s_qs_scroll = (int16_t)ns;
             ui_request_render();
             return 1;
         }
@@ -558,7 +590,7 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
             int16_t dx = (int16_t)(x - s_shade_down_x);
             int16_t dy = (int16_t)(y - s_shade_down_y);
             if (ui_abs16(dx) > UI_DRAG_SLOP || ui_abs16(dy) > UI_DRAG_SLOP) {
-                if (s_shade_page == 0U && s_shade_hot >= 0 &&
+                if (s_shade_page == 0U && s_shade_hot >= 0 && !ui_is_locked() &&
                     ui_abs16(dx) >= ui_abs16(dy)) {
                     struct ui_notification nlist[UI_NOTIF_MAX];
                     uint32_t ncnt = ui_notify_list(nlist, UI_NOTIF_MAX);
@@ -570,6 +602,12 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
                         ui_request_render();
                         return 1;
                     }
+                }
+                if (s_shade_page == 0U && s_notif_max_scroll > 0 && s_shade_hot >= 0 &&
+                    ui_abs16(dy) >= ui_abs16(dx)) {
+                    s_shade_drag = 5U;
+                    s_shade_hot = -1;
+                    return 1;
                 }
                 if (s_shade_page == 1U && s_qs_edit && s_shade_hot >= 0 && s_shade_hot < 64 &&
                     ui_abs16(dx) > ui_abs16(dy)) {
@@ -667,6 +705,12 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
             return 1;
         }
 
+        if (s_shade_page == 0U && hot == -2) {
+            s_shade_page = 1U;
+            s_qs_scroll = 0;
+            ui_request_render();
+            return 1;
+        }
         if (s_shade_page == 0U && hot >= 0) {
             struct ui_notification nlist[UI_NOTIF_MAX];
             uint32_t ncnt = ui_notify_list(nlist, UI_NOTIF_MAX);
@@ -761,16 +805,30 @@ static void draw_notif_card(struct gfx_ctx *ctx, int16_t ox, int16_t y,
 static void render_notifications(struct gfx_ctx *ctx, int16_t base_y, int translucent) {
     struct ui_notification nlist[UI_NOTIF_MAX];
     uint32_t cnt = ui_notify_list(nlist, UI_NOTIF_MAX);
+    int16_t view_y0 = (int16_t)(base_y + SHADE_NOTIF_Y);
+    int16_t view_h = 200;
+    s_notif_max_scroll = (cnt > 4U) ? (int16_t)((cnt - 4U) * SHADE_NOTIF_H) : 0;
+    if (s_notif_scroll > s_notif_max_scroll) {
+        s_notif_scroll = s_notif_max_scroll;
+    }
+    if (s_notif_scroll < 0) {
+        s_notif_scroll = 0;
+    }
 
     if (cnt == 0U) {
         ui_draw_centered_text(ctx, UI_W / 2, (int16_t)(base_y + 124), &g_font_ui_md,
                               "No notifications", GFX_RGB(0xAA, 0xAA, 0xAA), GFX_RGB(0, 0, 0));
     } else {
-        for (uint32_t i = 0U; i < cnt && i < 4U; i++) {
+        gfx_set_clip(ctx, 0, view_y0, UI_W, view_h);
+        for (uint32_t i = 0U; i < cnt; i++) {
             int16_t ox = (s_notif_swipe_idx == (int8_t)i) ? s_notif_swipe_dx : 0;
-            int16_t ry = (int16_t)(base_y + SHADE_NOTIF_Y + (int16_t)i * SHADE_NOTIF_H);
+            int16_t ry = (int16_t)(view_y0 + (int16_t)i * SHADE_NOTIF_H - s_notif_scroll);
+            if (ry + SHADE_NOTIF_H <= view_y0 || ry >= view_y0 + view_h) {
+                continue;
+            }
             draw_notif_card(ctx, ox, ry, &nlist[i], s_shade_hot == (int8_t)i, translucent);
         }
+        gfx_set_clip(ctx, 0, UI_STATUSBAR_H, UI_W, (int16_t)(base_y + SHADE_MAX_Y - UI_STATUSBAR_H));
     }
 
     ui_draw_centered_text(ctx, UI_W / 2, (int16_t)(base_y + 252), &g_font_ui_sm,
@@ -987,7 +1045,7 @@ void ui_shade_render(struct gfx_ctx *ctx, int translucent) {
         render_quick_settings(ctx, base_y, &st, translucent);
     }
 
-    gfx_reset_clip(ctx);
+    gfx_set_clip(ctx, 0, UI_STATUSBAR_H, UI_W, (int16_t)(UI_H - UI_STATUSBAR_H));
 
     if (translucent) {
         gfx_fill_rect_a4(ctx, 0, (int16_t)(y1 - 14), UI_W, 13, GFX_RGB(0x0A, 0x0A, 0x0A), 12U);

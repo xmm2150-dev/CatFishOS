@@ -17,6 +17,7 @@
  */
 
 #include "mmu.h"
+#include "irq.h"
 #include "mm.h"
 #include "mmio.h"
 
@@ -216,13 +217,26 @@ void mmu_user_as_destroy(struct mmu_user_as *as) {
     if (as == NULL) {
         return;
     }
-    if (as->ttbr0_pa != 0U && cp15_read_ttbr0() == as->ttbr0_pa) {
-        mmu_switch_as(mmu_kernel_ttbr0());
-    }
+    uint32_t flags = irq_save();
+    uint32_t cur_ttbr0 = cp15_read_ttbr0();
+    uint32_t k_ttbr0 = mmu_kernel_ttbr0();
     if (as->backing != NULL) {
+        if (as->ttbr0_pa != 0U && k_ttbr0 != 0U) {
+            if (cur_ttbr0 != as->ttbr0_pa) {
+                mmu_switch_as(as->ttbr0_pa);
+            }
+            /* Flush by user VA while as->ttbr0_pa is mapped to avoid VIPT
+             * D-Cache aliasing between 0x20001000..0x20003FFF and 0x601xxxxx. */
+            dcache_flush_range((const void *)(uintptr_t)MMU_USER_STACK_BASE_VA,
+                               MMU_USER_PAGES * 4096U);
+            mmu_switch_as((cur_ttbr0 == as->ttbr0_pa) ? k_ttbr0 : cur_ttbr0);
+        }
         dcache_flush_range(as->backing, MMU_USER_PAGES * 4096U);
-        kfree(as->backing);
+    } else if (as->ttbr0_pa != 0U && cur_ttbr0 == as->ttbr0_pa) {
+        mmu_switch_as(k_ttbr0);
     }
+    irq_restore(flags);
+    kfree(as->backing);
     kfree(as->l2);
     kfree(as->l1);
     mm_zero(as, sizeof(*as));

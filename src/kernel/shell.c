@@ -1045,13 +1045,14 @@ static void audio_print_status(void) {
     audio_get_state(&st);
     klogf("[SHELL] audio dsp=%u(fw=%u,%uB) rev=%x id=%x ver=%x afe=%u route=%s mic=%s "
           "vol=%u%% mgain=%u%% mute=%u tone=%u tx=%u rx=%u loop=%u "
-          "peak=%u rms=%u irqs=%u cmd=%u(err=%u) fail=%u(%x,%x)\n",
+          "txf=%u rxf=%u und=%u peak=%u rms=%u irqs=%u cmd=%u(err=%u) fail=%u(%x,%x)\n",
           (unsigned)st.dsp_booted, (unsigned)st.fw_loaded, (unsigned)st.fw_bytes,
           (unsigned)st.chip_rev, (unsigned)st.dsp_id, (unsigned)st.dsp_ver,
           (unsigned)st.afe_active, audio_route_name(st.route), audio_mic_name(st.mic),
           (unsigned)st.volume, (unsigned)st.mic_gain, (unsigned)st.muted,
           (unsigned)st.tone_active, (unsigned)st.pcm_tx_active, (unsigned)st.pcm_rx_active,
-          (unsigned)st.loopback, (unsigned)st.mic_peak_q15, (unsigned)st.mic_rms_q15,
+          (unsigned)st.loopback, (unsigned)st.tx_frames, (unsigned)st.rx_frames,
+          (unsigned)st.tx_underruns, (unsigned)st.mic_peak_q15, (unsigned)st.mic_rms_q15,
           (unsigned)st.dsp_irqs, (unsigned)st.cmd_count, (unsigned)st.cmd_errors,
           (unsigned)st.fail_stage, (unsigned)st.fail_detail, (unsigned)st.last_d2a_stat);
     if (st.fail_stage == 1U) {
@@ -1071,9 +1072,49 @@ static void audio_print_status(void) {
     }
 }
 
+static void audio_print_dbg(void) {
+    struct audio_debug dbg;
+    audio_get_debug(&dbg);
+    audio_print_status();
+    klogf("[SHELL] audio_hw dsp_ctrl=%x d2a=%x pcm_stat=%x 10c0=%x 2100=%x 2104=%x "
+          "pmu=%x/%x/%x/%x pcl43=%x\n",
+          (unsigned)shell_mmio_rd32(0xE3300000U),
+          (unsigned)shell_mmio_rd32(0xE3300018U),
+          (unsigned)(shell_mmio_rd32(0xE3302748U) >> 16),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C0U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x2100U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x2104U),
+          (unsigned)shell_mmio_rd32(0xE4A00220U),
+          (unsigned)shell_mmio_rd32(0xE4A00224U),
+          (unsigned)shell_mmio_rd32(0xE4A00228U),
+          (unsigned)shell_mmio_rd32(0xE4A0022CU),
+          (unsigned)shell_mmio_rd32(0xE48000ACU));
+    klogf("[SHELL] audio_icu g=%u thr=%u m1=%x p36..41=%u/%u/%u/%u hits=%u/%u/%u/%u\n",
+          (unsigned)icu_read_global(),
+          (unsigned)icu_read_threshold(),
+          (unsigned)icu_read_mask_reg(1U),
+          (unsigned)icu_read_priority(36U), (unsigned)icu_read_priority(37U),
+          (unsigned)icu_read_priority(40U), (unsigned)icu_read_priority(41U),
+          (unsigned)icu_dbg_hits[36], (unsigned)icu_dbg_hits[37],
+          (unsigned)icu_dbg_hits[40], (unsigned)icu_dbg_hits[41]);
+    klogf("[SHELL] cmd20=%x,%x,%x,%x,%x,%x,%x,%x cmd23=%x,%x,%x,%x,%x,%x,%x,%x,%x\n",
+          dbg.cmd20[0], dbg.cmd20[1], dbg.cmd20[2], dbg.cmd20[3],
+          dbg.cmd20[4], dbg.cmd20[5], dbg.cmd20[6], dbg.cmd20[7],
+          dbg.cmd23[0], dbg.cmd23[1], dbg.cmd23[2], dbg.cmd23[3], dbg.cmd23[4],
+          dbg.cmd23[5], dbg.cmd23[6], dbg.cmd23[7], dbg.cmd23[8]);
+    klogf("[SHELL] tdesc=%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x\n",
+          dbg.tdesc[0], dbg.tdesc[1], dbg.tdesc[2], dbg.tdesc[3],
+          dbg.tdesc[4], dbg.tdesc[5], dbg.tdesc[6], dbg.tdesc[7],
+          dbg.tdesc[8], dbg.tdesc[9], dbg.tdesc[10]);
+}
+
 static int cmd_audio(int argc, char *argv[]) {
     if (argc == 1 || (argc == 2 && str_eq(argv[1], "status"))) {
         audio_print_status();
+        return 0;
+    }
+    if (argc == 2 && str_eq(argv[1], "dbg")) {
+        audio_print_dbg();
         return 0;
     }
     if (argc == 2 && str_eq(argv[1], "load")) {
@@ -1199,7 +1240,7 @@ static int cmd_audio(int argc, char *argv[]) {
         klogf("[SHELL] audio stopped\n");
         return 0;
     }
-    klogf("[SHELL] err: usage: audio [status|load|route|vol|mute|beep|chime|mic|loop|stop]\n");
+    klogf("[SHELL] err: usage: audio [status|dbg|load|route|vol|mute|beep|chime|mic|loop|stop]\n");
     return -1;
 }
 

@@ -95,6 +95,12 @@ struct audio_state {
     uint32_t rx_available;
 };
 
+struct audio_debug {
+    uint16_t cmd20[8];
+    uint16_t cmd23[9];
+    uint16_t tdesc[11];
+};
+
 void audio_set_ops(const struct audio_ops *ops);
 
 /* Initialize audio driver, clocks/PMU/GPIO, and boot embedded TeakLite DSP v3.
@@ -147,6 +153,7 @@ void audio_handle_event(uint32_t evt);
 void audio_dsp_irq_handler(uint32_t icu_src);
 
 void audio_get_state(struct audio_state *out);
+void audio_get_debug(struct audio_debug *out);
 
 /* Pure integer / Q15 helpers (exposed for host ASan/UBSan testing). */
 int audio_dsp_validate_image(const uint8_t *buf, uint32_t len,

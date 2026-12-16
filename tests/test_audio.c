@@ -264,18 +264,26 @@ int main(void) {
     uint16_t w20[8], w23[9];
     audio_afe_build_words(AUDIO_ROUTE_HS, AUDIO_MIC_AUX, 80U, 75U, 0, w20, w23);
     assert(w20[0] == 2U);
-    assert((w20[2] & 0x0601U) == 0x0601U);
-    assert((w20[3] & 0x0E0CU) == 0x0E0CU);
-    assert((w20[4] & 0x01A0U) == 0x01A0U); /* MIC2 + bias */
-    assert((w20[5] & 0x0001U) == 1U);      /* ADC on */
-    assert((w20[7] & 0x1840U) == 0x1840U); /* MIC2 mux */
-    assert(w23[4] == 1U && w23[5] == 1U);
+    assert((w20[2] & 0x0620U) == 0x0620U);
+    assert((w20[3] & 0x040EU) == 0x040EU);
+    assert((w20[4] & 0x0020U) == 0x0020U); /* MIC2 bit 5 */
+    assert((w20[7] & 0x1040U) == 0x1040U); /* Master AFE + MIC2 mux */
+    assert(w23[0] == 2U && w23[4] == 130U && w23[5] == 0xFFFFU && w23[6] == 0U);
 
     audio_afe_build_words(AUDIO_ROUTE_SPK, AUDIO_MIC_NONE, 80U, 0U, 0, w20, w23);
-    assert(w20[0] == 2U && (w20[3] & 0x0223U) == 0x0223U && (w20[7] & 0x1000U) == 0x1000U);
+    assert(w20[0] == 2U && w20[2] == 0x0630U && w20[3] == 0x0080U);
+    assert(w20[4] == 0x0140U && (w20[5] & 0x0001U) == 1U && w20[7] == 0x1900U);
+    assert(w23[0] == 2U && w23[4] == 130U && w23[5] == 0xFFFFU);
+
+    audio_afe_build_words(AUDIO_ROUTE_SPK, AUDIO_MIC_MAIN, 100U, 70U, 0, w20, w23);
+    assert(w20[2] == 0x0630U && (w20[5] & 0x000FU) == 0x0001U); /* dac_pga=0 max gain */
+    assert((w20[7] & 0x1930U) == 0x1930U && w23[4] == 150U);
+
+    audio_afe_build_words(AUDIO_ROUTE_RCV, AUDIO_MIC_NONE, 100U, 0U, 0, w20, w23);
+    assert((w20[2] & 0x0641U) == 0x0641U && w20[3] == 0x0080U && w20[7] == 0x1000U);
 
     audio_afe_build_words(AUDIO_ROUTE_SPK, AUDIO_MIC_NONE, 80U, 0U, 1, w20, w23);
-    assert(w20[0] == 0U && w20[2] == 0U && w23[4] == 0U);
+    assert(w20[0] == 0U && w20[2] == 0U && w20[5] == 0U && w23[4] == 0U);
 
     /* 2. Validate mic DC-block + peak/RMS estimator */
     int16_t dc_sig[40];
@@ -343,6 +351,10 @@ int main(void) {
     assert((g_pcl_ear_amp & 0x200U) == 0x200U); /* Active on HS! */
     assert((g_pmu_224 & 0x10U) == 0U);         /* PMU analog LDO enabled */
     assert(g_dsp_ram[(DSP_TONE_BUF + 12U - DSP_BASE) >> 1] == 160U); /* 20ms * 8 */
+    assert(g_dsp_ram[(DSP_TONE_BUF + 16U - DSP_BASE) >> 1] == 10U);  /* tdesc[8] = 10 */
+    struct audio_debug adbg;
+    audio_get_debug(&adbg);
+    assert(adbg.cmd20[0] == 2U && adbg.tdesc[6] == 160U && adbg.tdesc[8] == 10U);
 
     /* Mute must drop EAR_AMP_EN immediately, unmute restores it */
     assert(audio_set_mute(1) == AUDIO_OK);

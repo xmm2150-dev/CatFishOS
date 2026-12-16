@@ -42,7 +42,7 @@ CatFishOS/
             icu_dispatch.S    # IRQ dispatcher in .itcm.irq (VMA 0xFFFF0040+, EOI +0x480=1)
       timer/ timer.{c,h}      # polling counter 0xE4500000 + CAPCOM0 T0/ch7
       lcd/  lcd.{c,h}         # LCD ILI9341 (MIPI DBI 0xE1000000): probe + DBI_CLC +
-                              # seq A (SMD/BOE) + seq F + RGB565 GRA DMA/FB driver
+                              # seq A/F + 78 MHz PLL5 GRA DMA (83 FPS), dirty_bands (0 FPS idle)
             fbcon.{c,h}       # 8x8 ASCII console (30x40) over the LCD framebuffer
       rtc/  rtc.{c,h}         # RTC 0xE4300000 & OSC32K (32.768 kHz crystal startup, shared with KPD)
       kpd/  kpd.{c,h}         # keypad matrix 0xE4200000 (HOME/POWER/VOL_UP/VOL_DN, ICU 71)

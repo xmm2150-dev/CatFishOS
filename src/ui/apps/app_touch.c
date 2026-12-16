@@ -135,5 +135,6 @@ static const struct ui_screen_ops s_touch_ops = {
 };
 
 const struct ui_app_manifest g_app_touch = {
-    "org.catfishos.touch", "Touch", UI_APP_CAT_DIAGNOSTIC, &g_ic_app_touch, &s_touch_ops
+    "org.catfishos.touch", "Touch", UI_APP_CAT_DIAGNOSTIC, &g_ic_app_touch, &s_touch_ops,
+    NULL, 0U
 };

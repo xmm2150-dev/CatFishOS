@@ -30,6 +30,21 @@
 #define UI_BEZEL_MENU     1U
 #define UI_BEZEL_BACK     2U
 
+/* Home Launcher 4x4 grid geometry */
+#define UI_HOME_COLS      4U
+#define UI_HOME_ROWS      4U
+#define UI_HOME_CELL_W    56
+#define UI_HOME_CELL_H    56
+#define UI_HOME_GRID_X0   8
+#define UI_HOME_GRID_Y0   26
+
+struct ui_rect {
+    int16_t x;
+    int16_t y;
+    int16_t w;
+    int16_t h;
+};
+
 /* UI-level physical key codes (decoupled from kpd.h; verified in ui.c). */
 #define UI_KEY_HOME       1U
 #define UI_KEY_POWER      2U
@@ -44,7 +59,17 @@ enum ui_app_category {
 
 enum ui_screen_cmd {
     UI_CMD_HOME_RESET_PAGE = 1,
-    UI_CMD_SETTINGS_JUMP   = 2
+    UI_CMD_SETTINGS_JUMP   = 2,
+    UI_CMD_CLOCK_OPEN_SW   = 3
+};
+
+enum ui_wallpaper_id {
+    UI_WP_AUTO = 0,
+    UI_WP_NEXUS,
+    UI_WP_HOLO,
+    UI_WP_AMBER,
+    UI_WP_GRID,
+    UI_WP_COUNT
 };
 
 struct ui_theme {
@@ -76,12 +101,29 @@ struct ui_screen_ops {
     void (*on_command)(int cmd, int arg);
 };
 
+struct ui_widget_desc {
+    const char *id;
+    const char *title;
+    uint8_t     def_cols;
+    uint8_t     def_rows;
+    uint8_t     min_cols;
+    uint8_t     min_rows;
+    uint8_t     max_cols;
+    uint8_t     max_rows;
+    void (*render)(struct gfx_ctx *ctx, const struct ui_rect *r,
+                   uint8_t cols, uint8_t rows, int pressed);
+    int  (*on_tap)(const struct ui_rect *r, int16_t x, int16_t y,
+                   uint8_t cols, uint8_t rows);
+};
+
 struct ui_app_manifest {
     const char                   *id;
     const char                   *label;
     enum ui_app_category          category;
     const struct gfx_icon_rgb565 *icon;
     const struct ui_screen_ops   *ops;
+    const struct ui_widget_desc  *widgets;
+    uint8_t                       widget_count;
 };
 
 /* Read-only kernel/driver service snapshot exposed to apps */
@@ -140,6 +182,45 @@ struct ui_sys_stats {
     uint32_t auto_sleep_ms;
     uint32_t sleep_count;
     uint32_t total_sleep_ms;
+    uint8_t  dvfs_sched;
+};
+
+#define UI_BAT_HIST_MAX      288U
+#define UI_BAT_HIST_WINDOW_S 86400U
+#define UI_BAT_F_CHARGING    0x01U
+#define UI_BAT_F_SCREEN_ON   0x02U
+#define UI_BAT_F_CPU_FAST    0x04U
+#define UI_BAT_F_VALID       0x08U
+
+struct ui_bat_sample {
+    uint32_t uptime_s;
+    uint8_t  pct;
+    uint8_t  flags;
+};
+
+struct ui_bat_hist_meta {
+    uint32_t span_start_s;
+    uint32_t span_end_s;
+    uint32_t session_s;
+    uint16_t count;
+    uint8_t  charging_now;
+};
+
+#define UI_NOTIF_MAX      8U
+#define UI_NOTIF_ONGOING  0x01U
+
+struct ui_notification {
+    char                      id[24];
+    char                      app_id[28];
+    int                       app_cmd;
+    int                       app_arg;
+    const struct gfx_icon_a4 *icon;
+    uint16_t                  accent;
+    char                      title[28];
+    char                      sub[40];
+    uint8_t                   hh;
+    uint8_t                   mm;
+    uint8_t                   flags;
 };
 
 /* OS System Services */
@@ -147,6 +228,16 @@ void     ui_srv_get_stats(struct ui_sys_stats *out);
 void     ui_srv_set_charging(int enable);
 void     ui_srv_set_auto_dim_ms(uint32_t ms);
 void     ui_srv_set_auto_sleep_ms(uint32_t ms);
+void     ui_srv_set_dvfs_sched(int on);
+enum ui_wallpaper_id ui_srv_get_wallpaper(void);
+void     ui_srv_set_wallpaper(enum ui_wallpaper_id wp);
+const char *ui_srv_wallpaper_name(enum ui_wallpaper_id wp);
+void     ui_srv_open_wallpaper_picker(void);
+void     ui_srv_open_settings_page(int page_id);
+uint32_t ui_srv_get_bat_history(struct ui_bat_sample *out, uint32_t max,
+                                struct ui_bat_hist_meta *meta);
+void     ui_srv_notify_post(const struct ui_notification *n);
+void     ui_srv_notify_clear(const char *id);
 uint32_t ui_srv_get_threads(struct ui_thread_snap *out, uint32_t max);
 void     ui_srv_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss, uint32_t *sub);
 uint32_t ui_srv_uptime_ms(void);

@@ -79,12 +79,14 @@ static const struct ui_theme s_themes[UI_THEME_COUNT] = {
 
 static struct gfx_ctx   s_ctx;
 static uint16_t        *s_wallpaper_fb;
-static uint8_t          s_wp_built_theme = 0xFFU;
+static uint16_t        *s_trans_fb;
+static uint8_t          s_wp_built_eff = 0xFFU;
 
 static int              s_ready;
 static int              s_active;
 static int              s_display_off;
 static enum ui_theme_id s_theme = UI_THEME_GINGERBREAD;
+static enum ui_wallpaper_id s_wallpaper = UI_WP_AUTO;
 
 /* Navigation back stack & MRU Recents (with live 80x106 thumbnails) */
 struct ui_recent_slot {
@@ -99,13 +101,23 @@ static struct ui_recent_slot s_recents[UI_RECENTS_MAX];
 static uint8_t               s_recents_len;
 
 /* Screen transition state */
-static uint8_t          s_trans_active;
-static uint8_t          s_trans_closing;
-static enum ui_screen   s_trans_bg_scr;
-static enum ui_screen   s_trans_fg_scr;
-static uint32_t         s_trans_start_ms;
-static int16_t          s_trans_ox;
-static int16_t          s_trans_oy;
+static uint8_t                      s_trans_active;
+static uint8_t                      s_trans_closing;
+static uint8_t                      s_trans_mode; /* 0=slide_x, 1=slide_y, 2=zoom_app */
+static enum ui_screen               s_trans_bg_scr;
+static enum ui_screen               s_trans_fg_scr;
+static const struct ui_app_manifest *s_trans_app;
+static struct ui_rect               s_trans_src;
+static struct ui_rect               s_app_launch_rects[UI_SCR_COUNT];
+static uint32_t                     s_trans_start_ms;
+static uint32_t                     s_trans_eq;
+static int16_t                      s_trans_ox;
+static int16_t                      s_trans_oy;
+
+/* Real dynamic notification store */
+static struct ui_notification       s_notifs[UI_NOTIF_MAX];
+static uint8_t                      s_notif_count;
+static uint8_t                      s_low_bat_dismissed;
 
 /* Backlight live-throttling */
 static uint8_t          s_backlight = 100U;
@@ -132,41 +144,90 @@ static uint8_t          s_anim_req;
 static void sync_anim_timer(void);
 static void ui_render_all(void);
 
-/* ---------- Wallpaper Cache ---------- */
+/* ---------- Wallpaper Cache & Registry ---------- */
 
-static void ensure_wallpaper(enum ui_theme_id theme) {
-    if (s_wallpaper_fb == NULL || s_wp_built_theme == (uint8_t)theme) {
+static enum ui_wallpaper_id effective_wallpaper(enum ui_wallpaper_id wp) {
+    if (wp == UI_WP_AUTO || (uint32_t)wp >= (uint32_t)UI_WP_COUNT) {
+        return (s_theme == UI_THEME_HOLO) ? UI_WP_HOLO : UI_WP_NEXUS;
+    }
+    return wp;
+}
+
+const char *ui_srv_wallpaper_name(enum ui_wallpaper_id wp) {
+    switch (wp) {
+    case UI_WP_AUTO:  return "Theme Default";
+    case UI_WP_NEXUS: return "Nexus Dark";
+    case UI_WP_HOLO:  return "Holo Blue";
+    case UI_WP_AMBER: return "Solar Amber";
+    case UI_WP_GRID:  return "Matrix Grid";
+    default:          return "Theme Default";
+    }
+}
+
+void ui_render_wallpaper_id_to(struct gfx_ctx *wp, enum ui_wallpaper_id req) {
+    if (wp == NULL || wp->fb == NULL) {
+        return;
+    }
+    enum ui_wallpaper_id eff = effective_wallpaper(req);
+
+    if (eff == UI_WP_HOLO) {
+        gfx_fill_grad_v(wp, 0, 0, UI_W, 180,
+                        GFX_RGB(0x0B, 0x21, 0x3E), GFX_RGB(0x1B, 0x11, 0x32));
+        gfx_fill_grad_v(wp, 0, 180, UI_W, 140,
+                        GFX_RGB(0x1B, 0x11, 0x32), GFX_RGB(0x07, 0x09, 0x12));
+        gfx_fill_circle_soft(wp, 38,  86,  62, GFX_RGB(0x1C, 0x8A, 0xE8), 7);
+        gfx_fill_circle_soft(wp, 196, 132, 54, GFX_RGB(0x74, 0x30, 0xCC), 7);
+        gfx_fill_circle_soft(wp, 118, 124, 48, GFX_RGB(0x28, 0x6C, 0xC8), 5);
+        gfx_fill_circle_soft(wp, 34,  214, 40, GFX_RGB(0x66, 0x2E, 0xCC), 6);
+        gfx_fill_circle_soft(wp, 204, 248, 36, GFX_RGB(0x22, 0x7A, 0xD4), 5);
+    } else if (eff == UI_WP_AMBER) {
+        gfx_fill_grad_v(wp, 0, 0, UI_W, 170,
+                        GFX_RGB(0x18, 0x0C, 0x10), GFX_RGB(0x36, 0x18, 0x0A));
+        gfx_fill_grad_v(wp, 0, 170, UI_W, 150,
+                        GFX_RGB(0x36, 0x18, 0x0A), GFX_RGB(0x0A, 0x06, 0x08));
+        gfx_fill_circle_soft(wp, 168, 108, 66, GFX_RGB(0xFF, 0x78, 0x18), 7);
+        gfx_fill_circle_soft(wp, 54,  188, 52, GFX_RGB(0xCC, 0x33, 0x22), 6);
+        gfx_fill_circle_soft(wp, 134, 224, 38, GFX_RGB(0xFF, 0xB8, 0x30), 5);
+        gfx_fill_rect_a4(wp, 0, 166, UI_W, 2, GFX_RGB(0xFF, 0xAA, 0x33), 6);
+    } else if (eff == UI_WP_GRID) {
+        gfx_fill_grad_v(wp, 0, 0, UI_W, 180,
+                        GFX_RGB(0x04, 0x12, 0x12), GFX_RGB(0x0A, 0x22, 0x1C));
+        gfx_fill_grad_v(wp, 0, 180, UI_W, 140,
+                        GFX_RGB(0x0A, 0x22, 0x1C), GFX_RGB(0x02, 0x08, 0x08));
+        gfx_fill_circle_soft(wp, 120, 150, 74, GFX_RGB(0x18, 0xAA, 0x66), 5);
+        for (int16_t y = 28; y < UI_H; y += 28) {
+            gfx_fill_rect_a4(wp, 0, y, UI_W, 1, GFX_RGB(0x33, 0xDD, 0x88), 3);
+        }
+        for (int16_t x = 24; x < UI_W; x += 28) {
+            gfx_fill_rect_a4(wp, x, 20, 1, UI_H - 20, GFX_RGB(0x33, 0xDD, 0x88), 3);
+        }
+    } else {
+        gfx_fill_grad_v(wp, 0, 0, UI_W, 160,
+                        GFX_RGB(0x15, 0x18, 0x1E), GFX_RGB(0x25, 0x2A, 0x32));
+        gfx_fill_grad_v(wp, 0, 160, UI_W, 160,
+                        GFX_RGB(0x25, 0x2A, 0x32), GFX_RGB(0x0E, 0x10, 0x14));
+        gfx_fill_circle_soft(wp, 120, 140, 72, GFX_RGB(0x3A, 0x46, 0x56), 4);
+        gfx_fill_rect_a4(wp, 0,   88,  108, 4, GFX_RGB(0xE0, 0x42, 0x38), 5);
+        gfx_fill_rect_a4(wp, 18,  114, 176, 4, GFX_RGB(0x7A, 0xCC, 0x18), 5);
+        gfx_fill_rect_a4(wp, 18,  114, 14,  4, GFX_RGB(0xCC, 0xFF, 0x88), 11);
+        gfx_fill_rect_a4(wp, 116, 120, 8,  144, GFX_RGB(0x33, 0x99, 0xFF), 5);
+        gfx_fill_rect_a4(wp, 116, 120, 8,  10, GFX_RGB(0xAA, 0xEE, 0xFF), 11);
+        gfx_fill_rect_a4(wp, 176, 172, 7,  96, GFX_RGB(0xE8, 0xB8, 0x30), 5);
+        gfx_fill_rect_a4(wp, 176, 172, 7,  8,  GFX_RGB(0xFF, 0xF0, 0xAA), 11);
+        gfx_fill_rect_a4(wp, 56,  234, 184, 5, GFX_RGB(0x66, 0xCC, 0x22), 5);
+    }
+}
+
+static void ensure_wallpaper(enum ui_wallpaper_id wp_req) {
+    enum ui_wallpaper_id eff = effective_wallpaper(wp_req);
+    if (s_wallpaper_fb == NULL || s_wp_built_eff == (uint8_t)eff) {
         return;
     }
     struct gfx_ctx wp;
     gfx_init(&wp, s_wallpaper_fb, LCD_WIDTH, LCD_HEIGHT, 0);
-
-    if (theme == UI_THEME_HOLO) {
-        gfx_fill_grad_v(&wp, 0, 0, UI_W, 180,
-                        GFX_RGB(0x0B, 0x21, 0x3E), GFX_RGB(0x1B, 0x11, 0x32));
-        gfx_fill_grad_v(&wp, 0, 180, UI_W, 140,
-                        GFX_RGB(0x1B, 0x11, 0x32), GFX_RGB(0x07, 0x09, 0x12));
-        gfx_fill_circle_soft(&wp, 38,  86,  62, GFX_RGB(0x1C, 0x8A, 0xE8), 7);
-        gfx_fill_circle_soft(&wp, 196, 132, 54, GFX_RGB(0x74, 0x30, 0xCC), 7);
-        gfx_fill_circle_soft(&wp, 118, 124, 48, GFX_RGB(0x28, 0x6C, 0xC8), 5);
-        gfx_fill_circle_soft(&wp, 34,  214, 40, GFX_RGB(0x66, 0x2E, 0xCC), 6);
-        gfx_fill_circle_soft(&wp, 204, 248, 36, GFX_RGB(0x22, 0x7A, 0xD4), 5);
-    } else {
-        gfx_fill_grad_v(&wp, 0, 0, UI_W, 160,
-                        GFX_RGB(0x15, 0x18, 0x1E), GFX_RGB(0x25, 0x2A, 0x32));
-        gfx_fill_grad_v(&wp, 0, 160, UI_W, 160,
-                        GFX_RGB(0x25, 0x2A, 0x32), GFX_RGB(0x0E, 0x10, 0x14));
-        gfx_fill_circle_soft(&wp, 120, 140, 72, GFX_RGB(0x3A, 0x46, 0x56), 4);
-        gfx_fill_rect_a4(&wp, 0,   88,  108, 4, GFX_RGB(0xE0, 0x42, 0x38), 5);
-        gfx_fill_rect_a4(&wp, 18,  114, 176, 4, GFX_RGB(0x7A, 0xCC, 0x18), 5);
-        gfx_fill_rect_a4(&wp, 18,  114, 14,  4, GFX_RGB(0xCC, 0xFF, 0x88), 11);
-        gfx_fill_rect_a4(&wp, 116, 120, 8,  144, GFX_RGB(0x33, 0x99, 0xFF), 5);
-        gfx_fill_rect_a4(&wp, 116, 120, 8,  10, GFX_RGB(0xAA, 0xEE, 0xFF), 11);
-        gfx_fill_rect_a4(&wp, 176, 172, 7,  96, GFX_RGB(0xE8, 0xB8, 0x30), 5);
-        gfx_fill_rect_a4(&wp, 176, 172, 7,  8,  GFX_RGB(0xFF, 0xF0, 0xAA), 11);
-        gfx_fill_rect_a4(&wp, 56,  234, 184, 5, GFX_RGB(0x66, 0xCC, 0x22), 5);
-    }
-    s_wp_built_theme = (uint8_t)theme;
+    gfx_reset_clip(&wp);
+    ui_render_wallpaper_id_to(&wp, eff);
+    s_wp_built_eff = (uint8_t)eff;
 }
 
 /* ---------- System Service Facade (Apps & Shade) ---------- */
@@ -238,13 +299,302 @@ void ui_srv_get_stats(struct ui_sys_stats *out) {
     out->auto_sleep_ms = pmst.auto_sleep_ms;
     out->sleep_count = pmst.sleep_count;
     out->total_sleep_ms = pmst.total_sleep_ms;
+    out->dvfs_sched = (time_get_dvfs_mode() != CPU_DVFS_OFF) ? 1U : 0U;
 #else
     out->deep_idle = 0U;
     out->auto_dim_ms = s_host_auto_dim_ms;
     out->auto_sleep_ms = s_host_auto_sleep_ms;
     out->sleep_count = 0U;
     out->total_sleep_ms = 0U;
+    out->dvfs_sched = (time_get_dvfs_mode() != CPU_DVFS_OFF) ? 1U : 0U;
 #endif
+}
+
+void ui_srv_set_dvfs_sched(int on) {
+    time_set_dvfs_mode(on ? CPU_DVFS_SCHED : CPU_DVFS_OFF);
+    ui_request_render();
+}
+
+enum ui_wallpaper_id ui_srv_get_wallpaper(void) {
+    return s_wallpaper;
+}
+
+void ui_srv_set_wallpaper(enum ui_wallpaper_id wp) {
+    if ((uint32_t)wp >= (uint32_t)UI_WP_COUNT) {
+        return;
+    }
+    s_wallpaper = wp;
+    s_wp_built_eff = 0xFFU;
+    if (s_active) {
+        ui_render_all();
+    }
+}
+
+void ui_srv_open_wallpaper_picker(void) {
+    ui_push_screen(UI_SCR_WALLPAPER);
+}
+
+void ui_srv_open_settings_page(int page_id) {
+    ui_settings_jump(page_id);
+}
+
+uint32_t ui_srv_get_bat_history(struct ui_bat_sample *out, uint32_t max,
+                                struct ui_bat_hist_meta *meta) {
+    struct pm_bat_hist_meta pmeta;
+    uint32_t n = 0U;
+    if (out != NULL && max > 0U) {
+        struct pm_bat_sample tmp[UI_BAT_HIST_MAX];
+        uint32_t cap = (max < UI_BAT_HIST_MAX) ? max : UI_BAT_HIST_MAX;
+        n = pm_get_battery_history(tmp, cap, &pmeta);
+        for (uint32_t i = 0U; i < n; i++) {
+            out[i].uptime_s = tmp[i].uptime_s;
+            out[i].pct = tmp[i].pct;
+            out[i].flags = tmp[i].flags;
+        }
+    } else {
+        n = pm_get_battery_history(NULL, 0U, &pmeta);
+    }
+    if (meta != NULL) {
+        meta->span_start_s = pmeta.span_start_s;
+        meta->span_end_s = pmeta.span_end_s;
+        meta->session_s = pmeta.session_s;
+        meta->count = pmeta.count;
+        meta->charging_now = pmeta.charging_now;
+    }
+    return n;
+}
+
+static int str_eq(const char *a, const char *b) {
+    if (a == NULL || b == NULL) {
+        return 0;
+    }
+    while (*a != '\0' && *b != '\0') {
+        if (*a++ != *b++) {
+            return 0;
+        }
+    }
+    return (*a == '\0' && *b == '\0') ? 1 : 0;
+}
+
+static void str_copy_safe(char *dst, size_t cap, const char *src) {
+    if (dst == NULL || cap == 0U) {
+        return;
+    }
+    size_t i = 0U;
+    if (src != NULL) {
+        while (src[i] != '\0' && i + 1U < cap) {
+            dst[i] = src[i];
+            i++;
+        }
+    }
+    dst[i] = '\0';
+}
+
+void ui_srv_notify_post(const struct ui_notification *n) {
+    if (n == NULL || n->id[0] == '\0') {
+        return;
+    }
+    int idx = -1;
+    for (uint8_t i = 0U; i < s_notif_count; i++) {
+        if (str_eq(s_notifs[i].id, n->id)) {
+            idx = (int)i;
+            break;
+        }
+    }
+    if (idx < 0) {
+        if (s_notif_count < UI_NOTIF_MAX) {
+            idx = (int)s_notif_count++;
+        } else {
+            /* Evict oldest non-ongoing notification, or last slot */
+            idx = (int)(UI_NOTIF_MAX - 1U);
+            for (int i = (int)UI_NOTIF_MAX - 1; i >= 0; i--) {
+                if ((s_notifs[i].flags & UI_NOTIF_ONGOING) == 0U) {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+    }
+    s_notifs[idx] = *n;
+    if (s_notifs[idx].hh == 0U && s_notifs[idx].mm == 0U) {
+        uint32_t hh = 0U, mm = 0U, ss = 0U;
+        rtc_get_hms(&hh, &mm, &ss);
+        s_notifs[idx].hh = (uint8_t)hh;
+        s_notifs[idx].mm = (uint8_t)mm;
+    }
+    if (s_active) {
+        ui_request_render();
+    }
+}
+
+void ui_srv_notify_clear(const char *id) {
+    if (id == NULL || id[0] == '\0') {
+        return;
+    }
+    for (uint8_t i = 0U; i < s_notif_count; i++) {
+        if (str_eq(s_notifs[i].id, id)) {
+            for (uint8_t j = i; (uint32_t)j + 1U < s_notif_count; j++) {
+                s_notifs[j] = s_notifs[j + 1U];
+            }
+            s_notif_count--;
+            if (s_active) {
+                ui_request_render();
+            }
+            return;
+        }
+    }
+}
+
+static void ui_notify_sync_system(void) {
+    const struct ui_theme *t = &s_themes[s_theme];
+    uint8_t usb_cfg = usb_is_configured() ? 1U : 0U;
+    struct pmu_state pst;
+    pmu_get_state(&pst);
+
+    if (usb_cfg) {
+        struct ui_notification un = {0};
+        str_copy_safe(un.id, sizeof(un.id), "sys.usb");
+        str_copy_safe(un.app_id, sizeof(un.app_id), "org.catfishos.settings");
+        un.app_cmd = UI_CMD_SETTINGS_JUMP;
+        un.app_arg = 3; /* SET_USB */
+        un.icon = &g_ic_set_usb;
+        un.accent = t->accent;
+        str_copy_safe(un.title, sizeof(un.title), "USB connected");
+        str_copy_safe(un.sub, sizeof(un.sub), "Tap for USB settings");
+        un.flags = UI_NOTIF_ONGOING;
+        ui_srv_notify_post(&un);
+    } else {
+        ui_srv_notify_clear("sys.usb");
+    }
+
+    if (pst.charging || pst.charge_full) {
+        s_low_bat_dismissed = 0U;
+        ui_srv_notify_clear("sys.batlow");
+        struct ui_notification bn = {0};
+        str_copy_safe(bn.id, sizeof(bn.id), "sys.chg");
+        str_copy_safe(bn.app_id, sizeof(bn.app_id), "org.catfishos.settings");
+        bn.app_cmd = UI_CMD_SETTINGS_JUMP;
+        bn.app_arg = 2; /* SET_BATTERY */
+        bn.icon = &g_ic_set_battery;
+        bn.accent = GFX_RGB(0x99, 0xCC, 0x00);
+        size_t pos = 0U;
+        if (pst.charge_full) {
+            ui_fmt_str(bn.title, sizeof(bn.title), &pos, "Battery full (100%)");
+        } else {
+            ui_fmt_str(bn.title, sizeof(bn.title), &pos, "Charging");
+            if (pst.vbat_valid) {
+                ui_fmt_str(bn.title, sizeof(bn.title), &pos, " (");
+                ui_fmt_u32(bn.title, sizeof(bn.title), &pos, pst.battery_pct);
+                ui_fmt_str(bn.title, sizeof(bn.title), &pos, "%)");
+            }
+        }
+        pos = 0U;
+        if (pst.vbat_valid) {
+            ui_fmt_u32(bn.sub, sizeof(bn.sub), &pos, pst.vbat_mv);
+            ui_fmt_str(bn.sub, sizeof(bn.sub), &pos, " mV | ");
+        }
+        ui_fmt_str(bn.sub, sizeof(bn.sub), &pos,
+                   (pst.charger_type == PMU_CHG_TA) ? "AC Adapter" : "USB Charger");
+        bn.flags = UI_NOTIF_ONGOING;
+        ui_srv_notify_post(&bn);
+    } else {
+        ui_srv_notify_clear("sys.chg");
+        if (pst.vbat_valid && pst.battery_pct <= 15U && !s_low_bat_dismissed) {
+            struct ui_notification ln = {0};
+            str_copy_safe(ln.id, sizeof(ln.id), "sys.batlow");
+            str_copy_safe(ln.app_id, sizeof(ln.app_id), "org.catfishos.settings");
+            ln.app_cmd = UI_CMD_SETTINGS_JUMP;
+            ln.app_arg = 2;
+            ln.icon = &g_ic_set_battery;
+            ln.accent = GFX_RGB(0xE0, 0x40, 0x30);
+            size_t pos = 0U;
+            ui_fmt_str(ln.title, sizeof(ln.title), &pos, "Battery low (");
+            ui_fmt_u32(ln.title, sizeof(ln.title), &pos, pst.battery_pct);
+            ui_fmt_str(ln.title, sizeof(ln.title), &pos, "%)");
+            pos = 0U;
+            ui_fmt_u32(ln.sub, sizeof(ln.sub), &pos, pst.vbat_mv);
+            ui_fmt_str(ln.sub, sizeof(ln.sub), &pos, " mV | Connect charger");
+            ln.flags = 0U;
+            ui_srv_notify_post(&ln);
+        } else if (!pst.vbat_valid || pst.battery_pct > 18U) {
+            s_low_bat_dismissed = 0U;
+            ui_srv_notify_clear("sys.batlow");
+        }
+    }
+}
+
+uint32_t ui_notify_list(struct ui_notification *out, uint32_t max) {
+    ui_notify_sync_system();
+    uint32_t n = (s_notif_count < max) ? (uint32_t)s_notif_count : max;
+    if (out != NULL) {
+        for (uint32_t i = 0U; i < n; i++) {
+            out[i] = s_notifs[i];
+        }
+    }
+    return n;
+}
+
+void ui_notify_dismiss_idx(uint32_t idx) {
+    if (idx >= s_notif_count || (s_notifs[idx].flags & UI_NOTIF_ONGOING) != 0U) {
+        return;
+    }
+    if (str_eq(s_notifs[idx].id, "sys.batlow")) {
+        s_low_bat_dismissed = 1U;
+    }
+    for (uint32_t j = idx; j + 1U < s_notif_count; j++) {
+        s_notifs[j] = s_notifs[j + 1U];
+    }
+    s_notif_count--;
+    ui_request_render();
+}
+
+void ui_notify_clear_all(void) {
+    uint8_t w = 0U;
+    for (uint8_t i = 0U; i < s_notif_count; i++) {
+        if ((s_notifs[i].flags & UI_NOTIF_ONGOING) != 0U) {
+            s_notifs[w++] = s_notifs[i];
+        } else if (str_eq(s_notifs[i].id, "sys.batlow")) {
+            s_low_bat_dismissed = 1U;
+        }
+    }
+    s_notif_count = w;
+    ui_request_render();
+}
+
+void ui_notify_activate(const struct ui_notification *n) {
+    if (n == NULL) {
+        return;
+    }
+    char id[28];
+    char app_id[28];
+    int cmd = n->app_cmd;
+    int arg = n->app_arg;
+    str_copy_safe(id, sizeof(id), n->id);
+    str_copy_safe(app_id, sizeof(app_id), n->app_id);
+
+    if ((n->flags & UI_NOTIF_ONGOING) == 0U) {
+        ui_srv_notify_clear(id);
+    }
+    if (app_id[0] != '\0') {
+        const struct ui_app_manifest *app = ui_app_find_by_id(app_id);
+        if (app != NULL) {
+            enum ui_screen scr = ui_app_screen(app);
+            if (cmd != 0) {
+                const struct ui_screen_ops *ops = ui_get_screen_ops(scr);
+                if (ops->on_command != NULL) {
+                    ops->on_command(cmd, arg);
+                }
+            }
+            if (scr == UI_SCR_SETTINGS && cmd == UI_CMD_SETTINGS_JUMP) {
+                ui_settings_jump(arg);
+            } else {
+                ui_push_screen(scr);
+            }
+            return;
+        }
+    }
+    ui_shade_close(1);
+    sync_anim_timer();
 }
 
 void ui_srv_set_auto_dim_ms(uint32_t ms) {
@@ -353,7 +703,7 @@ enum ui_theme_id ui_theme_id_cur(void) {
 }
 
 void ui_draw_wallpaper_band(int16_t y0, int16_t y1) {
-    ensure_wallpaper(s_theme);
+    ensure_wallpaper(s_wallpaper);
     if (s_wallpaper_fb != NULL) {
         gfx_copy_rows(&s_ctx, s_wallpaper_fb, y0, y1);
     } else {
@@ -415,7 +765,7 @@ void ui_step_backlight(int delta) {
 static int is_recentable(enum ui_screen scr) {
     return (scr != UI_SCR_HOME && scr != UI_SCR_DRAWER &&
             scr != UI_SCR_RECENTS && scr != UI_SCR_LOCK &&
-            scr < UI_SCR_COUNT) ? 1 : 0;
+            scr != UI_SCR_WALLPAPER && scr < UI_SCR_COUNT) ? 1 : 0;
 }
 
 static void recents_record(enum ui_screen scr) {
@@ -523,16 +873,81 @@ void ui_recent_remove(uint32_t idx) {
     }
 }
 
+static struct ui_rect default_launch_rect(void) {
+    struct ui_rect r = { (int16_t)((UI_W - 48) / 2), (int16_t)(UI_STATUSBAR_H + 116), 48, 48 };
+    return r;
+}
+
+static struct ui_rect clamp_launch_rect(const struct ui_rect *src) {
+    if (src == NULL || src->w <= 0 || src->h <= 0) {
+        return default_launch_rect();
+    }
+    struct ui_rect r = *src;
+    if (r.x < 0) {
+        r.x = 0;
+    }
+    if (r.y < UI_STATUSBAR_H) {
+        r.y = UI_STATUSBAR_H;
+    }
+    if (r.x + r.w > UI_W) {
+        r.w = (int16_t)(UI_W - r.x);
+    }
+    if (r.y + r.h > UI_H) {
+        r.h = (int16_t)(UI_H - r.y);
+    }
+    if (r.w < 16) {
+        r.w = 16;
+    }
+    if (r.h < 16) {
+        r.h = 16;
+    }
+    return r;
+}
+
+static void capture_screen_to_trans(enum ui_screen scr, int from_live_fb) {
+    if (s_trans_fb == NULL) {
+        return;
+    }
+    if (from_live_fb && s_ctx.fb != NULL) {
+        const uint32_t *s32 = (const uint32_t *)(const void *)s_ctx.fb;
+        uint32_t *d32 = (uint32_t *)(void *)s_trans_fb;
+        size_t n32 = ((size_t)UI_W * (size_t)UI_H) >> 1;
+        for (size_t i = 0U; i < n32; i++) {
+            d32[i] = s32[i];
+        }
+        return;
+    }
+    const struct ui_screen_ops *ops = ui_get_screen_ops(scr);
+    if (ops->on_render != NULL) {
+        struct gfx_ctx tctx;
+        gfx_init(&tctx, s_trans_fb, UI_W, UI_H, 0);
+        ops->on_render(&tctx, 0, 0);
+    }
+}
+
 static void start_transition(enum ui_screen bg, enum ui_screen fg, int closing) {
     s_trans_active = 1U;
     s_trans_closing = closing ? 1U : 0U;
     s_trans_bg_scr = bg;
     s_trans_fg_scr = fg;
+    s_trans_app = ui_app_for_screen(fg);
     s_trans_start_ms = uptime_ms();
+    s_trans_eq = 0U;
+
     if (fg == UI_SCR_DRAWER || fg == UI_SCR_RECENTS) {
+        s_trans_mode = 1U;
         s_trans_ox = 0;
         s_trans_oy = closing ? 0 : (UI_H - UI_STATUSBAR_H);
+    } else if (s_trans_app != NULL || fg == UI_SCR_WALLPAPER) {
+        s_trans_mode = 2U;
+        s_trans_src = clamp_launch_rect(&s_app_launch_rects[fg]);
+        if (!closing) {
+            capture_screen_to_trans(fg, 0);
+        }
+        s_trans_ox = 0;
+        s_trans_oy = 0;
     } else {
+        s_trans_mode = 0U;
         s_trans_ox = closing ? 0 : UI_W;
         s_trans_oy = 0;
     }
@@ -540,7 +955,7 @@ static void start_transition(enum ui_screen bg, enum ui_screen fg, int closing) 
     ui_render_all();
 }
 
-void ui_push_screen(enum ui_screen target) {
+void ui_push_screen_from_rect(enum ui_screen target, const struct ui_rect *src) {
     if (target >= UI_SCR_COUNT) {
         return;
     }
@@ -555,6 +970,7 @@ void ui_push_screen(enum ui_screen target) {
     if (target == s_screen && !s_trans_active) {
         return;
     }
+    s_app_launch_rects[target] = clamp_launch_rect(src);
     enum ui_screen prev = s_screen;
     capture_recent_thumb(prev);
     if (s_stack_len > 1U && s_stack[s_stack_len - 1U] == UI_SCR_RECENTS) {
@@ -587,6 +1003,10 @@ void ui_push_screen(enum ui_screen target) {
         ops->on_enter();
     }
     start_transition(prev, target, 0);
+}
+
+void ui_push_screen(enum ui_screen target) {
+    ui_push_screen_from_rect(target, NULL);
 }
 
 static void ui_send_cmd(enum ui_screen scr, int cmd, int arg) {
@@ -630,6 +1050,9 @@ void ui_go_back(void) {
     if (s_stack_len > 1U) {
         enum ui_screen closing_scr = s_screen;
         capture_recent_thumb(closing_scr);
+        if (ui_app_for_screen(closing_scr) != NULL || closing_scr == UI_SCR_WALLPAPER) {
+            capture_screen_to_trans(closing_scr, 1);
+        }
         s_stack_len--;
         enum ui_screen prev = s_stack[s_stack_len - 1U];
         s_screen = prev;
@@ -664,6 +1087,9 @@ void ui_go_home(void) {
     if (s_screen != UI_SCR_HOME) {
         enum ui_screen closing_scr = s_screen;
         capture_recent_thumb(closing_scr);
+        if (ui_app_for_screen(closing_scr) != NULL || closing_scr == UI_SCR_WALLPAPER) {
+            capture_screen_to_trans(closing_scr, 1);
+        }
         s_stack[0] = UI_SCR_HOME;
         s_stack_len = 1U;
         s_screen = UI_SCR_HOME;
@@ -685,6 +1111,9 @@ void ui_close_to_home(void) {
         return;
     }
     enum ui_screen old_scr = s_screen;
+    if (ui_app_for_screen(old_scr) != NULL || old_scr == UI_SCR_WALLPAPER) {
+        capture_screen_to_trans(old_scr, 1);
+    }
     int removed = 0;
     for (uint32_t i = 0U; i < s_recents_len; i++) {
         if (s_recents[i].scr == old_scr) {
@@ -725,21 +1154,25 @@ void ui_open_lockscreen(void) {
     ui_render_all();
 }
 
+void ui_launch_app_from_rect(const struct ui_app_manifest *app, const struct ui_rect *src) {
+    if (app != NULL) {
+        ui_push_screen_from_rect(ui_app_screen(app), src);
+    }
+}
+
 void ui_launch_app(uint8_t idx) {
     const struct ui_app_manifest *app = ui_app_manifest_at((uint32_t)idx);
     if (app != NULL) {
-        ui_push_screen(ui_app_screen(app));
+        ui_launch_app_from_rect(app, NULL);
     }
 }
 
 void ui_launch_app_manifest(const struct ui_app_manifest *app) {
-    if (app != NULL) {
-        ui_push_screen(ui_app_screen(app));
-    }
+    ui_launch_app_from_rect(app, NULL);
 }
 
 void ui_launch_app_id(const char *id) {
-    ui_launch_app_manifest(ui_app_find_by_id(id));
+    ui_launch_app_from_rect(ui_app_find_by_id(id), NULL);
 }
 
 /* ---------- Chrome: Status Bar, Notification Shade, Toast ---------- */
@@ -764,6 +1197,14 @@ static void render_statusbar(void) {
 
     if (usb_cfg) {
         gfx_blit_a4(&s_ctx, 6, 0, &g_ic_stat_usb, t->text_pri);
+    }
+    if (s_notif_count > 0U) {
+        int16_t nx = usb_cfg ? 26 : 6;
+        gfx_fill_round_rect(&s_ctx, nx, 4, 12, 12, 3, t->accent, 14U);
+        char nb[3];
+        nb[0] = (s_notif_count >= 10U) ? '+' : (char)('0' + s_notif_count);
+        nb[1] = '\0';
+        gfx_draw_text(&s_ctx, (int16_t)(nx + 3), 4, &g_font_ui_sm, nb, GFX_RGB(0x00, 0x00, 0x00));
     }
     gfx_blit_a4(&s_ctx, pst.vbat_valid ? 128 : 162, 0, &g_ic_stat_sig, t->accent);
 
@@ -835,6 +1276,82 @@ static void render_toast_if_active(void) {
                           &g_font_ui_sm, s_toast, t->text_pri, t->text_pri);
 }
 
+static void render_zoom_transition(void) {
+    const struct ui_theme *t = &s_themes[s_theme];
+    const struct ui_screen_ops *bg = ui_get_screen_ops(s_trans_bg_scr);
+    const struct ui_screen_ops *fg = ui_get_screen_ops(s_trans_fg_scr);
+
+    if (bg->on_render != NULL) {
+        bg->on_render(&s_ctx, 0, 0);
+    }
+
+    int32_t frac = s_trans_closing ? (256 - (int32_t)s_trans_eq) : (int32_t)s_trans_eq;
+    if (frac < 0) {
+        frac = 0;
+    }
+    if (frac > 256) {
+        frac = 256;
+    }
+
+    uint8_t scrim_a = (uint8_t)((frac * 9) >> 8);
+    if (scrim_a > 0U) {
+        gfx_fill_rect_a4(&s_ctx, 0, UI_STATUSBAR_H, UI_W, UI_H - UI_STATUSBAR_H,
+                         GFX_RGB(0x00, 0x00, 0x00), scrim_a);
+    }
+
+    int16_t full_h = (int16_t)(UI_H - UI_STATUSBAR_H);
+    int16_t cx = (int16_t)(s_trans_src.x + (((0 - (int32_t)s_trans_src.x) * frac + 128) >> 8));
+    int16_t cy = (int16_t)(s_trans_src.y + ((((int32_t)UI_STATUSBAR_H - s_trans_src.y) * frac + 128) >> 8));
+    int16_t cw = (int16_t)(s_trans_src.w + ((((int32_t)UI_W - s_trans_src.w) * frac + 128) >> 8));
+    int16_t ch = (int16_t)(s_trans_src.h + ((((int32_t)full_h - s_trans_src.h) * frac + 128) >> 8));
+    if (cw < 16) {
+        cw = 16;
+    }
+    if (ch < 16) {
+        ch = 16;
+    }
+    int16_t rr = (int16_t)(((256 - frac) * 10) >> 8);
+
+    gfx_set_clip(&s_ctx, 0, UI_STATUSBAR_H, UI_W, UI_H);
+    if (s_trans_fb != NULL) {
+        if (frac < 56) {
+            gfx_fill_round_rect(&s_ctx, cx, cy, cw, ch, rr, t->card_bg, 14U);
+            gfx_round_rect_outline(&s_ctx, cx, cy, cw, ch, rr, t->accent);
+        } else {
+            uint8_t a4 = (frac >= 128) ? 15U : (uint8_t)(7 + ((frac - 56) >> 3));
+            if (a4 > 15U) {
+                a4 = 15U;
+            }
+            if (a4 < 15U) {
+                gfx_fill_round_rect(&s_ctx, cx, cy, cw, ch, rr, t->bg, 15U);
+            }
+            gfx_blit_rgb565_scaled(&s_ctx, cx, cy, cw, ch, rr,
+                                   s_trans_fb + ((size_t)UI_STATUSBAR_H * (size_t)UI_W),
+                                   UI_W, UI_W, full_h, a4);
+            if (rr > 1) {
+                gfx_round_rect_outline(&s_ctx, cx, cy, cw, ch, rr, t->divider);
+            }
+        }
+    } else if (fg->on_render != NULL) {
+        gfx_set_clip(&s_ctx, cx, cy, (int16_t)(cx + cw), (int16_t)(cy + ch));
+        fg->on_render(&s_ctx, 0, 0);
+        gfx_set_clip(&s_ctx, 0, UI_STATUSBAR_H, UI_W, UI_H);
+        gfx_round_rect_outline(&s_ctx, cx, cy, cw, ch, rr, t->accent);
+    }
+
+    if (frac < 144 && s_trans_app != NULL && s_trans_app->icon != NULL) {
+        const struct gfx_icon_rgb565 *ic = s_trans_app->icon;
+        if (cw >= (int16_t)ic->w + 4 && ch >= (int16_t)ic->h + 4) {
+            gfx_blit_rgb565_a4(&s_ctx, (int16_t)(cx + (cw - (int16_t)ic->w) / 2),
+                               (int16_t)(cy + (ch - (int16_t)ic->h) / 2), ic);
+        } else if (cw >= 20 && ch >= 20) {
+            gfx_blit_rgb565_a4_half(&s_ctx, (int16_t)(cx + (cw - (int16_t)(ic->w >> 1)) / 2),
+                                    (int16_t)(cy + (ch - (int16_t)(ic->h >> 1)) / 2), ic);
+        }
+    }
+    gfx_reset_clip(&s_ctx);
+}
+
 static void ui_render_all(void) {
     if (!s_active || s_display_off) {
         return;
@@ -844,13 +1361,17 @@ static void ui_render_all(void) {
     render_statusbar();
 
     if (s_trans_active) {
-        const struct ui_screen_ops *bg = ui_get_screen_ops(s_trans_bg_scr);
-        const struct ui_screen_ops *fg = ui_get_screen_ops(s_trans_fg_scr);
-        if ((s_trans_ox > 0 || s_trans_oy > 0) && bg->on_render != NULL) {
-            bg->on_render(&s_ctx, 0, 0);
-        }
-        if (fg->on_render != NULL) {
-            fg->on_render(&s_ctx, s_trans_ox, s_trans_oy);
+        if (s_trans_mode == 2U) {
+            render_zoom_transition();
+        } else {
+            const struct ui_screen_ops *bg = ui_get_screen_ops(s_trans_bg_scr);
+            const struct ui_screen_ops *fg = ui_get_screen_ops(s_trans_fg_scr);
+            if ((s_trans_ox > 0 || s_trans_oy > 0) && bg->on_render != NULL) {
+                bg->on_render(&s_ctx, 0, 0);
+            }
+            if (fg->on_render != NULL) {
+                fg->on_render(&s_ctx, s_trans_ox, s_trans_oy);
+            }
         }
     } else if (!ui_shade_is_opaque(is_home)) {
         const struct ui_screen_ops *ops = ui_get_screen_ops(s_screen);
@@ -939,12 +1460,13 @@ static void on_anim_tick(void) {
             p = 256U;
         }
         uint32_t eq = ui_ease_out_q8(p);
-        if (s_trans_fg_scr == UI_SCR_DRAWER || s_trans_fg_scr == UI_SCR_RECENTS) {
+        s_trans_eq = eq;
+        if (s_trans_mode == 1U) {
             int16_t full = UI_H - UI_STATUSBAR_H;
             s_trans_oy = s_trans_closing
                        ? (int16_t)((full * (int32_t)eq) >> 8)
                        : (int16_t)(full - ((full * (int32_t)eq) >> 8));
-        } else {
+        } else if (s_trans_mode == 0U) {
             s_trans_ox = s_trans_closing
                        ? (int16_t)((UI_W * (int32_t)eq) >> 8)
                        : (int16_t)(UI_W - ((UI_W * (int32_t)eq) >> 8));
@@ -1041,6 +1563,7 @@ static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
     if (!need_full_render &&
         (cur_min != s_last_min || cur_usb != s_last_usb ||
          cur_bat != s_last_bat_pct || pst.charging != s_last_chg)) {
+        ui_notify_sync_system();
         gfx_set_clip(&s_ctx, 0, 0, UI_W, UI_STATUSBAR_H);
         render_statusbar();
         gfx_reset_clip(&s_ctx);
@@ -1239,7 +1762,11 @@ void ui_handle_input(const struct ipc_msg *msg) {
     }
 
     if (msg->type == IPC_MSG_TOUCHKEY_DOWN && msg->arg[0] == TSP_KEY_RIGHT) {
-        ui_close_to_home();
+        if (s_screen == UI_SCR_HOME || s_screen == UI_SCR_DRAWER) {
+            ui_go_back();
+        } else {
+            ui_close_to_home();
+        }
         return;
     }
 
@@ -1299,6 +1826,9 @@ int ui_init(void) {
     if (s_wallpaper_fb == NULL) {
         s_wallpaper_fb = (uint16_t *)kmalloc_aligned(UI_FB_BYTES, 32U);
     }
+    if (s_trans_fb == NULL) {
+        s_trans_fb = (uint16_t *)kmalloc_aligned(UI_FB_BYTES, 32U);
+    }
     gfx_init(&s_ctx, fb, UI_W, UI_H, 1);
     gfx_set_dirty_cb(&s_ctx, lcd_mark_dirty);
 
@@ -1315,6 +1845,9 @@ int ui_init(void) {
     s_stack[0] = UI_SCR_HOME;
     s_stack_len = 1U;
     s_screen = UI_SCR_HOME;
+    s_notif_count = 0U;
+    s_low_bat_dismissed = 0U;
+    ui_notify_sync_system();
     ui_shade_reset();
     s_hw_backlight = s_backlight;
     for (uint32_t i = 0U; i < (uint32_t)UI_SCR_COUNT; i++) {
@@ -1351,6 +1884,10 @@ void ui_set_theme(enum ui_theme_id theme) {
         return;
     }
     s_theme = theme;
+    if (s_wallpaper == UI_WP_AUTO) {
+        s_wp_built_eff = 0xFFU;
+    }
+    ui_notify_sync_system();
     if (s_active) {
         ui_render_all();
     }

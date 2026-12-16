@@ -161,11 +161,57 @@ static void console_on_tick_1s(void) {
     }
 }
 
+static void console_w_render(struct gfx_ctx *ctx, const struct ui_rect *r,
+                             uint8_t cols, uint8_t rows, int pressed) {
+    (void)cols;
+    const struct ui_theme *t = ui_theme_cur();
+    int16_t cx = (int16_t)(r->x + 2);
+    int16_t cy = (int16_t)(r->y + 2);
+    int16_t cw = (int16_t)(r->w - 4);
+    int16_t ch = (int16_t)(r->h - 4);
+
+    gfx_fill_round_rect(ctx, cx, cy, cw, ch, 4,
+                        pressed ? t->accent_dark : GFX_RGB(0x06, 0x07, 0x09), 13U);
+    gfx_fill_rect(ctx, cx, cy, cw, 1, t->accent);
+    gfx_draw_text(ctx, (int16_t)(cx + 8), (int16_t)(cy + 6), &g_font_ui_sm, "KERNEL LOG", t->accent);
+
+    char tail[256];
+    size_t n = ui_srv_log_tail(tail, sizeof(tail), NULL);
+    int want = (rows >= 2U) ? 3 : 1;
+    int shown = 0;
+    size_t end = n;
+    while (end > 0U && tail[end - 1U] == '\n') {
+        end--;
+    }
+    int16_t ly = (int16_t)(cy + ch - 18);
+    while (end > 0U && shown < want && ly >= cy + 20) {
+        size_t start = end;
+        while (start > 0U && tail[start - 1U] != '\n') {
+            start--;
+        }
+        tail[end] = '\0';
+        gfx_draw_text_clipped(ctx, (int16_t)(cx + 8), ly, (int16_t)(cw - 16),
+                              &g_font_ui_sm, &tail[start], t->text_pri);
+        shown++;
+        ly = (int16_t)(ly - 16);
+        end = (start > 0U) ? (start - 1U) : 0U;
+    }
+}
+
+static const struct ui_widget_desc s_console_widgets[1] = {
+    {
+        "org.catfishos.console.log", "Kernel Log",
+        4U, 1U, 2U, 1U, 4U, 2U,
+        console_w_render, NULL
+    }
+};
+
 static const struct ui_screen_ops s_console_ops = {
     "Console", console_on_enter, console_on_reset, console_on_render,
     console_on_input, NULL, console_on_anim, console_on_tick_1s, NULL
 };
 
 const struct ui_app_manifest g_app_console = {
-    "org.catfishos.console", "Console", UI_APP_CAT_DIAGNOSTIC, &g_ic_app_console, &s_console_ops
+    "org.catfishos.console", "Console", UI_APP_CAT_DIAGNOSTIC, &g_ic_app_console, &s_console_ops,
+    s_console_widgets, 1U
 };

@@ -93,10 +93,11 @@ const struct ui_app_manifest *ui_dock_manifest_at(uint32_t slot) {
 
 const struct ui_screen_ops *ui_get_screen_ops(enum ui_screen scr) {
     switch (scr) {
-    case UI_SCR_HOME:    return &g_ui_scr_home;
-    case UI_SCR_DRAWER:  return &g_ui_scr_drawer;
-    case UI_SCR_RECENTS: return &g_ui_scr_recents;
-    case UI_SCR_LOCK:    return &g_ui_scr_lock;
+    case UI_SCR_HOME:      return &g_ui_scr_home;
+    case UI_SCR_DRAWER:    return &g_ui_scr_drawer;
+    case UI_SCR_RECENTS:   return &g_ui_scr_recents;
+    case UI_SCR_LOCK:      return &g_ui_scr_lock;
+    case UI_SCR_WALLPAPER: return &g_ui_scr_wallpaper;
     default: {
         const struct ui_app_manifest *m = ui_app_for_screen(scr);
         if (m != NULL && m->ops != NULL) {

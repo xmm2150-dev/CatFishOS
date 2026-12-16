@@ -60,6 +60,7 @@ void ui_draw_radio_dot(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int selected
 void ui_draw_slider_bar(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t w, uint8_t val_pct);
 uint8_t ui_slider_pct_from_x(int16_t x, int16_t bx, int16_t bw);
 
+void ui_draw_analog_dial(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int16_t r);
 void ui_draw_analog_clock(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int16_t r);
 void ui_draw_app_shortcut(struct gfx_ctx *ctx, int16_t bx, int16_t by, int16_t bw,
                           const struct ui_app_manifest *app, int pressed);

@@ -10,6 +10,7 @@
 #include "lcd.h"
 #include "log.h"
 #include "mm.h"
+#include "pm.h"
 #include "pmu.h"
 #include "rtc.h"
 #include "thread.h"
@@ -64,8 +65,43 @@ int dwc2_irq_is_enabled(void) { return 1; }
 uint32_t dwc2_irq_count(void) { return 88U; }
 uint32_t kpd_irq_count(void) { return 4U; }
 uint32_t icu_total_irqs(void) { return 512U; }
+static enum cpu_dvfs_mode g_dvfs_mode = CPU_DVFS_SCHED;
+static struct pm_bat_sample g_host_bat_hist[8];
+static uint32_t             g_host_bat_cnt;
+static int                  g_tsp_irq_en = 1;
+static uint8_t              g_pmu_user_off = 0U;
+
 uint8_t  time_cpu_load_pct(void) { return 14U; }
-uint32_t time_cpu_khz(void) { return 208000U; }
+uint32_t time_cpu_khz(void) { return (g_dvfs_mode != CPU_DVFS_OFF) ? 208000U : 208000U; }
+enum cpu_dvfs_mode time_get_dvfs_mode(void) { return g_dvfs_mode; }
+void time_set_dvfs_mode(enum cpu_dvfs_mode mode) { g_dvfs_mode = mode; }
+
+uint32_t pm_get_battery_history(struct pm_bat_sample *out, uint32_t max,
+                                struct pm_bat_hist_meta *meta) {
+    if (g_host_bat_cnt == 0U) {
+        g_host_bat_hist[0] = (struct pm_bat_sample){ 0U,     100U, PM_BAT_F_VALID | PM_BAT_F_SCREEN_ON | PM_BAT_F_CPU_FAST };
+        g_host_bat_hist[1] = (struct pm_bat_sample){ 3600U,   90U, PM_BAT_F_VALID | PM_BAT_F_CPU_FAST };
+        g_host_bat_hist[2] = (struct pm_bat_sample){ 7200U,   65U, PM_BAT_F_VALID | PM_BAT_F_SCREEN_ON };
+        g_host_bat_hist[3] = (struct pm_bat_sample){ 10800U,  18U, PM_BAT_F_VALID | PM_BAT_F_SCREEN_ON };
+        g_host_bat_hist[4] = (struct pm_bat_sample){ 12600U,   8U, PM_BAT_F_VALID | PM_BAT_F_CHARGING | PM_BAT_F_SCREEN_ON };
+        g_host_bat_hist[5] = (struct pm_bat_sample){ 14400U,  78U, PM_BAT_F_VALID | PM_BAT_F_CHARGING | PM_BAT_F_SCREEN_ON | PM_BAT_F_CPU_FAST };
+        g_host_bat_cnt = 6U;
+    }
+    uint32_t n = (g_host_bat_cnt < max) ? g_host_bat_cnt : max;
+    if (out != NULL) {
+        for (uint32_t i = 0U; i < n; i++) {
+            out[i] = g_host_bat_hist[i];
+        }
+    }
+    if (meta != NULL) {
+        meta->span_start_s = 0U;
+        meta->span_end_s = 14400U;
+        meta->session_s = 1800U;
+        meta->count = (uint16_t)g_host_bat_cnt;
+        meta->charging_now = g_pmu_user_off ? 0U : 1U;
+    }
+    return n;
+}
 uint32_t rtc_subsec(void) { return 0x4000U; }
 void rtc_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss) {
     if (hh) *hh = 14U;
@@ -85,9 +121,6 @@ uint32_t mm_alloc_count(void) { return 12U; }
 size_t mm_dma_free_bytes(void) { return 900U * 1024U; }
 size_t mm_dma_total_bytes(void) { return 1024U * 1024U; }
 size_t mm_dma_used_bytes(void) { return 124U * 1024U; }
-
-static int      g_tsp_irq_en = 1;
-static uint8_t  g_pmu_user_off = 0U;
 
 void tsp_irq_enable(int on) { g_tsp_irq_en = on ? 1 : 0; }
 
@@ -512,11 +545,12 @@ int main(void) {
            pmu_st.ctx_switches == 140U);
     ui_settings_jump(2); /* SET_BATTERY */
     step_time(220U);
-    tap(120, 173); /* Row 2: USB Charging toggle (y0=58 + 2*46 + 23) */
+    save_ppm("build/ui_battery.ppm");
+    tap(120, 235); /* Row 1: USB Charging toggle (y0=172 + 1*42 + 21) */
     step_time(40U);
     ui_srv_get_stats(&pmu_st);
     assert(pmu_st.chg_user_off == 1U && pmu_st.charging == 0U);
-    tap(120, 173); /* Re-enable USB Charging */
+    tap(120, 235); /* Re-enable USB Charging */
     step_time(40U);
     ui_srv_get_stats(&pmu_st);
     assert(pmu_st.chg_user_off == 0U && pmu_st.charging == 1U);
@@ -559,13 +593,13 @@ int main(void) {
     tap(50, 38); /* Full APPS tab Back (Drawer -> Home) */
     step_time(220U);
 
-    /* (c) Home Page 1 shortcut hit-test (y=200) launches SysMon */
+    /* (c) Home Page 1 shortcut hit-test (grid row 3 col 0: x=36, y=222) launches SysMon */
     send_touch(IPC_MSG_TOUCH_DOWN, 180, 140);
     send_touch(IPC_MSG_TOUCH_MOVE, 130, 140);
     send_touch(IPC_MSG_TOUCH_UP, 130, 140);
     step_time(260U);
     assert(ui_home_is_on_p0() == 0);
-    tap(64, 200); /* SysMon shortcut on Page 1 */
+    tap(36, 222); /* SysMon shortcut on Page 1 */
     step_time(220U);
     send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT);
     step_time(220U);
@@ -653,10 +687,108 @@ int main(void) {
     assert(ui_shade_is_opaque(0) == 1);
     ui_shade_close(0);
 
-    /* (k) Manifest-driven app registry */
+    /* (k) Manifest-driven app registry & bundled widgets */
     assert(ui_app_count() == 6U);
-    assert(ui_app_find_by_id("org.catfishos.calc") != NULL);
+    const struct ui_app_manifest *m_calc = ui_app_find_by_id("org.catfishos.calc");
+    const struct ui_app_manifest *m_clk  = ui_app_find_by_id("org.catfishos.clock");
+    assert(m_calc != NULL && m_calc->widget_count == 1U);
+    assert(m_clk  != NULL && m_clk->widget_count == 2U);
     assert(ui_app_find_by_id("org.catfishos.missing") == NULL);
+
+    /* (l) Home Launcher: remove Page 0 Search bar, add 3rd screen, add Quick Calc widget, resize it */
+    ui_go_home();
+    step_time(240U);
+    ui_go_home(); /* Second Home press on Home resets to Page 0 */
+    step_time(240U);
+    assert(ui_home_is_on_p0() == 1);
+
+    /* Long-press Search Bar (x=120, y=54) and drag onto top Remove bar (y=30) */
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 54);
+    step_time(480U);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 30);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 30);
+    step_time(40U);
+
+    /* Open Customize Home -> Screens -> + ADD -> close back -> Add Widget -> Quick Calc */
+    tap(218, 258); /* '+' button above dock */
+    step_time(40U);
+    tap(120, 198); /* Row 2: Screens (+ / -) (y=98 + 2*40 + 20) */
+    step_time(40U);
+    tap(190, 52);  /* + ADD screen -> Page 3 */
+    step_time(40U);
+    send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT); /* Back to HMODE_MENU */
+    step_time(40U);
+    tap(120, 158); /* Row 1: Add Widget (y=98 + 1*40 + 20) */
+    step_time(40U);
+    tap(120, 275); /* Widget slot 4 (Search/ClockA/ClockD/SysStatus/PowerCtrl -> NEXT/QuickCalc) */
+    step_time(40U);
+
+    /* Select newly placed item on Page 3 by long-pressing (64, 54) and tapping DONE */
+    send_touch(IPC_MSG_TOUCH_DOWN, 64, 54);
+    step_time(480U);
+    send_touch(IPC_MSG_TOUCH_UP, 64, 54); /* Enters HMODE_EDIT_ITEM */
+    step_time(40U);
+    tap(200, 30); /* DONE */
+    step_time(40U);
+    ui_go_home();
+    step_time(260U);
+
+    /* (m) Wallpaper Picker live preview & commit */
+    ui_srv_open_wallpaper_picker();
+    step_time(220U);
+    tap(165, 285); /* Solar Amber swatch (i=3: 6 + 3*46 + 21 = 165) */
+    step_time(40U);
+    save_ppm("build/ui_wallpaper.ppm");
+    tap(194, 240); /* SET button */
+    step_time(240U);
+    assert(ui_srv_get_wallpaper() == UI_WP_AMBER);
+    ui_srv_set_wallpaper(UI_WP_AUTO);
+
+    /* (n) Real Notification Center: ongoing + alert + swipe dismiss */
+    struct ui_notification test_n;
+    memset(&test_n, 0, sizeof(test_n));
+    snprintf(test_n.id, sizeof(test_n.id), "test.alert");
+    snprintf(test_n.title, sizeof(test_n.title), "Test Alert");
+    snprintf(test_n.sub, sizeof(test_n.sub), "Swipe left to dismiss");
+    test_n.icon = &g_ic_set_about;
+    ui_srv_notify_post(&test_n);
+    struct ui_notification nout[UI_NOTIF_MAX];
+    uint32_t ncnt_before = ui_notify_list(nout, UI_NOTIF_MAX);
+    assert(ncnt_before >= 3U); /* USB ongoing + Charging ongoing + test.alert */
+
+    /* Open Shade -> swipe test.alert (index 2: y=20+42+2*50+20 = 182) left by 90px */
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 10);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 50);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 50);
+    step_time(240U);
+    send_touch(IPC_MSG_TOUCH_DOWN, 160, 182);
+    send_touch(IPC_MSG_TOUCH_MOVE, 60, 182);
+    send_touch(IPC_MSG_TOUCH_UP, 60, 182);
+    step_time(40U);
+    assert(ui_notify_list(nout, UI_NOTIF_MAX) == ncnt_before - 1U);
+
+    /* (o) Quick Settings Edit Mode: swap, remove, add, reset, done */
+    tap(217, 38); /* Switch to Quick Settings */
+    step_time(40U);
+    tap(174, 38); /* Enter EDIT mode */
+    step_time(40U);
+    save_ppm("build/ui_qs_edit.ppm");
+    tap(108, 66); /* Tap 'x' on slot 0 to remove QS_BATTERY */
+    step_time(40U);
+    tap(140, 38); /* RESET defaults */
+    step_time(40U);
+    tap(200, 38); /* DONE */
+    step_time(40U);
+    ui_shade_close(0);
+
+    /* (p) Drawer Search icon & filter */
+    ui_drawer_open_search();
+    step_time(240U);
+    tap(16, 232); /* 'Q' or 'C' on mini keyboard */
+    send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT); /* Exit search mode */
+    step_time(40U);
+    send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT); /* Back to Home */
+    step_time(240U);
 
     printf("[PASS] test_ui_host (presents=%u, sw_500ms_presents=%u, bl_hw_updates=%u, recents=%u)\n",
            (unsigned)g_present_calls, (unsigned)sw_pres_delta,

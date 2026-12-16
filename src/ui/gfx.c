@@ -615,6 +615,74 @@ void gfx_blit_rgb565_a4_half(struct gfx_ctx *ctx, int16_t x, int16_t y,
     dirty_rows(ctx, y, (int16_t)(y + h));
 }
 
+void gfx_blit_rgb565_scaled(struct gfx_ctx *ctx, int16_t dx, int16_t dy,
+                            int16_t dw, int16_t dh, int16_t corner_r,
+                            const uint16_t *src, int16_t src_stride,
+                            int16_t sw, int16_t sh, uint8_t a4) {
+    if (ctx == NULL || ctx->fb == NULL || src == NULL ||
+        dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || a4 == 0U) {
+        return;
+    }
+    if (corner_r * 2 > dw) {
+        corner_r = (int16_t)(dw / 2);
+    }
+    if (corner_r * 2 > dh) {
+        corner_r = (int16_t)(dh / 2);
+    }
+    int32_t ry0 = (dy < ctx->cy0) ? ctx->cy0 : dy;
+    int32_t ry1 = ((int32_t)dy + dh > ctx->cy1) ? ctx->cy1 : ((int32_t)dy + dh);
+    if (ry0 >= ry1) {
+        return;
+    }
+
+    uint32_t step_x = ((uint32_t)sw << 16) / (uint32_t)dw;
+    uint32_t step_y = ((uint32_t)sh << 16) / (uint32_t)dh;
+    int opaque = (a4 >= 15U);
+
+    for (int32_t ay = ry0; ay < ry1; ay++) {
+        int16_t row = (int16_t)(ay - dy);
+        int16_t inset = 0;
+        if (corner_r > 1) {
+            if (row < corner_r) {
+                inset = round_inset((int16_t)(corner_r - 1 - row), corner_r);
+            } else if (row >= dh - corner_r) {
+                inset = round_inset((int16_t)(row - (dh - corner_r)), corner_r);
+            }
+        }
+        int32_t sx0 = (int32_t)dx + inset;
+        int32_t sx1 = (int32_t)dx + dw - inset;
+        if (sx0 < ctx->cx0) {
+            sx0 = ctx->cx0;
+        }
+        if (sx1 > ctx->cx1) {
+            sx1 = ctx->cx1;
+        }
+        if (sx0 >= sx1) {
+            continue;
+        }
+        int16_t sy = (int16_t)(((uint32_t)row * step_y) >> 16);
+        if (sy >= sh) {
+            sy = (int16_t)(sh - 1);
+        }
+        const uint16_t *srow = src + (int32_t)sy * src_stride;
+        uint16_t *dst = ctx->fb + ay * ctx->w + sx0;
+        uint32_t ux_q16 = (uint32_t)(sx0 - dx) * step_x;
+        int16_t span = (int16_t)(sx1 - sx0);
+        if (opaque) {
+            for (int16_t c = 0; c < span; c++) {
+                dst[c] = srow[ux_q16 >> 16];
+                ux_q16 += step_x;
+            }
+        } else {
+            for (int16_t c = 0; c < span; c++) {
+                dst[c] = gfx_blend565_a4(dst[c], srow[ux_q16 >> 16], a4);
+                ux_q16 += step_x;
+            }
+        }
+    }
+    dirty_rows(ctx, (int16_t)ry0, (int16_t)ry1);
+}
+
 int16_t gfx_measure_text(const struct gfx_font *font, const char *str) {
     if (font == NULL || str == NULL) {
         return 0;

@@ -287,7 +287,7 @@ uint8_t ui_slider_pct_from_x(int16_t x, int16_t bx, int16_t bw) {
     return (uint8_t)(20U + delta);
 }
 
-void ui_draw_analog_clock(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int16_t r) {
+void ui_draw_analog_dial(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int16_t r) {
     const struct ui_theme *t = ui_theme_cur();
     uint32_t hh = 0U, mm = 0U, ss = 0U;
     ui_srv_get_hms(&hh, &mm, &ss, NULL);
@@ -327,7 +327,13 @@ void ui_draw_analog_clock(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int16_t r
                   t->accent, 1);
 
     gfx_fill_circle(ctx, cx, cy, 3, t->accent);
+}
 
+void ui_draw_analog_clock(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int16_t r) {
+    const struct ui_theme *t = ui_theme_cur();
+    ui_draw_analog_dial(ctx, cx, cy, r);
+    uint32_t hh = 0U, mm = 0U, ss = 0U;
+    ui_srv_get_hms(&hh, &mm, &ss, NULL);
     char hm[9];
     size_t pos = 0U;
     ui_fmt_2d(hm, sizeof(hm), &pos, hh);

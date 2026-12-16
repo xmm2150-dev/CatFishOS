@@ -76,6 +76,10 @@ void gfx_blit_rgb565_a4(struct gfx_ctx *ctx, int16_t x, int16_t y,
                         const struct gfx_icon_rgb565 *icon);
 void gfx_blit_rgb565_a4_half(struct gfx_ctx *ctx, int16_t x, int16_t y,
                              const struct gfx_icon_rgb565 *icon);
+void gfx_blit_rgb565_scaled(struct gfx_ctx *ctx, int16_t dx, int16_t dy,
+                            int16_t dw, int16_t dh, int16_t corner_r,
+                            const uint16_t *src, int16_t src_stride,
+                            int16_t sw, int16_t sh, uint8_t a4);
 
 int16_t gfx_measure_text(const struct gfx_font *font, const char *str);
 void gfx_draw_text(struct gfx_ctx *ctx, int16_t x, int16_t y,

@@ -61,7 +61,7 @@ static int16_t set_cat_rel_y(int idx) {
 
 static uint16_t settings_sub_rows(enum settings_page p) {
     switch (p) {
-    case SET_DISPLAY:  return 7U;
+    case SET_DISPLAY:  return 8U;
     case SET_BATTERY:  return 5U;
     case SET_USB:      return 3U;
     case SET_INPUT:    return 3U;
@@ -106,11 +106,18 @@ static int settings_row_at(void *user, int16_t y) {
     return -1;
 }
 
+#define SET_BAT_LIST_Y0 172
+#define SET_BAT_ROW_H   42
+
 static void settings_init_list(enum settings_page p, int16_t restore_scroll) {
     int16_t vh = (int16_t)(UI_H - UI_CONTENT_Y0);
     if (p == SET_MAIN) {
         ui_page_set_list(&s_set_pg, UI_CONTENT_Y0, vh, SET_CAT_H, 7U);
         ui_list_set_max_scroll(&s_set_pg.list, (int16_t)(SET_MAIN_TOT_H - vh));
+        s_set_pg.slider_row = -1;
+    } else if (p == SET_BATTERY) {
+        ui_page_set_list(&s_set_pg, SET_BAT_LIST_Y0, (int16_t)(UI_H - SET_BAT_LIST_Y0),
+                         SET_BAT_ROW_H, settings_sub_rows(p));
         s_set_pg.slider_row = -1;
     } else {
         ui_page_set_list(&s_set_pg, UI_CONTENT_Y0, vh, UI_ROW_H, settings_sub_rows(p));
@@ -193,8 +200,15 @@ static void settings_on_row_tap(void *user, int row) {
                              : ((st.auto_sleep_ms == 30000U) ? 60000U
                              : ((st.auto_sleep_ms == 60000U) ? 0U : 15000U));
             ui_srv_set_auto_sleep_ms(next_ms);
+        } else if (row == 5) {
+            ui_srv_open_wallpaper_picker();
+            return;
+        } else if (row == 6) {
+            struct ui_sys_stats st;
+            ui_srv_get_stats(&st);
+            ui_srv_set_dvfs_sched(st.dvfs_sched ? 0 : 1);
         }
-    } else if (s_set_page == SET_BATTERY && row == 2) {
+    } else if (s_set_page == SET_BATTERY && row == 1) {
         struct ui_sys_stats st;
         ui_srv_get_stats(&st);
         ui_srv_set_charging(st.chg_user_off ? 1 : 0);
@@ -327,6 +341,180 @@ static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll
     }
 }
 
+static void settings_render_battery_chart(struct gfx_ctx *ctx, int16_t ox,
+                                        const struct ui_sys_stats *st) {
+    const struct ui_theme *t = ui_theme_cur();
+    char hdr[32], mv[16];
+    size_t pos = 0U;
+    if (st->battery_valid) {
+        ui_fmt_u32(hdr, sizeof(hdr), &pos, st->battery_pct);
+        ui_fmt_str(hdr, sizeof(hdr), &pos, "% - ");
+        ui_fmt_str(hdr, sizeof(hdr), &pos,
+                   st->charge_full ? "Charged" : (st->charging ? "Charging" : "Discharging"));
+    } else {
+        ui_fmt_str(hdr, sizeof(hdr), &pos, st->battery_ok ? "--% - Measuring" : "No battery");
+    }
+
+    gfx_fill_rect(ctx, ox, UI_CONTENT_Y0, UI_W, 24, GFX_RGB(0x0D, 0x0D, 0x0D));
+    gfx_draw_text_clipped(ctx, (int16_t)(ox + 10), (int16_t)(UI_CONTENT_Y0 + 5), 160,
+                          &g_font_ui_md, hdr, t->text_pri);
+    if (st->battery_valid) {
+        pos = 0U;
+        ui_fmt_u32(mv, sizeof(mv), &pos, st->battery_mv);
+        ui_fmt_str(mv, sizeof(mv), &pos, " mV");
+        int16_t mvw = gfx_measure_text(&g_font_ui_sm, mv);
+        gfx_draw_text(ctx, (int16_t)(ox + UI_W - 10 - mvw), (int16_t)(UI_CONTENT_Y0 + 7),
+                      &g_font_ui_sm, mv, t->text_sec);
+    }
+    gfx_fill_rect(ctx, ox, (int16_t)(UI_CONTENT_Y0 + 24), UI_W, 1, t->divider);
+
+    /* ICS 4.0.3 Battery History Chart box */
+    int16_t gx = (int16_t)(ox + 8);
+    int16_t gy = 85;
+    int16_t gw = UI_W - 16; /* 224 px */
+    int16_t gh = 68;        /* 85..153 */
+    gfx_fill_rect(ctx, gx, gy, gw, gh, GFX_RGB(0x08, 0x09, 0x0B));
+    for (int i = 1; i <= 3; i++) {
+        int16_t ly = (int16_t)(gy + ((gh * i) >> 2));
+        gfx_fill_rect(ctx, gx, ly, gw, 1, GFX_RGB(0x1A, 0x1C, 0x20));
+    }
+    gfx_rect_outline(ctx, gx, gy, gw, gh, GFX_RGB(0x28, 0x2A, 0x30));
+
+    struct ui_bat_sample hist[UI_BAT_HIST_MAX];
+    struct ui_bat_hist_meta meta;
+    uint32_t n = ui_srv_get_bat_history(hist, UI_BAT_HIST_MAX, &meta);
+
+    int16_t inner_x = (int16_t)(gx + 1);
+    int16_t inner_w = (int16_t)(gw - 2);
+    int16_t bot_y = (int16_t)(gy + gh - 2);
+    int16_t span_y = (int16_t)(gh - 6);
+
+    uint32_t t0 = meta.span_start_s;
+    uint32_t t1 = meta.span_end_s;
+    uint32_t span_s = (t1 > t0) ? (t1 - t0) : 1U;
+    if (span_s > UI_BAT_HIST_WINDOW_S) {
+        span_s = UI_BAT_HIST_WINDOW_S;
+        t0 = t1 - span_s;
+    }
+
+    /* Hoist fixed-point reciprocals outside the per-column loop */
+    uint32_t dt_q12 = (inner_w > 1) ? ((span_s << 12) / (uint32_t)(inner_w - 1)) : 0U;
+    uint32_t rel_t_q12 = 0U;
+    uint32_t si = 0U;
+    uint32_t seg_inv_q20 = 0U;
+    uint32_t seg_dt = 0U;
+    if (n >= 2U) {
+        seg_dt = (hist[1].uptime_s > hist[0].uptime_s) ? (hist[1].uptime_s - hist[0].uptime_s) : 0U;
+        seg_inv_q20 = (seg_dt > 0U) ? ((1U << 20) / seg_dt) : 0U;
+    }
+
+    int16_t prev_yc = -1;
+    uint16_t y_mul_q16 = (uint16_t)(((uint32_t)span_y << 16) / 100U);
+
+    /* State indicator tracks under chart (y=155..167) */
+    gfx_fill_rect(ctx, gx, 155, gw, 13, GFX_RGB(0x06, 0x06, 0x06));
+    gfx_fill_rect(ctx, gx, 170, gw, 1, t->divider);
+
+    for (int16_t px = 0; px < inner_w; px++) {
+        uint32_t ts_s = t0 + (rel_t_q12 >> 12);
+        uint8_t pct = st->battery_valid ? st->battery_pct : 0U;
+        uint8_t fl = st->charging ? UI_BAT_F_CHARGING : 0U;
+
+        if (n == 1U) {
+            pct = hist[0].pct;
+            fl = hist[0].flags;
+        } else if (n >= 2U) {
+            while (si + 1U < n - 1U && hist[si + 1U].uptime_s <= ts_s) {
+                si++;
+                seg_dt = (hist[si + 1U].uptime_s > hist[si].uptime_s)
+                       ? (hist[si + 1U].uptime_s - hist[si].uptime_s) : 0U;
+                seg_inv_q20 = (seg_dt > 0U) ? ((1U << 20) / seg_dt) : 0U;
+            }
+            if (ts_s <= hist[0].uptime_s) {
+                pct = hist[0].pct;
+                fl = hist[0].flags;
+            } else if (ts_s >= hist[n - 1U].uptime_s) {
+                pct = hist[n - 1U].pct;
+                fl = hist[n - 1U].flags;
+            } else {
+                fl = hist[si].flags;
+                int32_t p0 = (int32_t)hist[si].pct;
+                int32_t p1 = (int32_t)hist[si + 1U].pct;
+                if (seg_dt > 0U && p0 != p1) {
+                    uint32_t off_s = ts_s - hist[si].uptime_s;
+                    uint32_t frac_q12 = (off_s * seg_inv_q20) >> 8;
+                    if (frac_q12 > 4096U) {
+                        frac_q12 = 4096U;
+                    }
+                    pct = (uint8_t)(p0 + (((p1 - p0) * (int32_t)frac_q12) >> 12));
+                } else {
+                    pct = (uint8_t)p0;
+                }
+            }
+        }
+        if (pct > 100U) {
+            pct = 100U;
+        }
+
+        int16_t dy = (int16_t)(((uint32_t)pct * (uint32_t)y_mul_q16 + 0x8000U) >> 16);
+        int16_t yc = (int16_t)(bot_y - dy);
+        if (yc <= gy + 1) {
+            yc = (int16_t)(gy + 2);
+        }
+
+        int16_t ax = (int16_t)(inner_x + px);
+        if (bot_y > yc) {
+            gfx_fill_rect(ctx, ax, yc, 1, (int16_t)(bot_y - yc + 1), GFX_RGB(0x52, 0x56, 0x5E));
+        }
+
+        uint16_t line_col = GFX_RGB(0x7A, 0xCC, 0x18);
+        if ((fl & UI_BAT_F_CHARGING) != 0U) {
+            line_col = GFX_RGB(0x44, 0xDD, 0x66);
+        } else if (pct <= 10U) {
+            line_col = GFX_RGB(0xEE, 0x33, 0x22);
+        } else if (pct <= 25U) {
+            line_col = GFX_RGB(0xFF, 0xBB, 0x33);
+        }
+
+        if (prev_yc >= 0 && ui_abs16((int16_t)(yc - prev_yc)) > 1) {
+            int16_t sy0 = (prev_yc < yc) ? prev_yc : yc;
+            int16_t sy1 = (prev_yc > yc) ? prev_yc : yc;
+            gfx_fill_rect(ctx, ax, sy0, 1, (int16_t)(sy1 - sy0 + 1), line_col);
+        }
+        gfx_fill_rect(ctx, ax, (int16_t)(yc - 1), 1, 2, line_col);
+        prev_yc = yc;
+
+        /* State bars: Charging (top), Screen On (mid), CPU 208MHz Awake (bottom) */
+        if ((fl & UI_BAT_F_CHARGING) != 0U) {
+            gfx_fill_rect(ctx, ax, 156, 1, 3, GFX_RGB(0x55, 0xCC, 0x22));
+        }
+        if ((fl & UI_BAT_F_SCREEN_ON) != 0U) {
+            gfx_fill_rect(ctx, ax, 160, 1, 3, t->accent);
+        }
+        if ((fl & UI_BAT_F_CPU_FAST) != 0U) {
+            gfx_fill_rect(ctx, ax, 164, 1, 2, GFX_RGB(0xE8, 0x99, 0x22));
+        }
+        rel_t_q12 += dt_q12;
+    }
+
+    uint32_t sec = meta.session_s;
+    uint32_t h = sec / 3600U;
+    uint32_t m = (sec % 3600U) / 60U;
+    uint32_t s = sec % 60U;
+    char olbl[36];
+    pos = 0U;
+    ui_fmt_str(olbl, sizeof(olbl), &pos,
+               meta.charging_now ? "Charging: " : "On battery: ");
+    ui_fmt_u32(olbl, sizeof(olbl), &pos, h);
+    ui_fmt_str(olbl, sizeof(olbl), &pos, "h ");
+    ui_fmt_2d(olbl, sizeof(olbl), &pos, m);
+    ui_fmt_str(olbl, sizeof(olbl), &pos, "m ");
+    ui_fmt_2d(olbl, sizeof(olbl), &pos, s);
+    ui_fmt_ch(olbl, sizeof(olbl), &pos, 's');
+    ui_draw_centered_text(ctx, (int16_t)(ox + UI_W / 2), (int16_t)(gy + 28), &g_font_ui_sm,
+                          olbl, GFX_RGB(0xFF, 0xFF, 0xFF), GFX_RGB(0x00, 0x00, 0x00));
+}
+
 static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, int16_t ox) {
     const struct ui_theme *t = ui_theme_cur();
     gfx_set_clip(ctx, ox, UI_STATUSBAR_H, UI_W, UI_H);
@@ -380,27 +568,14 @@ static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, i
         ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Screen Sleep Timeout",
                          "Auto-sleep on inactivity", r0, st.auto_sleep_ms > 0U, UI_ROW_PLAIN, 0);
         ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Wallpaper",
-                         (tid == UI_THEME_HOLO) ? "Holo Bokeh" : "Nexus Stripes",
-                         NULL, 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "Display Panel",
+                         ui_srv_wallpaper_name(ui_srv_get_wallpaper()),
+                         ">", 0, UI_ROW_PLAIN, 0);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "CPU Frequency Scaling",
+                         st.dvfs_sched ? "Auto 26-208 MHz (Sched)" : "Fixed 208 MHz",
+                         st.dvfs_sched ? "AUTO" : "MAX", st.dvfs_sched, UI_ROW_TOGGLE, st.dvfs_sched);
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 7U, "Display Panel",
                          "240x320 QVGA LCD", NULL, 0, UI_ROW_PLAIN, 0);
     } else if (page == SET_BATTERY) {
-        if (st.battery_valid) {
-            pos = 0U;
-            ui_fmt_u32(l0, sizeof(l0), &pos, st.battery_mv);
-            ui_fmt_str(l0, sizeof(l0), &pos, " mV");
-            pos = 0U;
-            ui_fmt_u32(r0, sizeof(r0), &pos, st.battery_pct);
-            ui_fmt_ch(r0, sizeof(r0), &pos, '%');
-            ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Battery Level",
-                             l0, r0, st.battery_ok, UI_ROW_PROGRESS, (int)st.battery_pct);
-        } else {
-            ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Battery Level",
-                             st.battery_ok ? "Measuring voltage..." : "No battery",
-                             st.battery_ok ? "--%" : "NONE",
-                             st.battery_ok, UI_ROW_PLAIN, 0);
-        }
-
         const char *chg_src = "Not connected";
         if (st.charger_type == 1U) {
             chg_src = "USB";
@@ -412,22 +587,31 @@ static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, i
             chg_src = "Car Kit";
         }
         const char *chg_badge = st.charge_full ? "FULL" : (st.charging ? "CHG" : "OFF");
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Charger Status",
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Charger Status",
                          chg_src, chg_badge,
                          (st.charging || st.charge_full) ? 1 : 0, UI_ROW_PLAIN, 0);
 
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "USB Charging",
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "USB Charging",
                          st.chg_user_off ? "Paused by user" : "Charging enabled",
                          NULL, st.charging, UI_ROW_TOGGLE, st.chg_user_off ? 0 : 1);
 
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Battery Health",
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Battery Health",
                          st.battery_ok ? "Good (Li-Ion)" : "No battery detected",
                          st.battery_ok ? "GOOD" : "NONE",
                          st.battery_ok, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Power Management",
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Power Management",
                          st.pmu_present ? "MAX8985 PMIC" : "Not detected",
                          st.pmu_present ? "ON" : "OFF",
                          st.pmu_present, UI_ROW_PLAIN, 0);
+
+        struct ui_bat_hist_meta bmeta;
+        (void)ui_srv_get_bat_history(NULL, 0U, &bmeta);
+        pos = 0U;
+        ui_fmt_u32(l0, sizeof(l0), &pos, bmeta.count);
+        ui_fmt_str(l0, sizeof(l0), &pos, " samples (24h window)");
+        ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "History Log", l0, "24H", 0, UI_ROW_PLAIN, 0);
+
+        settings_render_battery_chart(ctx, ox, &st);
     } else if (page == SET_USB) {
         ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "USB Connection",
                          st.usb_cfg ? "USB cable connected" : "Disconnected",
@@ -580,6 +764,95 @@ static void settings_on_tick_1s(void) {
     }
 }
 
+static void settings_w_power_render(struct gfx_ctx *ctx, const struct ui_rect *r,
+                                    uint8_t cols, uint8_t rows, int pressed) {
+    (void)cols;
+    (void)rows;
+    const struct ui_theme *t = ui_theme_cur();
+    struct ui_sys_stats st;
+    ui_srv_get_stats(&st);
+
+    int16_t cx = (int16_t)(r->x + 2);
+    int16_t cy = (int16_t)(r->y + 2);
+    int16_t cw = (int16_t)(r->w - 4);
+    int16_t ch = (int16_t)(r->h - 4);
+    gfx_fill_round_rect(ctx, cx, cy, cw, ch, 4,
+                        pressed ? GFX_RGB(0x18, 0x1E, 0x24) : GFX_RGB(0x0B, 0x0B, 0x0B), 13U);
+
+    int16_t seg_w = (int16_t)(cw / 4);
+    const struct gfx_icon_a4 *icons[4] = {
+        &g_ic_qs_brightness,
+        &g_ic_set_battery,
+        &g_ic_set_display,
+        &g_ic_set_about
+    };
+    uint8_t on_flags[4] = {
+        (uint8_t)(ui_get_backlight() >= 70U ? 1U : 0U),
+        (uint8_t)(st.chg_user_off ? 0U : 1U),
+        (uint8_t)(ui_theme_id_cur() == UI_THEME_HOLO ? 1U : 0U),
+        st.dvfs_sched
+    };
+    const char *labels[4] = {
+        "BL", "CHG", (ui_theme_id_cur() == UI_THEME_HOLO) ? "HOLO" : "GB",
+        st.dvfs_sched ? "DVFS" : "208M"
+    };
+
+    for (int i = 0; i < 4; i++) {
+        int16_t sx = (int16_t)(cx + i * seg_w);
+        if (i > 0) {
+            gfx_fill_rect(ctx, sx, (int16_t)(cy + 6), 1, (int16_t)(ch - 12), t->divider);
+        }
+        uint16_t col = on_flags[i] ? t->accent : t->text_sec;
+        gfx_blit_a4(ctx, (int16_t)(sx + (seg_w - (int16_t)icons[i]->w) / 2),
+                    (int16_t)(cy + 4), icons[i], col);
+        ui_draw_centered_text(ctx, (int16_t)(sx + seg_w / 2), (int16_t)(cy + 28),
+                              &g_font_ui_sm, labels[i], col, GFX_RGB(0, 0, 0));
+        gfx_fill_rect(ctx, (int16_t)(sx + 4), (int16_t)(cy + ch - 4), (int16_t)(seg_w - 8), 2,
+                      on_flags[i] ? t->accent : t->divider);
+    }
+}
+
+static int settings_w_power_tap(const struct ui_rect *r, int16_t x, int16_t y,
+                                uint8_t cols, uint8_t rows) {
+    (void)y;
+    (void)cols;
+    (void)rows;
+    int16_t rel = (int16_t)(x - r->x);
+    if (rel < 0) {
+        rel = 0;
+    }
+    int seg = (rel * 4) / (r->w > 0 ? r->w : 1);
+    if (seg < 0) {
+        seg = 0;
+    } else if (seg > 3) {
+        seg = 3;
+    }
+    struct ui_sys_stats st;
+    ui_srv_get_stats(&st);
+    if (seg == 0) {
+        uint8_t cur = ui_get_backlight();
+        uint8_t next = (cur < 40U) ? 40U : ((cur < 70U) ? 70U : ((cur < 100U) ? 100U : 20U));
+        ui_set_backlight_live(next, 1);
+    } else if (seg == 1) {
+        ui_srv_set_charging(st.chg_user_off ? 1 : 0);
+    } else if (seg == 2) {
+        ui_set_theme((ui_theme_id_cur() == UI_THEME_GINGERBREAD)
+                     ? UI_THEME_HOLO : UI_THEME_GINGERBREAD);
+    } else {
+        ui_srv_set_dvfs_sched(st.dvfs_sched ? 0 : 1);
+    }
+    ui_request_render();
+    return 1;
+}
+
+static const struct ui_widget_desc s_settings_widgets[1] = {
+    {
+        "org.catfishos.settings.power", "Power Control",
+        4U, 1U, 3U, 1U, 4U, 1U,
+        settings_w_power_render, settings_w_power_tap
+    }
+};
+
 static const struct ui_screen_ops s_settings_ops = {
     "Settings", settings_on_enter, settings_on_reset, settings_on_render,
     settings_on_input, settings_on_back, settings_on_anim, settings_on_tick_1s,
@@ -588,5 +861,5 @@ static const struct ui_screen_ops s_settings_ops = {
 
 const struct ui_app_manifest g_app_settings = {
     "org.catfishos.settings", "Settings", UI_APP_CAT_SYSTEM, &g_ic_app_settings,
-    &s_settings_ops
+    &s_settings_ops, s_settings_widgets, 1U
 };

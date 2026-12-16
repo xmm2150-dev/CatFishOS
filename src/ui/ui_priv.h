@@ -38,6 +38,7 @@ enum ui_screen {
     UI_SCR_TOUCH,
     UI_SCR_RECENTS,
     UI_SCR_LOCK,
+    UI_SCR_WALLPAPER,
     UI_SCR_COUNT
 };
 
@@ -51,6 +52,7 @@ const struct ui_app_manifest *ui_dock_manifest_at(uint32_t slot);
 
 void ui_launch_app(uint8_t idx);
 void ui_launch_app_manifest(const struct ui_app_manifest *app);
+void ui_launch_app_from_rect(const struct ui_app_manifest *app, const struct ui_rect *src);
 void ui_launch_app_id(const char *id);
 
 /* SystemUI screen descriptors */
@@ -58,6 +60,7 @@ extern const struct ui_screen_ops g_ui_scr_home;
 extern const struct ui_screen_ops g_ui_scr_drawer;
 extern const struct ui_screen_ops g_ui_scr_recents;
 extern const struct ui_screen_ops g_ui_scr_lock;
+extern const struct ui_screen_ops g_ui_scr_wallpaper;
 
 /* Standalone modular app manifests */
 extern const struct ui_app_manifest g_app_settings;
@@ -72,13 +75,24 @@ const struct ui_screen_ops *ui_get_screen_ops(enum ui_screen scr);
 /* Internal OS Compositor / SystemUI services */
 struct gfx_ctx *ui_ctx(void);
 void            ui_draw_wallpaper_band(int16_t y0, int16_t y1);
+void            ui_render_wallpaper_id_to(struct gfx_ctx *ctx, enum ui_wallpaper_id wp);
 void            ui_push_screen(enum ui_screen target);
+void            ui_push_screen_from_rect(enum ui_screen target, const struct ui_rect *src);
 void            ui_go_home(void);
 void            ui_close_to_home(void);
 void            ui_open_lockscreen(void);
 void            ui_step_backlight(int delta);
 void            ui_settings_jump(int page_id);
 void            ui_srv_sleep_display(void);
+
+/* Launcher / Drawer / Notifications coordination */
+int             ui_home_is_on_p0(void);
+int             ui_home_add_app_shortcut(const struct ui_app_manifest *app);
+void            ui_drawer_open_search(void);
+uint32_t        ui_notify_list(struct ui_notification *out, uint32_t max);
+void            ui_notify_dismiss_idx(uint32_t idx);
+void            ui_notify_clear_all(void);
+void            ui_notify_activate(const struct ui_notification *n);
 
 uint32_t                      ui_recent_count(void);
 enum ui_screen                ui_recent_get(uint32_t idx);

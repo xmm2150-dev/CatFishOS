@@ -90,7 +90,7 @@ static void sysmon_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     ui_fmt_u32(l0, sizeof(l0), &pos, st.dma_used_bytes >> 10);
     ui_fmt_str(l0, sizeof(l0), &pos, " / ");
     ui_fmt_u32(l0, sizeof(l0), &pos, st.dma_total_bytes >> 10);
-    ui_fmt_str(l0, sizeof(l0), &pos, " KiB | 0x63E00000");
+    ui_fmt_str(l0, sizeof(l0), &pos, " KiB | Uncached");
     pos = 0U;
     ui_fmt_u32(r0, sizeof(r0), &pos, st.dma_free_bytes >> 10);
     ui_fmt_str(r0, sizeof(r0), &pos, " KiB");
@@ -185,11 +185,127 @@ static void sysmon_on_tick_1s(void) {
     ui_request_render();
 }
 
+static void sysmon_w_render(struct gfx_ctx *ctx, const struct ui_rect *r,
+                            uint8_t cols, uint8_t rows, int pressed) {
+    const struct ui_theme *t = ui_theme_cur();
+    struct ui_sys_stats st;
+    ui_srv_get_stats(&st);
+
+    int16_t cx = (int16_t)(r->x + 2);
+    int16_t cy = (int16_t)(r->y + 2);
+    int16_t cw = (int16_t)(r->w - 4);
+    int16_t ch = (int16_t)(r->h - 4);
+
+    gfx_fill_round_rect(ctx, cx, cy, cw, ch, 4,
+                        pressed ? t->accent_dark : GFX_RGB(0x00, 0x00, 0x00),
+                        pressed ? 13U : 11U);
+    gfx_fill_rect(ctx, cx, cy, cw, 1, t->accent);
+
+    char hbuf[36];
+    size_t pos;
+    if (rows == 1U) {
+        gfx_draw_text_clipped(ctx, (int16_t)(cx + 8), (int16_t)(cy + 6), (int16_t)(cw - 16),
+                              &g_font_ui_sm, "STATUS", t->accent);
+        pos = 0U;
+        if (st.battery_valid) {
+            ui_fmt_str(hbuf, sizeof(hbuf), &pos, "Bat ");
+            ui_fmt_u32(hbuf, sizeof(hbuf), &pos, st.battery_pct);
+            ui_fmt_ch(hbuf, sizeof(hbuf), &pos, '%');
+            if (st.charging) {
+                ui_fmt_str(hbuf, sizeof(hbuf), &pos, "+");
+            }
+        } else {
+            ui_fmt_str(hbuf, sizeof(hbuf), &pos, st.battery_ok ? "Bat --%" : "No Bat");
+        }
+        ui_fmt_str(hbuf, sizeof(hbuf), &pos, " | ");
+        ui_fmt_u32(hbuf, sizeof(hbuf), &pos, st.cpu_mhz);
+        ui_fmt_str(hbuf, sizeof(hbuf), &pos, "M ");
+        ui_fmt_u32(hbuf, sizeof(hbuf), &pos, st.cpu_load_pct);
+        ui_fmt_ch(hbuf, sizeof(hbuf), &pos, '%');
+        if (cols >= 3U) {
+            ui_fmt_str(hbuf, sizeof(hbuf), &pos, " | ");
+            ui_fmt_u32(hbuf, sizeof(hbuf), &pos, st.mm_free_bytes >> 20);
+            ui_fmt_str(hbuf, sizeof(hbuf), &pos, "M RAM");
+        }
+        gfx_draw_text_clipped(ctx, (int16_t)(cx + 8), (int16_t)(cy + 24), (int16_t)(cw - 16),
+                              &g_font_ui_sm, hbuf, t->text_pri);
+        return;
+    }
+
+    gfx_draw_text_clipped(ctx, (int16_t)(cx + 8), (int16_t)(cy + 7), (int16_t)(cw - 16),
+                          &g_font_ui_sm, "SYSTEM STATUS", t->accent);
+
+    uint32_t free_mb = st.mm_free_bytes >> 20;
+    uint32_t tot_mb  = st.mm_total_bytes >> 20;
+    pos = 0U;
+    ui_fmt_str(hbuf, sizeof(hbuf), &pos, "RAM: ");
+    ui_fmt_u32(hbuf, sizeof(hbuf), &pos, free_mb);
+    if (cols >= 3U) {
+        ui_fmt_str(hbuf, sizeof(hbuf), &pos, " / ");
+        ui_fmt_u32(hbuf, sizeof(hbuf), &pos, tot_mb);
+    }
+    ui_fmt_str(hbuf, sizeof(hbuf), &pos, " MB");
+    gfx_draw_text_clipped(ctx, (int16_t)(cx + 8), (int16_t)(cy + 25), (int16_t)(cw - 16),
+                          &g_font_ui_sm, hbuf, t->text_pri);
+
+    int16_t bar_w = (int16_t)(cw - 16);
+    gfx_fill_rect(ctx, (int16_t)(cx + 8), (int16_t)(cy + 44), bar_w, 2, t->divider);
+    uint32_t tot_k = st.mm_total_bytes >> 10;
+    uint32_t used_k = st.mm_used_bytes >> 10;
+    int16_t used_px = (tot_k > 0U)
+                    ? (int16_t)((used_k * (uint32_t)bar_w) / tot_k) : 4;
+    if (used_px < 4) {
+        used_px = 4;
+    }
+    gfx_fill_rect(ctx, (int16_t)(cx + 8), (int16_t)(cy + 44), used_px, 2, t->accent);
+
+    pos = 0U;
+    if (st.battery_valid) {
+        ui_fmt_str(hbuf, sizeof(hbuf), &pos, "Bat ");
+        ui_fmt_u32(hbuf, sizeof(hbuf), &pos, st.battery_pct);
+        ui_fmt_ch(hbuf, sizeof(hbuf), &pos, '%');
+        if (st.charging) {
+            ui_fmt_str(hbuf, sizeof(hbuf), &pos, " Chg");
+        } else if (st.charge_full) {
+            ui_fmt_str(hbuf, sizeof(hbuf), &pos, " Full");
+        }
+    } else {
+        ui_fmt_str(hbuf, sizeof(hbuf), &pos, st.battery_ok ? "Bat --%" : "No Bat");
+    }
+    ui_fmt_str(hbuf, sizeof(hbuf), &pos, " | ");
+    ui_fmt_u32(hbuf, sizeof(hbuf), &pos, st.cpu_mhz);
+    ui_fmt_str(hbuf, sizeof(hbuf), &pos, "M ");
+    ui_fmt_u32(hbuf, sizeof(hbuf), &pos, st.cpu_load_pct);
+    ui_fmt_ch(hbuf, sizeof(hbuf), &pos, '%');
+    gfx_draw_text_clipped(ctx, (int16_t)(cx + 8), (int16_t)(cy + 56), (int16_t)(cw - 16),
+                          &g_font_ui_sm, hbuf, t->text_sec);
+
+    if (ch >= 88) {
+        pos = 0U;
+        ui_fmt_str(hbuf, sizeof(hbuf), &pos, "IRQs ");
+        ui_fmt_u32(hbuf, sizeof(hbuf), &pos, st.irq_total);
+        ui_fmt_str(hbuf, sizeof(hbuf), &pos, " | Up ");
+        ui_fmt_u32(hbuf, sizeof(hbuf), &pos, st.uptime_ms / 1000U);
+        ui_fmt_ch(hbuf, sizeof(hbuf), &pos, 's');
+        gfx_draw_text_clipped(ctx, (int16_t)(cx + 8), (int16_t)(cy + 76), (int16_t)(cw - 16),
+                              &g_font_ui_sm, hbuf, t->text_sec);
+    }
+}
+
+static const struct ui_widget_desc s_sysmon_widgets[1] = {
+    {
+        "org.catfishos.sysmon.status", "System Status",
+        4U, 2U, 2U, 1U, 4U, 2U,
+        sysmon_w_render, NULL
+    }
+};
+
 static const struct ui_screen_ops s_sysmon_ops = {
     "SysMon", sysmon_on_enter, sysmon_on_reset, sysmon_on_render,
     sysmon_on_input, NULL, sysmon_on_anim, sysmon_on_tick_1s, NULL
 };
 
 const struct ui_app_manifest g_app_sysmon = {
-    "org.catfishos.sysmon", "SysMon", UI_APP_CAT_DIAGNOSTIC, &g_ic_app_sysmon, &s_sysmon_ops
+    "org.catfishos.sysmon", "SysMon", UI_APP_CAT_DIAGNOSTIC, &g_ic_app_sysmon, &s_sysmon_ops,
+    s_sysmon_widgets, 1U
 };

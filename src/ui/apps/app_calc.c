@@ -209,11 +209,65 @@ static int calc_on_input(const struct ipc_msg *msg) {
     return ui_page_handle_input(&s_calc_pg, msg);
 }
 
+static void calc_w_render(struct gfx_ctx *ctx, const struct ui_rect *r,
+                          uint8_t cols, uint8_t rows, int pressed) {
+    (void)cols;
+    (void)rows;
+    const struct ui_theme *t = ui_theme_cur();
+    int16_t cx = (int16_t)(r->x + 2);
+    int16_t cy = (int16_t)(r->y + 2);
+    int16_t cw = (int16_t)(r->w - 4);
+    int16_t ch = (int16_t)(r->h - 4);
+
+    gfx_fill_round_rect(ctx, cx, cy, cw, ch, 4,
+                        pressed ? t->accent_dark : GFX_RGB(0x00, 0x00, 0x00),
+                        pressed ? 13U : 11U);
+    gfx_fill_rect(ctx, cx, cy, cw, 1, t->accent);
+    gfx_draw_text(ctx, (int16_t)(cx + 8), (int16_t)(cy + 6), &g_font_ui_sm, "CALC", t->accent);
+
+    char val[16];
+    if (s_calc_err) {
+        val[0] = 'E'; val[1] = 'r'; val[2] = 'r'; val[3] = '\0';
+    } else {
+        size_t pos = 0U;
+        ui_fmt_i32(val, sizeof(val), &pos, s_calc_cur);
+    }
+    gfx_draw_text_clipped(ctx, (int16_t)(cx + 8), (int16_t)(cy + 24),
+                          (int16_t)(cw - 42), &g_font_ui_bd, val, t->text_pri);
+
+    gfx_fill_rect(ctx, (int16_t)(cx + cw - 30), (int16_t)(cy + 6), 24, (int16_t)(ch - 12),
+                  GFX_RGB(0x1C, 0x1C, 0x1C));
+    ui_draw_centered_text(ctx, (int16_t)(cx + cw - 18), (int16_t)(cy + (ch / 2) - 6),
+                          &g_font_ui_sm, "C", t->accent, t->accent);
+}
+
+static int calc_w_tap(const struct ui_rect *r, int16_t x, int16_t y,
+                      uint8_t cols, uint8_t rows) {
+    (void)y;
+    (void)cols;
+    (void)rows;
+    if (x >= r->x + r->w - 34) {
+        calc_press_key('C');
+        ui_request_render();
+        return 1;
+    }
+    return 0;
+}
+
+static const struct ui_widget_desc s_calc_widgets[1] = {
+    {
+        "org.catfishos.calc.mini", "Quick Calc",
+        2U, 1U, 2U, 1U, 4U, 1U,
+        calc_w_render, calc_w_tap
+    }
+};
+
 static const struct ui_screen_ops s_calc_ops = {
     "Calculator", calc_on_enter, calc_on_reset, calc_on_render,
     calc_on_input, NULL, NULL, NULL, NULL
 };
 
 const struct ui_app_manifest g_app_calc = {
-    "org.catfishos.calc", "Calc", UI_APP_CAT_UTILITY, &g_ic_app_calc, &s_calc_ops
+    "org.catfishos.calc", "Calc", UI_APP_CAT_UTILITY, &g_ic_app_calc, &s_calc_ops,
+    s_calc_widgets, 1U
 };

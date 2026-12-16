@@ -35,6 +35,31 @@ static void format_sw_ms(char *buf, size_t cap, uint32_t ms) {
     ui_fmt_u32(buf, cap, &pos, tenths);
 }
 
+static void clock_sync_notif(void) {
+    if (!s_sw_running) {
+        ui_srv_notify_clear("clk.sw");
+        return;
+    }
+    struct ui_notification n = {0};
+    size_t pos = 0U;
+    ui_fmt_str(n.id, sizeof(n.id), &pos, "clk.sw");
+    pos = 0U;
+    ui_fmt_str(n.app_id, sizeof(n.app_id), &pos, "org.catfishos.clock");
+    n.app_cmd = UI_CMD_CLOCK_OPEN_SW;
+    n.icon = &g_ic_set_time;
+    n.accent = ui_theme_cur()->accent;
+    pos = 0U;
+    ui_fmt_str(n.title, sizeof(n.title), &pos, "Stopwatch running");
+    format_sw_ms(n.sub, sizeof(n.sub), sw_elapsed_ms());
+    pos = 0U;
+    while (n.sub[pos] != '\0') {
+        pos++;
+    }
+    ui_fmt_str(n.sub, sizeof(n.sub), &pos, " | Tap to open");
+    n.flags = UI_NOTIF_ONGOING;
+    ui_srv_notify_post(&n);
+}
+
 static void clock_on_reset(void) {
     s_clk_tab = 0U;
     s_clk_tab_ind_x = 0;
@@ -46,6 +71,7 @@ static void clock_on_reset(void) {
     s_sw_accum_ms = 0U;
     s_sw_lap_cnt = 0U;
     s_sw_last_tenth = 0xFFFFFFFFU;
+    ui_srv_notify_clear("clk.sw");
 }
 
 static void clock_on_enter(void) {
@@ -191,6 +217,7 @@ static int clock_on_input(const struct ipc_msg *msg) {
                 s_sw_running = 1U;
                 ui_request_anim();
             }
+            clock_sync_notif();
             ui_request_render();
         } else if (hbtn == 1 && y >= 166 && y < 208 && x >= 122 && x < 228) {
             if (s_sw_running) {
@@ -200,6 +227,7 @@ static int clock_on_input(const struct ipc_msg *msg) {
             } else {
                 s_sw_accum_ms = 0U;
                 s_sw_lap_cnt = 0U;
+                clock_sync_notif();
             }
             ui_request_render();
         } else if (ah != UI_ACT_HIT_NONE || htab >= 0 || hbtn >= 0) {
@@ -233,16 +261,130 @@ static int clock_on_anim(uint32_t now_ms) {
 }
 
 static void clock_on_tick_1s(void) {
+    if (s_sw_running) {
+        clock_sync_notif();
+    }
     if (s_clk_tab == 0U) {
         ui_request_render();
     }
 }
 
+static void clock_on_command(int cmd, int arg) {
+    (void)arg;
+    if (cmd == UI_CMD_CLOCK_OPEN_SW) {
+        s_clk_tab = 1U;
+        s_clk_tab_ind_x = 120;
+    }
+}
+
+static void clock_w_analog_render(struct gfx_ctx *ctx, const struct ui_rect *r,
+                                  uint8_t cols, uint8_t rows, int pressed) {
+    const struct ui_theme *t = ui_theme_cur();
+    if (pressed) {
+        gfx_fill_round_rect(ctx, r->x, r->y, r->w, r->h, 6, t->accent, 4U);
+    }
+    int16_t min_dim = (r->w < r->h) ? r->w : r->h;
+    int16_t rad = (int16_t)((min_dim / 2) - 6);
+    if (rad < 20) {
+        rad = 20;
+    }
+    if (rad > 54) {
+        rad = 54;
+    }
+    if (cols >= 3U) {
+        int16_t cx = (int16_t)(r->x + (r->w / 4) + 6);
+        int16_t cy = (int16_t)(r->y + (r->h / 2));
+        if (cx - rad < r->x + 2) {
+            cx = (int16_t)(r->x + rad + 2);
+        }
+        ui_draw_analog_dial(ctx, cx, cy, rad);
+
+        uint32_t hh = 0U, mm = 0U, ss = 0U;
+        ui_srv_get_hms(&hh, &mm, &ss, NULL);
+        char hm[10];
+        size_t pos = 0U;
+        ui_fmt_2d(hm, sizeof(hm), &pos, hh);
+        ui_fmt_ch(hm, sizeof(hm), &pos, ':');
+        ui_fmt_2d(hm, sizeof(hm), &pos, mm);
+        int16_t tx = (int16_t)(cx + rad + 12);
+        gfx_draw_text_shadow(ctx, tx, (int16_t)(cy - 14), &g_font_ui_xl, hm,
+                             t->text_pri, GFX_RGB(0, 0, 0));
+        if (rows >= 2U) {
+            char sub[16];
+            pos = 0U;
+            if (s_sw_running || s_sw_accum_ms > 0U) {
+                ui_fmt_str(sub, sizeof(sub), &pos, "SW ");
+                format_sw_ms(&sub[pos], sizeof(sub) - pos, sw_elapsed_ms());
+            } else {
+                ui_fmt_str(sub, sizeof(sub), &pos, "SEC :");
+                ui_fmt_2d(sub, sizeof(sub), &pos, ss);
+            }
+            gfx_draw_text_clipped(ctx, tx, (int16_t)(cy + 12),
+                                  (int16_t)(r->x + r->w - tx - 4),
+                                  &g_font_ui_sm, sub,
+                                  s_sw_running ? t->accent : t->text_sec);
+        }
+    } else {
+        int16_t cr = (int16_t)((min_dim - 22) / 2);
+        if (cr < 18) {
+            cr = 18;
+        }
+        ui_draw_analog_clock(ctx, (int16_t)(r->x + r->w / 2),
+                             (int16_t)(r->y + cr + 4), cr);
+    }
+}
+
+static void clock_w_digital_render(struct gfx_ctx *ctx, const struct ui_rect *r,
+                                   uint8_t cols, uint8_t rows, int pressed) {
+    (void)rows;
+    const struct ui_theme *t = ui_theme_cur();
+    gfx_fill_round_rect(ctx, (int16_t)(r->x + 2), (int16_t)(r->y + 2),
+                        (int16_t)(r->w - 4), (int16_t)(r->h - 4), 4,
+                        pressed ? t->accent_dark : GFX_RGB(0x00, 0x00, 0x00),
+                        pressed ? 13U : 11U);
+    gfx_fill_rect(ctx, (int16_t)(r->x + 2), (int16_t)(r->y + 2),
+                  (int16_t)(r->w - 4), 1, t->accent);
+
+    uint32_t hh = 0U, mm = 0U, ss = 0U;
+    ui_srv_get_hms(&hh, &mm, &ss, NULL);
+    char buf[12];
+    size_t pos = 0U;
+    ui_fmt_2d(buf, sizeof(buf), &pos, hh);
+    ui_fmt_ch(buf, sizeof(buf), &pos, ':');
+    ui_fmt_2d(buf, sizeof(buf), &pos, mm);
+    if (cols >= 3U) {
+        ui_fmt_ch(buf, sizeof(buf), &pos, ':');
+        ui_fmt_2d(buf, sizeof(buf), &pos, ss);
+    }
+    ui_draw_centered_text(ctx, (int16_t)(r->x + r->w / 2), (int16_t)(r->y + 12),
+                          &g_font_ui_xl, buf, t->text_pri, GFX_RGB(0, 0, 0));
+    if (cols >= 3U && s_sw_running) {
+        char sw[12];
+        format_sw_ms(sw, sizeof(sw), sw_elapsed_ms());
+        gfx_draw_text(ctx, (int16_t)(r->x + r->w - 48), (int16_t)(r->y + 20),
+                      &g_font_ui_sm, sw, t->accent);
+    }
+}
+
+static const struct ui_widget_desc s_clock_widgets[2] = {
+    {
+        "org.catfishos.clock.analog", "Analog Clock",
+        4U, 2U, 2U, 2U, 4U, 3U,
+        clock_w_analog_render, NULL
+    },
+    {
+        "org.catfishos.clock.digital", "Digital Clock",
+        2U, 1U, 2U, 1U, 4U, 1U,
+        clock_w_digital_render, NULL
+    }
+};
+
 static const struct ui_screen_ops s_clock_ops = {
     "Clock", clock_on_enter, clock_on_reset, clock_on_render,
-    clock_on_input, NULL, clock_on_anim, clock_on_tick_1s, NULL
+    clock_on_input, NULL, clock_on_anim, clock_on_tick_1s, clock_on_command
 };
 
 const struct ui_app_manifest g_app_clock = {
-    "org.catfishos.clock", "Clock", UI_APP_CAT_UTILITY, &g_ic_app_clock, &s_clock_ops
+    "org.catfishos.clock", "Clock", UI_APP_CAT_UTILITY, &g_ic_app_clock, &s_clock_ops,
+    s_clock_widgets, 2U
 };

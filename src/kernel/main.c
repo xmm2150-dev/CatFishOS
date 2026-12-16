@@ -449,12 +449,16 @@ void kmain(void) {
             ICU_SRC_DSP_INT2, ICU_SRC_DSP_INT3, ICU_SRC_DSP_INT6, ICU_SRC_DSP_INT7
         };
         for (uint32_t i = 0U; i < 4U; i++) {
-            (void)icu_register(k_dsp_irqs[i], audio_dsp_irq_handler, 6U);
+            if (icu_register(k_dsp_irqs[i], audio_dsp_irq_handler, 6U) == 0) {
+                (void)icu_enable(k_dsp_irqs[i]);
+            }
         }
         klog_info("[AUDIO] TeakLite DSP booted rev=%x id=%x ver=%x fw=%uB (%u secs)\n",
                   (unsigned)ast.chip_rev, (unsigned)ast.dsp_id,
                   (unsigned)ast.dsp_ver, (unsigned)ast.fw_bytes,
                   (unsigned)ast.fw_sections);
+        (void)audio_play_chime(AUDIO_CHIME_BOOT);
+        audio_sync_timer();
     } else {
         struct audio_state ast;
         audio_get_state(&ast);

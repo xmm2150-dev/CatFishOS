@@ -141,9 +141,10 @@ static void mock_wr32(uint32_t addr, uint32_t val) {
         g_dsp_d2a_stat &= ~val;
         break;
     case DSP_A2D_TRIG:
-        if ((val & 3U) != 0U) {
-            uint32_t slot = (val & 1U) ? 0U : 1U;
-            uint32_t sbase = (slot == 0U) ? DSP_SLOT0_BASE : DSP_SLOT1_BASE;
+        if ((val & 7U) != 0U) {
+            uint32_t slot = (val & 1U) ? 0U : ((val & 2U) ? 1U : 2U);
+            uint32_t sbase = (slot == 0U) ? DSP_SLOT0_BASE
+                           : ((slot == 1U) ? DSP_SLOT1_BASE : DSP_SLOT2_BASE);
             if (g_dsp_last_cmd == 0U &&
                 sbase == DSP_SLOT0_BASE &&
                 g_dsp_ram[(DSP_LOAD_CNT - DSP_BASE) >> 1] == 0U &&
@@ -269,6 +270,9 @@ int main(void) {
     assert((w20[5] & 0x0001U) == 1U);      /* ADC on */
     assert((w20[7] & 0x1840U) == 0x1840U); /* MIC2 mux */
     assert(w23[4] == 1U && w23[5] == 1U);
+
+    audio_afe_build_words(AUDIO_ROUTE_SPK, AUDIO_MIC_NONE, 80U, 0U, 0, w20, w23);
+    assert(w20[0] == 2U && (w20[3] & 0x0223U) == 0x0223U && (w20[7] & 0x1000U) == 0x1000U);
 
     audio_afe_build_words(AUDIO_ROUTE_SPK, AUDIO_MIC_NONE, 80U, 0U, 1, w20, w23);
     assert(w20[0] == 0U && w20[2] == 0U && w23[4] == 0U);

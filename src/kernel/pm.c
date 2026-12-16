@@ -20,6 +20,12 @@ static uint32_t s_sleep_count;
 static uint32_t s_total_sleep_ms;
 static uint32_t s_idle_timer_id;
 
+static struct pm_bat_sample s_bat_hist[PM_BAT_HIST_MAX];
+static uint16_t             s_bat_count;
+static uint32_t             s_bat_session_start_s;
+static uint8_t              s_bat_session_init;
+static uint8_t              s_bat_session_chg;
+
 static uint32_t pm_effective_dim_ms(void) {
     if (s_auto_dim_ms == 0U) {
         return 0U;
@@ -61,6 +67,10 @@ void pm_init(void) {
     s_sleep_count = 0U;
     s_total_sleep_ms = 0U;
     s_idle_timer_id = 0U;
+    s_bat_count = 0U;
+    s_bat_session_start_s = uptime_ms() / 1000U;
+    s_bat_session_init = 0U;
+    s_bat_session_chg = 0U;
     pm_arm_idle_timer(pm_next_idle_delay_ms());
 }
 
@@ -271,4 +281,97 @@ void pm_get_stats(struct pm_stats *out) {
     out->sleep_count = s_sleep_count;
     out->total_sleep_ms = s_total_sleep_ms + extra;
     out->last_activity_ms = s_last_activity_ms;
+}
+
+void pm_record_battery_sample(uint32_t now_ms, uint8_t pct, uint8_t valid, uint8_t charging) {
+    uint32_t now_s = now_ms / 1000U;
+    if (pct > 100U) {
+        pct = 100U;
+    }
+
+    uint8_t flags = 0U;
+    if (charging) {
+        flags |= PM_BAT_F_CHARGING;
+    }
+    if (s_state != PM_SLEEP) {
+        flags |= PM_BAT_F_SCREEN_ON;
+    }
+    if (time_cpu_khz() > 26000U) {
+        flags |= PM_BAT_F_CPU_FAST;
+    }
+    if (valid) {
+        flags |= PM_BAT_F_VALID;
+    }
+
+    if (!s_bat_session_init || (charging ? 1U : 0U) != s_bat_session_chg) {
+        s_bat_session_init = 1U;
+        s_bat_session_chg = charging ? 1U : 0U;
+        s_bat_session_start_s = now_s;
+    }
+
+    /* Enforce strict 24-hour maximum retention window */
+    if (now_s > PM_BAT_HIST_WINDOW_S && s_bat_count > 0U) {
+        uint32_t cutoff = now_s - PM_BAT_HIST_WINDOW_S;
+        uint16_t drop = 0U;
+        while (drop < s_bat_count && s_bat_hist[drop].uptime_s < cutoff) {
+            drop++;
+        }
+        if (drop > 0U) {
+            uint16_t rem = (uint16_t)(s_bat_count - drop);
+            for (uint16_t i = 0U; i < rem; i++) {
+                s_bat_hist[i] = s_bat_hist[i + drop];
+            }
+            s_bat_count = rem;
+        }
+    }
+
+    if (s_bat_count > 0U) {
+        struct pm_bat_sample *last = &s_bat_hist[s_bat_count - 1U];
+        if (now_s <= last->uptime_s) {
+            last->pct = pct;
+            last->flags = flags;
+            return;
+        }
+        if (last->pct == pct && last->flags == flags && (now_s - last->uptime_s) < 300U) {
+            return;
+        }
+    }
+
+    if (s_bat_count >= PM_BAT_HIST_MAX) {
+        /* Compact older entries (keep index 0 and every odd slot in first half) */
+        uint16_t w = 1U;
+        for (uint16_t i = 1U; i < 64U; i += 2U) {
+            s_bat_hist[w++] = s_bat_hist[i];
+        }
+        for (uint16_t i = 64U; i < s_bat_count; i++) {
+            s_bat_hist[w++] = s_bat_hist[i];
+        }
+        s_bat_count = w;
+    }
+
+    s_bat_hist[s_bat_count].uptime_s = now_s;
+    s_bat_hist[s_bat_count].pct = pct;
+    s_bat_hist[s_bat_count].flags = flags;
+    s_bat_count++;
+}
+
+uint32_t pm_get_battery_history(struct pm_bat_sample *out, uint32_t max,
+                                struct pm_bat_hist_meta *meta) {
+    uint32_t now_s = uptime_ms() / 1000U;
+    uint32_t n = (s_bat_count < max) ? (uint32_t)s_bat_count : max;
+    if (out != NULL && n > 0U) {
+        uint32_t start = (uint32_t)s_bat_count - n;
+        for (uint32_t i = 0U; i < n; i++) {
+            out[i] = s_bat_hist[start + i];
+        }
+    }
+    if (meta != NULL) {
+        meta->count = s_bat_count;
+        meta->charging_now = s_bat_session_chg;
+        meta->span_start_s = (s_bat_count > 0U) ? s_bat_hist[0].uptime_s : now_s;
+        meta->span_end_s = now_s;
+        meta->session_s = (now_s >= s_bat_session_start_s)
+                        ? (now_s - s_bat_session_start_s) : 0U;
+    }
+    return n;
 }

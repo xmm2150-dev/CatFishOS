@@ -381,3 +381,47 @@ void mm_copy(void *dst, const void *src, size_t len) {
         len--;
     }
 }
+
+#ifndef CATFISHOS_HOST_TEST
+#pragma GCC push_options
+#pragma GCC optimize("no-tree-loop-distribute-patterns")
+void *memset(void *dst, int c, size_t len) {
+    uint8_t *d = (uint8_t *)dst;
+    uint8_t v = (uint8_t)c;
+    while (len != 0U) {
+        *d++ = v;
+        len--;
+    }
+    return dst;
+}
+
+void *memcpy(void *dst, const void *src, size_t len) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    while (len != 0U) {
+        *d++ = *s++;
+        len--;
+    }
+    return dst;
+}
+
+void *memmove(void *dst, const void *src, size_t len) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    if (d <= s || d >= s + len) {
+        while (len != 0U) {
+            *d++ = *s++;
+            len--;
+        }
+    } else {
+        d += len;
+        s += len;
+        while (len != 0U) {
+            *--d = *--s;
+            len--;
+        }
+    }
+    return dst;
+}
+#pragma GCC pop_options
+#endif

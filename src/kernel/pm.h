@@ -60,4 +60,29 @@ void pm_handle_timer(const struct ipc_msg *msg);
 
 void pm_get_stats(struct pm_stats *out);
 
+#define PM_BAT_HIST_MAX      288U
+#define PM_BAT_HIST_WINDOW_S 86400U
+#define PM_BAT_F_CHARGING    0x01U
+#define PM_BAT_F_SCREEN_ON   0x02U
+#define PM_BAT_F_CPU_FAST    0x04U
+#define PM_BAT_F_VALID       0x08U
+
+struct pm_bat_sample {
+    uint32_t uptime_s;
+    uint8_t  pct;
+    uint8_t  flags;
+};
+
+struct pm_bat_hist_meta {
+    uint32_t span_start_s;
+    uint32_t span_end_s;
+    uint32_t session_s;
+    uint16_t count;
+    uint8_t  charging_now;
+};
+
+void     pm_record_battery_sample(uint32_t now_ms, uint8_t pct, uint8_t valid, uint8_t charging);
+uint32_t pm_get_battery_history(struct pm_bat_sample *out, uint32_t max,
+                                struct pm_bat_hist_meta *meta);
+
 #endif /* CATFISHOS_PM_H */

@@ -219,6 +219,9 @@ static void on_kernel_event(const struct ipc_msg *msg, void *ctx) {
     } else if (msg->type == IPC_MSG_TIMER_ALARM &&
                msg->arg[1] == KERNEL_TIMER_COOKIE_PMU) {
         pmu_poll();
+        struct pmu_state pst;
+        pmu_get_state(&pst);
+        pm_record_battery_sample(uptime_ms(), pst.battery_pct, pst.vbat_valid, pst.charging);
     } else if (msg->type == IPC_MSG_TIMER_ALARM &&
                msg->arg[1] == PM_TIMER_COOKIE_IDLE) {
         pm_handle_timer(msg);
@@ -388,6 +391,11 @@ void kmain(void) {
     (void)ipc_timer_add(IPC_PORT_KERNEL, PM_PMU_ACTIVE_MS, 1,
                         KERNEL_TIMER_COOKIE_PMU, &s_pmu_timer_id);
     pm_init();
+    {
+        struct pmu_state pst;
+        pmu_get_state(&pst);
+        pm_record_battery_sample(uptime_ms(), pst.battery_pct, pst.vbat_valid, pst.charging);
+    }
     static const struct pm_hooks pm_hooks = {
         .on_display_dim   = ui_on_pm_dim,
         .on_display_undim = ui_on_pm_undim,

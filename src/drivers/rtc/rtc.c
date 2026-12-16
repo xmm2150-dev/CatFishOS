@@ -179,13 +179,13 @@ static int rtc_enter_config(uint32_t *out_ctrl) {
 }
 
 /* Exit config mode (CODE sub_401FB58C): set CTRL bit 4 (RTC_CTRL_SYNC=1) and
- * RUN=1, wait until STAT bit 15 clears to 0 (32.768 kHz domain accepted values). */
+ * RUN=1, wait until STAT bit 15 clears to 0 (32.768 kHz domain accepted values).
+ * Keep SCU_RTC_UNLOCK (0xE4900064) at 0xAA so live lockless reads of RTC_SUBSEC
+ * and RTC_SEC from OS/UI continue seeing hardware counter updates. */
 static int rtc_exit_config(uint32_t ctrl) {
     wr32(RTC_CTRL, ctrl | RTC_CTRL_SYNC | RTC_CTRL_RUN);
     mmio_barrier();
     int rc = rtc_wait_sync_clear();
-    wr32(SCU_RTC_UNLOCK, 0U);
-    mmio_barrier();
     return (rc == 0) ? RTC_OK : RTC_ERR_TIMEOUT;
 }
 
@@ -201,6 +201,7 @@ static void rtc_write_datetime_regs(uint16_t year, uint8_t month, uint8_t day,
     s_rtc_days_base = day_base;
     s_rtc_last_doy = doy;
 
+    wr32(RTC_SUBSEC_RELOAD, 0x8000U);
     wr32(RTC_SUBSEC, 0x8000U);
     wr32(RTC_SEC, (rd32(RTC_SEC) & 0xFFC00000U) | sec_word);
     wr32(RTC_DAYS, (rd32(RTC_DAYS) & 0xFFFF0000U) | ((day_base + doy) & 0xFFFFU));
@@ -237,10 +238,16 @@ int rtc_init(void) {
 
     int warm_osc = rtc_is_ticking();
     if (warm_osc && rtc_time_bases_ok()) {
-        (void)rtc_set_datetime(bi->year, bi->month, bi->day, bi->hh, bi->mm, bi->ss);
-        klog_info("[RTC] ready (warm osc32k sub=%x build=%s)\n",
-                  (unsigned)rd32(RTC_SUBSEC), bi->build_datetime);
-        return RTC_OK;
+        int set_rc = rtc_set_datetime(bi->year, bi->month, bi->day, bi->hh, bi->mm, bi->ss);
+        uint32_t s0 = rd32(RTC_SUBSEC);
+        rtc_wait_us(5000U);
+        uint32_t s1 = rd32(RTC_SUBSEC);
+        klog_info("[RTC] ready (warm osc32k rc=%d sub=%x->%x ctrl=%x stat=%x build=%s)\n",
+                  set_rc, (unsigned)s0, (unsigned)s1,
+                  (unsigned)rd32(RTC_CTRL), (unsigned)rd32(RTC_STAT), bi->build_datetime);
+        if (s1 != s0) {
+            return RTC_OK;
+        }
     }
 
     uint32_t ctrl = rd32(RTC_CTRL);
@@ -277,6 +284,8 @@ int rtc_init(void) {
     }
 
     /* Configure subsecond + time bitfield reloads & start counting (CODE sub_401FC000). */
+    wr32(RTC_SYNC_TRIG, 1U);
+    mmio_barrier();
     ctrl &= ~(RTC_CTRL_SYNC | RTC_CTRL_RUN);
     wr32(RTC_CTRL, ctrl);
     mmio_barrier();
@@ -286,7 +295,6 @@ int rtc_init(void) {
         return RTC_ERR_TIMEOUT;
     }
 
-    wr32(RTC_SUBSEC_RELOAD, 0x8000U);
     rtc_write_datetime_regs(bi->year, bi->month, bi->day, bi->hh, bi->mm, bi->ss);
     wr32(RTC_TRIM_A, 0x0555U);
     wr32(RTC_TRIM_B, 0U);

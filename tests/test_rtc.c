@@ -56,6 +56,9 @@ static void hw_reset(int warm) {
 uint32_t host_mmio_rd32(uint32_t addr) {
     if (addr == SCU_BASE + 0x0018U) return g_hw.scu_rst;
     if (addr == SCU_BASE + 0x0064U) return g_hw.scu_rtc_unlock;
+    if (addr >= RTC_BASE && addr < RTC_BASE + 0x100U && g_hw.scu_rtc_unlock != 0xAAU) {
+        return 0U; /* SCU_RTC_UNLOCK != 0xAA gates RTC peripheral bus visibility */
+    }
     if (addr == RTC_BASE + 0x0000U) return g_hw.clc;
     if (addr == RTC_BASE + 0x0010U) return g_hw.ctrl;
     if (addr == RTC_BASE + 0x0014U) {
@@ -163,6 +166,10 @@ int main(void) {
     g_hw.delay_ms_calls = 0U;
     assert(rtc_init() == RTC_OK);
     assert(g_hw.delay_ms_calls == 0U);
+    assert(g_hw.scu_rtc_unlock == 0xAAU);
+    uint32_t sub_a = rtc_subsec();
+    uint32_t sub_b = rtc_subsec();
+    assert(sub_b != sub_a);
     rtc_get_datetime(&yr, &mo, &dy, &wd, &hh, &mm, &ss);
     assert(yr == bi->year && mo == bi->month && dy == bi->day);
     assert(hh == bi->hh && mm == bi->mm && ss == bi->ss);

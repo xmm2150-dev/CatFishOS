@@ -27,6 +27,9 @@ static uint32_t g_pmu_220 = 0x003C0013U;
 static uint32_t g_pmu_224 = 0x00000010U;
 
 static uint16_t g_dsp_ram[0x1800]; /* Covers 0xE3300000..0xE3302FFF halfwords */
+static uint32_t g_dsp_ctrl;
+static uint32_t g_dsp_d2a_stat;
+static uint32_t g_dsp_d2a_clr;
 static uint16_t g_dsp_last_cmd;
 static uint32_t g_dsp_cmd_hist[32];
 static uint32_t g_dsp_cmd_cnt;
@@ -53,6 +56,9 @@ static void reset_hw_mocks(void) {
     g_pmu_220 = 0x003C0013U;
     g_pmu_224 = 0x00000010U;
     memset(g_dsp_ram, 0, sizeof(g_dsp_ram));
+    g_dsp_ctrl = 0U;
+    g_dsp_d2a_stat = 0U;
+    g_dsp_d2a_clr = 0U;
     g_dsp_last_cmd = 0U;
     memset(g_dsp_cmd_hist, 0, sizeof(g_dsp_cmd_hist));
     g_dsp_cmd_cnt = 0U;
@@ -80,6 +86,8 @@ static uint32_t mock_rd32(uint32_t addr) {
     case PMU_SYNC_TRIG:  return g_pmu_sync_trig;
     case PMU_ANALOG_LDO: return g_pmu_220;
     case PMU_ANALOG_LDO + 4U: return g_pmu_224;
+    case DSP_CTRL:       return g_dsp_ctrl;
+    case DSP_D2A_STAT:   return g_dsp_d2a_stat;
     default: return 0U;
     }
 }
@@ -105,40 +113,25 @@ static void mock_wr32(uint32_t addr, uint32_t val) {
     case PMU_SYNC_TRIG:  g_pmu_sync_trig = val; break;
     case PMU_ANALOG_LDO: g_pmu_220 = val; break;
     case PMU_ANALOG_LDO + 4U: g_pmu_224 = val; break;
-    default: break;
-    }
-}
-
-static uint16_t mock_rd16(uint32_t addr) {
-    if (addr >= DSP_BASE && addr < DSP_BASE + 0x3000U) {
-        return g_dsp_ram[(addr - DSP_BASE) >> 1];
-    }
-    return 0U;
-}
-
-static void mock_wr16(uint32_t addr, uint16_t val) {
-    if (addr >= DSP_BASE && addr < DSP_BASE + 0x3000U) {
-        g_dsp_ram[(addr - DSP_BASE) >> 1] = val;
-        if (addr == DSP_A2D_TRIG && (val & 3U) != 0U) {
-            /* Emulate DSP instant completion: negate cmd word in active slot */
+    case DSP_CTRL:
+        g_dsp_ctrl = val;
+        break;
+    case DSP_D2A_CLR:
+        g_dsp_d2a_clr |= val;
+        g_dsp_d2a_stat &= ~val;
+        break;
+    case DSP_A2D_TRIG:
+        if ((val & 3U) != 0U) {
             uint32_t slot = (val & 1U) ? 0U : 1U;
             uint32_t sbase = (slot == 0U) ? DSP_SLOT0_BASE : DSP_SLOT1_BASE;
-            if (g_dsp_ram[(DSP_LOAD_TYPE - DSP_BASE) >> 1] <= 2U &&
+            if (g_dsp_last_cmd == 0U &&
                 sbase == DSP_SLOT0_BASE &&
-                g_dsp_last_cmd == 0U &&
-                (g_dsp_ram[(DSP_LOAD_ADDR - DSP_BASE) >> 1] == 0x0006U ||
-                 g_dsp_ram[(DSP_LOAD_ADDR - DSP_BASE) >> 1] == 0x0020U ||
-                 g_dsp_ram[(DSP_LOAD_TYPE - DSP_BASE) >> 1] == 0U ||
-                 g_dsp_ram[(DSP_LOAD_TYPE - DSP_BASE) >> 1] == 1U ||
-                 g_dsp_ram[(DSP_LOAD_TYPE - DSP_BASE) >> 1] == 2U)) {
-                /* Wait: boot-loader uses DSP_LOAD_TYPE=0/1/2 vs cmd >= 2 in slot0/1 */
-                if (g_dsp_ram[(DSP_LOAD_CNT - DSP_BASE) >> 1] == 0U &&
-                    g_dsp_ram[(DSP_LOAD_TYPE - DSP_BASE) >> 1] == 2U &&
-                    g_dsp_ram[(DSP_LOAD_ADDR - DSP_BASE) >> 1] == 0x0020U) {
-                    g_dsp_ram[(DSP_D2A_STAT - DSP_BASE) >> 1] &= (uint16_t)~val;
-                    g_dsp_last_cmd = 1U; /* firmware entered */
-                    return;
-                }
+                g_dsp_ram[(DSP_LOAD_CNT - DSP_BASE) >> 1] == 0U &&
+                g_dsp_ram[(DSP_LOAD_TYPE - DSP_BASE) >> 1] == 2U &&
+                g_dsp_ram[(DSP_LOAD_ADDR - DSP_BASE) >> 1] == 0x0020U) {
+                g_dsp_d2a_stat &= ~val;
+                g_dsp_last_cmd = 1U;
+                break;
             }
             if (g_dsp_last_cmd != 0U) {
                 uint16_t cmd = g_dsp_ram[(sbase - DSP_BASE) >> 1];
@@ -148,8 +141,25 @@ static void mock_wr16(uint32_t addr, uint16_t val) {
                 }
                 g_dsp_ram[(sbase - DSP_BASE) >> 1] = (uint16_t)(0U - cmd);
             }
-            g_dsp_ram[(DSP_D2A_STAT - DSP_BASE) >> 1] &= (uint16_t)~val;
+            g_dsp_d2a_stat &= ~val;
         }
+        break;
+    default: break;
+    }
+}
+
+static uint16_t mock_rd16(uint32_t addr) {
+    assert(addr >= DSP_BASE + 0x1000U); /* 0xE3300000..0x001C must use 32-bit AHB */
+    if (addr >= DSP_BASE && addr < DSP_BASE + 0x3000U) {
+        return g_dsp_ram[(addr - DSP_BASE) >> 1];
+    }
+    return 0U;
+}
+
+static void mock_wr16(uint32_t addr, uint16_t val) {
+    assert(addr >= DSP_BASE + 0x1000U); /* 0xE3300000..0x001C must use 32-bit AHB */
+    if (addr >= DSP_BASE && addr < DSP_BASE + 0x3000U) {
+        g_dsp_ram[(addr - DSP_BASE) >> 1] = val;
     }
 }
 
@@ -293,6 +303,7 @@ int main(void) {
     assert(st.dsp_booted == 1U && st.fw_loaded == 1U &&
            st.fw_sections == 25U && st.fw_bytes == AUDIO_DSP_V3_FW_BYTES);
     assert(st.dsp_id == DSP_BOOT_ID && st.dsp_ver == 0x3728U);
+    assert(st.fail_stage == 0U && g_dsp_ctrl == 0x0100U);
     assert(g_dsp_cmd_cnt >= 4U && g_dsp_cmd_hist[0] == DSP_CMD_BOOT_INFO);
 
     /* Headset PA (EAR_AMP_EN PCL 43) must activate ONLY during unmuted HS playback */
@@ -346,8 +357,10 @@ int main(void) {
 
     /* DSP IRQ dispatcher clears SCU & DSP ack bits and emits IPC notice */
     g_scu_dsp_iclr = 0U;
+    g_dsp_d2a_clr = 0U;
     audio_dsp_irq_handler(DSP_ICU_BASE + 2U);
     assert((g_scu_dsp_iclr & (0x0100U << 2)) != 0U);
+    assert((g_dsp_d2a_clr & (1U << 2)) != 0U);
     assert(audio_set_loopback(1) == AUDIO_OK);
     audio_dsp_irq_handler(DSP_ICU_BASE + 2U);
     assert(g_evt_pcm >= 1U);

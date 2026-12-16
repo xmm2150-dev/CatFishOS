@@ -1045,14 +1045,15 @@ static void audio_print_status(void) {
     audio_get_state(&st);
     klogf("[SHELL] audio dsp=%u(fw=%u,%uB) rev=%x id=%x ver=%x afe=%u route=%s mic=%s "
           "vol=%u%% mgain=%u%% mute=%u tone=%u tx=%u rx=%u loop=%u "
-          "peak=%u rms=%u irqs=%u cmd=%u(err=%u)\n",
+          "peak=%u rms=%u irqs=%u cmd=%u(err=%u) fail=%u(%x,%x)\n",
           (unsigned)st.dsp_booted, (unsigned)st.fw_loaded, (unsigned)st.fw_bytes,
           (unsigned)st.chip_rev, (unsigned)st.dsp_id, (unsigned)st.dsp_ver,
           (unsigned)st.afe_active, audio_route_name(st.route), audio_mic_name(st.mic),
           (unsigned)st.volume, (unsigned)st.mic_gain, (unsigned)st.muted,
           (unsigned)st.tone_active, (unsigned)st.pcm_tx_active, (unsigned)st.pcm_rx_active,
           (unsigned)st.loopback, (unsigned)st.mic_peak_q15, (unsigned)st.mic_rms_q15,
-          (unsigned)st.dsp_irqs, (unsigned)st.cmd_count, (unsigned)st.cmd_errors);
+          (unsigned)st.dsp_irqs, (unsigned)st.cmd_count, (unsigned)st.cmd_errors,
+          (unsigned)st.fail_stage, (unsigned)st.fail_detail, (unsigned)st.last_d2a_stat);
 }
 
 static int cmd_audio(int argc, char *argv[]) {

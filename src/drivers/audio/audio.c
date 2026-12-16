@@ -436,19 +436,37 @@ static void audio_hw_headset_pa_set(int enable) {
     audio_mmio_wr32(PCL_EAR_AMP_EN, pcl);
 }
 
+static void dsp_trigger_slot(uint32_t slot) {
+    /* 0xE3300010 is a 32-bit AHB register in PMB8815 (CODE 0x40148A14: str r1, [r0, #16]) */
+    audio_mmio_wr32(DSP_A2D_TRIG, 1U << slot);
+    uint32_t scu30 = audio_mmio_rd32(SCU_DSP_IRQ0);
+    audio_mmio_wr32(SCU_DSP_IRQ0, scu30 | (1U << slot));
+    audio_mmio_wr32(SCU_DSP_IRQ0, scu30 & ~(1U << slot));
+}
+
+static int dsp_fail(uint8_t stage, uint16_t detail) {
+    s_aud.st.fail_stage = stage;
+    s_aud.st.fail_detail = detail;
+    s_aud.st.last_d2a_stat = audio_mmio_rd32(DSP_D2A_STAT);
+    return AUDIO_ERR_TIMEOUT;
+}
+
 static int dsp_wait_slot_idle(uint32_t slot, uint32_t expected_neg_cmd) {
     uint32_t mask = 1U << slot;
     uint32_t base = (slot == 0U) ? DSP_SLOT0_BASE
                   : ((slot == 1U) ? DSP_SLOT1_BASE : DSP_SLOT2_BASE);
     uint16_t ack_val = (uint16_t)(0U - expected_neg_cmd);
 
-    for (uint32_t i = 0U; i < 40000U; i++) {
-        if ((audio_mmio_rd16(DSP_D2A_STAT) & mask) == 0U) {
+    /* Fast spin first, then 1 ms sleep up to ~400 ms (matching CODE sub_40147268 / sub_40148840) */
+    for (uint32_t i = 0U; i < 912U; i++) {
+        if ((audio_mmio_rd32(DSP_D2A_STAT) & mask) == 0U) {
             if (expected_neg_cmd == 0U || audio_mmio_rd16(base) == ack_val) {
                 return AUDIO_OK;
             }
         }
-        if ((i & 63U) == 63U) {
+        if (i >= 512U) {
+            aud_msleep(1U);
+        } else if ((i & 63U) == 63U) {
             aud_udelay(5U);
         }
     }
@@ -461,7 +479,7 @@ static int dsp_send_cmd(uint16_t cmd, const uint16_t *args, uint32_t n_args) {
     }
 
     uint32_t slot = 0U;
-    if ((audio_mmio_rd16(DSP_D2A_STAT) & 1U) != 0U) {
+    if ((audio_mmio_rd32(DSP_D2A_STAT) & 1U) != 0U) {
         slot = 1U;
     }
     uint32_t base = (slot == 0U) ? DSP_SLOT0_BASE : DSP_SLOT1_BASE;
@@ -471,10 +489,7 @@ static int dsp_send_cmd(uint16_t cmd, const uint16_t *args, uint32_t n_args) {
         audio_mmio_wr16(base + 2U + i * 2U, (args != NULL) ? args[i] : 0U);
     }
 
-    audio_mmio_wr16(DSP_A2D_TRIG, (uint16_t)(1U << slot));
-    uint32_t scu30 = audio_mmio_rd32(SCU_DSP_IRQ0);
-    audio_mmio_wr32(SCU_DSP_IRQ0, scu30 | (1U << slot));
-    audio_mmio_wr32(SCU_DSP_IRQ0, scu30 & ~(1U << slot));
+    dsp_trigger_slot(slot);
 
     s_aud.st.cmd_count++;
     int rc = dsp_wait_slot_idle(slot, cmd);
@@ -634,6 +649,10 @@ void audio_set_ops(const struct audio_ops *ops) {
 
 int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
                    const uint16_t *init_tbl, uint32_t init_words) {
+    s_aud.st.fail_stage = 0U;
+    s_aud.st.fail_detail = 0U;
+    s_aud.st.last_d2a_stat = 0U;
+
     uint16_t secs = 0U, entry = 0U;
     uint32_t used = 0U;
     int rc = audio_dsp_validate_image(fw_buf, fw_len, &secs, &entry, &used);
@@ -658,12 +677,19 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
         }
     }
     if (id != DSP_BOOT_ID) {
-        return AUDIO_ERR_TIMEOUT;
+        s_aud.st.dsp_id = id;
+        return dsp_fail(1U, id);
     }
 
-    /* Stream DSP firmware sections to shared RAM window + slot 0 trigger. */
+    /* Clear pre-boot shared RAM flags (CODE 0x401476A8) & wait for ROM loader slot 0 idle (0x40147082). */
+    audio_mmio_wr16(DSP_STATE_CLR_REG, 0U);
     audio_mmio_wr16(DSP_TONE_CTRL_CLR, 0U);
+    if (dsp_wait_slot_idle(0U, 0U) != AUDIO_OK) {
+        return dsp_fail(2U, audio_mmio_rd16(DSP_ID_REG));
+    }
+
     uint32_t pos = 0U;
+    uint16_t sec_idx = 0U;
     while (pos < used) {
         uint16_t type = read_le16(fw_buf + pos);
         uint16_t dst = read_le16(fw_buf + pos + 2U);
@@ -675,28 +701,24 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
         audio_mmio_wr16(DSP_LOAD_CNT, cnt);
 
         if (type == 2U && cnt == 0U) {
-            audio_mmio_wr16(DSP_A2D_TRIG, 1U);
-            uint32_t s = audio_mmio_rd32(SCU_DSP_IRQ0);
-            audio_mmio_wr32(SCU_DSP_IRQ0, s | 1U);
-            audio_mmio_wr32(SCU_DSP_IRQ0, s & ~1U);
+            dsp_trigger_slot(0U);
             if (dsp_wait_slot_idle(0U, 0U) != AUDIO_OK) {
-                return AUDIO_ERR_TIMEOUT;
+                return dsp_fail(4U, dst);
             }
             break;
         }
 
+        audio_mmio_wr16(DSP_LOAD_CNT, cnt);
         for (uint32_t w = 0U; w < cnt; w++) {
             audio_mmio_wr16(DSP_LOAD_DATA + w * 2U, read_le16(fw_buf + pos + w * 2U));
         }
         pos += (uint32_t)cnt * 2U;
 
-        audio_mmio_wr16(DSP_A2D_TRIG, 1U);
-        uint32_t s = audio_mmio_rd32(SCU_DSP_IRQ0);
-        audio_mmio_wr32(SCU_DSP_IRQ0, s | 1U);
-        audio_mmio_wr32(SCU_DSP_IRQ0, s & ~1U);
+        dsp_trigger_slot(0U);
         if (dsp_wait_slot_idle(0U, 0U) != AUDIO_OK) {
-            return AUDIO_ERR_TIMEOUT;
+            return dsp_fail(3U, sec_idx);
         }
+        sec_idx++;
     }
 
     s_aud.st.dsp_booted = 1U;
@@ -705,12 +727,17 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
     s_aud.st.fw_sections = secs;
     s_aud.st.fw_bytes = used;
 
-    /* Run verified TeakLite post-boot handshake: cmd 14 -> clear -> cmd 2 -> init_tbl -> cmd 5 -> cmd 16. */
+    /* Run verified TeakLite post-boot handshake: cmd 14 -> clear mailbox -> cmd 2 -> init_tbl -> cmd 5 -> cmd 16 -> DSP_CTRL=0x100. */
     if (dsp_send_cmd(DSP_CMD_BOOT_INFO, NULL, 0U) != AUDIO_OK) {
         s_aud.st.dsp_booted = 0U;
-        return AUDIO_ERR_TIMEOUT;
+        return dsp_fail(5U, audio_mmio_rd16(DSP_SLOT0_BASE));
     }
     s_aud.st.dsp_ver = audio_mmio_rd16(DSP_VER_REG);
+
+    /* Clear boot/mailbox area 0xE3301004..0xE33027F9 (CODE 0x401476FA: memclr 0x17F6 bytes) */
+    for (uint32_t off = 0x1004U; off < 0x27FAU; off += 2U) {
+        audio_mmio_wr16(DSP_BASE + off, 0U);
+    }
 
     uint16_t c2 = 21U;
     (void)dsp_send_cmd(DSP_CMD_INIT_2, &c2, 1U);
@@ -724,6 +751,9 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
 
     (void)dsp_send_cmd(DSP_CMD_INIT_5, NULL, 0U);
     (void)dsp_send_cmd(DSP_CMD_EQ_COEF, k_dsp_eq_defaults, 15U);
+
+    /* Release post-init DSP run mode (CODE 0x40148948(0) -> DSP_CTRL = 0x100) */
+    audio_mmio_wr32(DSP_CTRL, 0x0100U);
 
     /* Unmask DSP INT2/INT3/INT6/INT7 in SCU after clearing stale latched IRQs. */
     audio_mmio_wr32(SCU_DSP_ICLR, 0xFF00U);
@@ -1062,7 +1092,7 @@ void audio_dsp_irq_handler(uint32_t icu_src) {
         return;
     }
     uint32_t dsp_int = icu_src - DSP_ICU_BASE;
-    audio_mmio_wr16(DSP_D2A_CLR, (uint16_t)(1U << dsp_int));
+    audio_mmio_wr32(DSP_D2A_CLR, 1U << dsp_int);
     if (dsp_int == 1U) {
         audio_mmio_wr16(DSP_IRQ1_CLR_REG, audio_mmio_rd16(DSP_IRQ1_CLR_REG) | 2U);
     }

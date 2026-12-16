@@ -75,6 +75,9 @@ struct audio_state {
     uint16_t dsp_ver;
     uint16_t fw_sections;
     uint32_t fw_bytes;
+    uint8_t  fail_stage;
+    uint16_t fail_detail;
+    uint32_t last_d2a_stat;
     uint16_t tone_freq_hz;
     uint16_t tone_ms_left;
     uint16_t mic_peak_q15; /* 0..32767 */

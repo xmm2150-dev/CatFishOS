@@ -456,7 +456,11 @@ void kmain(void) {
                   (unsigned)ast.dsp_ver, (unsigned)ast.fw_bytes,
                   (unsigned)ast.fw_sections);
     } else {
-        klog_info("[AUDIO] DSP fw not loaded from flash (rc=%d)\n", aud_rc);
+        struct audio_state ast;
+        audio_get_state(&ast);
+        klog_info("[AUDIO] DSP init failed (rc=%d stage=%u detail=%x id=%x stat=%x)\n",
+                  aud_rc, (unsigned)ast.fail_stage, (unsigned)ast.fail_detail,
+                  (unsigned)ast.dsp_id, (unsigned)ast.last_d2a_stat);
     }
 #if LCD_BRINGUP_STEP >= 5 && LCD_BRINGUP_STEP != 9
     if (lcd_framebuffer() != NULL && ui_init() != 0) {

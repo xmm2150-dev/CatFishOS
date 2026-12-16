@@ -29,7 +29,7 @@
 #define PMU_SYNC_TRIG         0xE03000E8U
 #define PMU_ANALOG_LDO        0xE4A00220U
 
-/* TeakLite DSP shared memory window (0xE3300000..0xE3302FFF) */
+/* TeakLite DSP registers (32-bit AHB) & shared memory (16-bit, 0xE3301000..0xE3302FFF) */
 #define DSP_BASE              0xE3300000U
 #define DSP_CTRL              (DSP_BASE + 0x0000U)
 #define DSP_A2D_TRIG          (DSP_BASE + 0x0010U)
@@ -48,6 +48,7 @@
 #define DSP_SLOT1_BASE        (DSP_BASE + 0x1042U)
 #define DSP_SLOT2_BASE        (DSP_BASE + 0x107AU)
 
+#define DSP_STATE_CLR_REG     (DSP_BASE + 0x116AU)
 #define DSP_IRQ1_CLR_REG      (DSP_BASE + 0x1214U)
 #define DSP_TONE_BUF          (DSP_BASE + 0x180AU)
 #define DSP_TONE_CTRL_CLR     (DSP_BASE + 0x1874U)

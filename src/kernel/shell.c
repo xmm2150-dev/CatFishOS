@@ -179,7 +179,7 @@ static int cmd_help(void) {
     klogf("  fb clear | <text>       - clear or append line to fbcon\n");
     klogf("  ui [0|1|gb|holo]        - toggle UI vs fbcon, or switch theme\n");
     klogf("  pm [dim|sleep|wake|timeout <s> [dim_s]|dim <s>] - power & dim/sleep\n");
-    klogf("  audio [load|route|vol|mute|mic|beep|chime|loop|stop] - DSP audio & mic\n");
+    klogf("  audio [load|route|vol|mute|mic|beep|chime|loop|cmd|probe|stop] - DSP audio & mic\n");
     klogf("  clk [26|208|test [ms]|dvfs <off|idle|sched>] - CPU clock & DVFS\n");
     klogf("  log [level <err|info|dbg>|input <0|1>] - log verbosity & input trace\n");
     return 0;
@@ -1240,15 +1240,68 @@ static int cmd_audio(int argc, char *argv[]) {
             return -1;
         }
         int rc = audio_set_loopback((int)en);
-        klogf("[SHELL] audio loop=%u rc=%d\n", (unsigned)en, rc);
+        if (en != 0U) {
+            struct audio_state st;
+            audio_get_state(&st);
+            klogf("[SHELL] audio loop=%u mic=%s rc=%d\n",
+                  (unsigned)en, audio_mic_name(st.mic), rc);
+        } else {
+            klogf("[SHELL] audio loop=%u rc=%d\n", (unsigned)en, rc);
+        }
         return (rc == AUDIO_OK) ? 0 : -1;
+    }
+    if (str_eq(argv[1], "cmd") && argc >= 3 && argc <= (int)SHELL_MAX_TOKENS) {
+        uint32_t cmd_id = 0U;
+        if (parse_u32_dec(argv[2], &cmd_id) != 0 || cmd_id > 0xFFFFU) {
+            klogf("[SHELL] err: cmd id must be 0..65535\n");
+            return -1;
+        }
+        uint16_t args[SHELL_MAX_TOKENS - 3U];
+        uint32_t n = (uint32_t)(argc - 3);
+        for (uint32_t i = 0U; i < n; i++) {
+            uint32_t w = 0U;
+            if (parse_u32_hex(argv[3U + i], &w) != 0 || w > 0xFFFFU) {
+                klogf("[SHELL] err: word arg must be 0..ffff hex\n");
+                return -1;
+            }
+            args[i] = (uint16_t)w;
+        }
+        int rc = audio_dsp_raw_cmd((uint16_t)cmd_id, (n > 0U) ? args : NULL, n);
+        klogf("[SHELL] audio cmd %u n=%u rc=%d\n",
+              (unsigned)cmd_id, (unsigned)n, rc);
+        return (rc == AUDIO_OK) ? 0 : -1;
+    }
+    if (argc == 3 && str_eq(argv[1], "probe")) {
+        if (str_eq(argv[2], "tone")) {
+            int rc = audio_probe_start(AUDIO_PROBE_TONE);
+            klogf("[SHELL] audio probe tone rc=%d\n", rc);
+            if (rc == AUDIO_OK) {
+                klogf("[SHELL] listen: note first step number where a 1kHz beep is heard (2 s/step, 10 steps)\n");
+            }
+            return (rc == AUDIO_OK) ? 0 : -1;
+        }
+        if (str_eq(argv[2], "mic")) {
+            int rc = audio_probe_start(AUDIO_PROBE_MIC);
+            klogf("[SHELL] audio probe mic rc=%d\n", rc);
+            if (rc == AUDIO_OK) {
+                klogf("[SHELL] speak/tap mic continuously ~8 s; results in [AUDIO] probe mic res lines\n");
+            }
+            return (rc == AUDIO_OK) ? 0 : -1;
+        }
+        if (str_eq(argv[2], "stop")) {
+            audio_probe_stop();
+            klogf("[SHELL] audio probe stop rc=0\n");
+            return 0;
+        }
+        klogf("[SHELL] err: usage: audio probe <tone|mic|stop>\n");
+        return -1;
     }
     if (argc == 2 && str_eq(argv[1], "stop")) {
         audio_stop_all();
         klogf("[SHELL] audio stopped\n");
         return 0;
     }
-    klogf("[SHELL] err: usage: audio [status|dbg|load|route|vol|mute|beep|chime|mic|loop|stop]\n");
+    klogf("[SHELL] err: usage: audio [status|dbg|load|route|vol|mute|beep|chime|mic|loop|cmd|probe|stop]\n");
     return -1;
 }
 

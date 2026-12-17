@@ -170,7 +170,8 @@ static const struct pmu_ops s_pmu_ops = {
 static void audio_sync_timer(void) {
     struct audio_state st;
     audio_get_state(&st);
-    int need_timer = (st.tone_active || st.pcm_tx_active || st.pcm_rx_active || st.loopback);
+    int need_timer = (st.tone_active || st.pcm_tx_active || st.pcm_rx_active ||
+                      st.loopback || audio_probe_active());
     if (need_timer && s_audio_timer_id == 0U) {
         int trc = ipc_timer_add(IPC_PORT_AUDIO, TIME_TICK_MS, 1,
                                 KERNEL_TIMER_COOKIE_AUDIO, &s_audio_timer_id);
@@ -200,10 +201,15 @@ static void on_audio_driver_evt(uint32_t evt, uint32_t arg) {
     (void)ipc_send_from_isr(IPC_PORT_AUDIO, &msg);
 }
 
+static void audio_log_cb(const char *tag, uint32_t a, uint32_t b, uint32_t c) {
+    klogf("[AUDIO] %s %x %x %x\n", tag, (unsigned)a, (unsigned)b, (unsigned)c);
+}
+
 static const struct audio_ops s_audio_ops = {
     .msleep   = msleep,
     .udelay   = udelay,
-    .on_event = on_audio_driver_evt
+    .on_event = on_audio_driver_evt,
+    .log      = audio_log_cb
 };
 
 static void on_audio_event(const struct ipc_msg *msg, void *ctx) {

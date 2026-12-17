@@ -55,6 +55,13 @@ struct audio_ops {
     void (*msleep)(uint32_t ms);
     void (*udelay)(uint32_t us);
     void (*on_event)(uint32_t evt, uint32_t arg);
+    void (*log)(const char *tag, uint32_t a, uint32_t b, uint32_t c);
+};
+
+enum audio_probe_mode {
+    AUDIO_PROBE_OFF  = 0,
+    AUDIO_PROBE_TONE = 1,
+    AUDIO_PROBE_MIC  = 2
 };
 
 struct audio_state {
@@ -159,6 +166,12 @@ void audio_dsp_irq_handler(uint32_t icu_src);
 
 void audio_get_state(struct audio_state *out);
 void audio_get_debug(struct audio_debug *out);
+
+/* Raw TeakLite DSP command & on-device routing probes (TONE / MIC). */
+int audio_dsp_raw_cmd(uint16_t cmd, const uint16_t *args, uint32_t n_args);
+int audio_probe_start(enum audio_probe_mode m);
+void audio_probe_stop(void);
+uint8_t audio_probe_active(void);
 
 /* Pure integer / Q15 helpers (exposed for host ASan/UBSan testing). */
 int audio_dsp_validate_image(const uint8_t *buf, uint32_t len,

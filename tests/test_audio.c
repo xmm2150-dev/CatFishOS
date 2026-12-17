@@ -36,13 +36,15 @@ static uint32_t g_dsp_d2a_stat;
 static uint32_t g_dsp_d2a_clr;
 static uint16_t g_dsp_last_cmd;
 static uint32_t g_dsp_suppress_boot_id;
-static uint32_t g_dsp_cmd_hist[256];
+static uint32_t g_dsp_cmd_hist[1024];
 static uint32_t g_dsp_cmd_cnt;
 static uint32_t g_evt_tone_done;
 static uint32_t g_evt_pcm;
+static uint32_t g_log_cnt;
+static uint32_t g_log_mic_res_nz;
 
 static int cmd_hist_contains(uint16_t cmd) {
-    uint32_t n = (g_dsp_cmd_cnt < 256U) ? g_dsp_cmd_cnt : 256U;
+    uint32_t n = (g_dsp_cmd_cnt < 1024U) ? g_dsp_cmd_cnt : 1024U;
     for (uint32_t i = 0U; i < n; i++) {
         if (g_dsp_cmd_hist[i] == cmd) {
             return 1;
@@ -52,7 +54,7 @@ static int cmd_hist_contains(uint16_t cmd) {
 }
 
 static uint32_t cmd_hist_count(uint16_t cmd) {
-    uint32_t n = (g_dsp_cmd_cnt < 256U) ? g_dsp_cmd_cnt : 256U;
+    uint32_t n = (g_dsp_cmd_cnt < 1024U) ? g_dsp_cmd_cnt : 1024U;
     uint32_t c = 0U;
     for (uint32_t i = 0U; i < n; i++) {
         if (g_dsp_cmd_hist[i] == cmd) {
@@ -95,6 +97,8 @@ static void reset_hw_mocks(void) {
     g_dsp_cmd_cnt = 0U;
     g_evt_tone_done = 0U;
     g_evt_pcm = 0U;
+    g_log_cnt = 0U;
+    g_log_mic_res_nz = 0U;
     memset(g_fake_nand, 0xFF, sizeof(g_fake_nand));
     g_nand_reads = 0U;
     g_nand_max_blk = 0U;
@@ -178,7 +182,7 @@ static void mock_wr32(uint32_t addr, uint32_t val) {
             if (g_dsp_last_cmd != 0U) {
                 uint16_t cmd = g_dsp_ram[(sbase - DSP_BASE) >> 1];
                 g_dsp_last_cmd = cmd;
-                if (g_dsp_cmd_cnt < 256U) {
+                if (g_dsp_cmd_cnt < 1024U) {
                     g_dsp_cmd_hist[g_dsp_cmd_cnt++] = cmd;
                 }
                 g_dsp_ram[(sbase - DSP_BASE) >> 1] = (uint16_t)(0U - cmd);
@@ -270,6 +274,14 @@ static void test_on_evt(uint32_t evt, uint32_t arg) {
     (void)arg;
     if (evt == AUDIO_EVT_TONE_DONE) g_evt_tone_done++;
     if (evt == AUDIO_EVT_PCM_FRAME) g_evt_pcm++;
+}
+static void test_log(const char *tag, uint32_t a, uint32_t b, uint32_t c) {
+    (void)a;
+    (void)b;
+    g_log_cnt++;
+    if (tag != NULL && strcmp(tag, "probe mic res") == 0 && c > 0U) {
+        g_log_mic_res_nz += c;
+    }
 }
 
 int main(void) {
@@ -378,7 +390,7 @@ int main(void) {
     reset_hw_mocks();
     audio_host_reset();
     audio_host_set_io(mock_rd32, mock_wr32, mock_rd16, mock_wr16);
-    static const struct audio_ops ops = { noop_ms, noop_us, test_on_evt };
+    static const struct audio_ops ops = { noop_ms, noop_us, test_on_evt, test_log };
     audio_set_ops(&ops);
 
     assert(audio_init() == AUDIO_OK);
@@ -496,6 +508,43 @@ int main(void) {
     audio_dsp_irq_handler(DSP_ICU_BASE + 2U);
     assert(g_evt_pcm >= 1U);
     audio_stop_all();
+
+    /* 4b. On-device TONE & MIC routing probes + raw DSP command API */
+    reset_hw_mocks();
+    audio_host_reset();
+    audio_host_set_io(mock_rd32, mock_wr32, mock_rd16, mock_wr16);
+    audio_set_ops(&ops);
+    assert(audio_init() == AUDIO_OK);
+
+    assert(audio_probe_start(AUDIO_PROBE_TONE) == AUDIO_OK);
+    assert(audio_probe_active() == 1U);
+    for (int i = 0; i < 10 * 400 + 10; i++) {
+        audio_poll_5ms();
+    }
+    assert(audio_probe_active() == 0U);
+    audio_get_state(&st);
+    assert(st.tone_active == 0U);
+    assert(cmd_hist_contains(DSP_CMD_PATH_TONE) && cmd_hist_contains(DSP_CMD_PATH_A) &&
+           cmd_hist_contains(DSP_CMD_PATH_B) && cmd_hist_contains(DSP_CMD_PATH_C) &&
+           cmd_hist_contains(DSP_CMD_PATH_MASK) && cmd_hist_contains(DSP_CMD_MIX_68) &&
+           cmd_hist_contains(DSP_CMD_MIX_75) && cmd_hist_contains(DSP_CMD_TONE_START));
+
+    for (uint32_t i = 0U; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
+        g_dsp_ram[((DSP_PCM_RX_BUF - DSP_BASE) >> 1) + i] =
+            (uint16_t)(int16_t)((i & 1U) ? 8000 : -8000);
+    }
+    assert(audio_probe_start(AUDIO_PROBE_MIC) == AUDIO_OK);
+    assert(audio_probe_active() == 1U);
+    for (int i = 0; i < 8 * 200 + 10; i++) {
+        audio_poll_5ms();
+    }
+    assert(audio_probe_active() == 0U);
+    assert(cmd_hist_contains(DSP_CMD_PCM_CTRL) && cmd_hist_contains(DSP_CMD_MIX_68));
+    assert(g_log_cnt > 0U && g_log_mic_res_nz > 0U);
+
+    uint16_t raw_arg[1] = { 1U };
+    assert(audio_dsp_raw_cmd(DSP_CMD_PATH_TONE, raw_arg, 1U) == AUDIO_OK);
+    assert(audio_dsp_raw_cmd(DSP_CMD_PATH_TONE, NULL, 27U) == AUDIO_ERR_STATE);
 
     /* 5. Read-only OneNAND part_3 path & bounded fallback scan check */
     reset_hw_mocks();

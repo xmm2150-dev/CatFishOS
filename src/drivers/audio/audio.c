@@ -43,6 +43,12 @@ static struct {
     struct audio_state st;
     struct audio_debug dbg;
     uint8_t  rate_active;
+    uint8_t  probe_mode;
+    uint8_t  probe_step;
+    uint16_t probe_ms;
+    int16_t  pr_min;
+    int16_t  pr_max;
+    uint32_t pr_nz;
     uint16_t pcm_cfg_words[6];
     uint32_t pcm_irqs;
     uint32_t tx_head;
@@ -110,6 +116,12 @@ static void aud_udelay(uint32_t us) {
 static void aud_notify(uint32_t evt, uint32_t arg) {
     if (s_ops.on_event != NULL) {
         s_ops.on_event(evt, arg);
+    }
+}
+
+static void aud_log(const char *tag, uint32_t a, uint32_t b, uint32_t c) {
+    if (s_ops.log != NULL) {
+        s_ops.log(tag, a, b, c);
     }
 }
 
@@ -1324,6 +1336,7 @@ void audio_reset_mic_meter(void) {
 }
 
 void audio_stop_all(void) {
+    s_aud.probe_mode = AUDIO_PROBE_OFF;
     s_aud.st.loopback = 0U;
     s_aud.st.tone_active = 0U;
     s_aud.st.tone_ms_left = 0U;
@@ -1341,7 +1354,232 @@ void audio_stop_all(void) {
     (void)dsp_apply_afe();
 }
 
+static void probe_mix_all(uint16_t cmd, int with_mic, int non_mic) {
+    uint16_t w[11];
+    w[0] = 1U;
+    for (uint32_t i = 1U; i < 11U; i++) {
+        if (i == 2U || i == 10U) {
+            w[i] = with_mic ? 0x7FFFU : 0U;
+        } else {
+            w[i] = non_mic ? 0x7FFFU : 0U;
+        }
+    }
+    (void)dsp_send_cmd(cmd, w, 11U);
+}
+
+static void probe_set_gains(void) {
+    static const uint16_t g34[8] = {
+        0x4000U, 0x4000U, 0x4000U, 0x4000U,
+        0x4000U, 0x4000U, 0x4000U, 0x4000U
+    };
+    static const uint16_t g35[4] = { 0x4000U, 0x4000U, 0x4000U, 0x4000U };
+    uint16_t ramp_v = 500U;
+    (void)dsp_send_cmd(DSP_CMD_GAIN_BLK2, g34, 8U);
+    (void)dsp_send_cmd(DSP_CMD_GAIN_BLK3, g35, 4U);
+    (void)dsp_send_cmd(DSP_CMD_GAIN_RAMP, &ramp_v, 1U);
+}
+
+static void probe_apply_tone_step(uint8_t step) {
+    uint16_t w1;
+    switch (step) {
+    case 1U:
+        w1 = 1U;
+        (void)dsp_send_cmd(DSP_CMD_PATH_TONE, &w1, 1U);
+        break;
+    case 2U:
+        w1 = 7U;
+        (void)dsp_send_cmd(DSP_CMD_PATH_TONE, &w1, 1U);
+        break;
+    case 3U:
+        w1 = 0x3D9FU;
+        (void)dsp_send_cmd(DSP_CMD_PATH_A, &w1, 1U);
+        break;
+    case 4U:
+        w1 = 0x001FU;
+        (void)dsp_send_cmd(DSP_CMD_PATH_B, &w1, 1U);
+        break;
+    case 5U:
+        w1 = 3U;
+        (void)dsp_send_cmd(DSP_CMD_PATH_C, &w1, 1U);
+        break;
+    case 6U: {
+        static const uint16_t mask[2] = { 0xFFFFU, 0x0FFFU };
+        (void)dsp_send_cmd(DSP_CMD_PATH_MASK, mask, 2U);
+        break;
+    }
+    case 7U:
+        probe_mix_all(DSP_CMD_MIX_DAC, 0, 1);
+        probe_mix_all(DSP_CMD_MIX_DAC_R, 0, 1);
+        break;
+    case 8U:
+        probe_mix_all(DSP_CMD_MIX_27, 0, 1);
+        probe_mix_all(DSP_CMD_MIX_29, 0, 1);
+        probe_mix_all(DSP_CMD_MIX_30, 0, 1);
+        probe_mix_all(DSP_CMD_MIX_31, 0, 1);
+        probe_mix_all(DSP_CMD_MIX_68, 0, 1);
+        probe_mix_all(DSP_CMD_MIX_75, 0, 1);
+        break;
+    case 9U:
+        probe_set_gains();
+        break;
+    default:
+        break;
+    }
+}
+
+static void probe_apply_mic_step(uint8_t step) {
+    uint16_t w1;
+    switch (step) {
+    case 1U:
+        probe_mix_all(DSP_CMD_MIX_68, 1, 0);
+        break;
+    case 2U:
+        w1 = 0x3D9FU;
+        (void)dsp_send_cmd(DSP_CMD_PATH_A, &w1, 1U);
+        break;
+    case 3U:
+        w1 = 7U;
+        (void)dsp_send_cmd(DSP_CMD_PATH_TONE, &w1, 1U);
+        w1 = 0x001FU;
+        (void)dsp_send_cmd(DSP_CMD_PATH_B, &w1, 1U);
+        w1 = 3U;
+        (void)dsp_send_cmd(DSP_CMD_PATH_C, &w1, 1U);
+        break;
+    case 4U: {
+        static const uint16_t mask[2] = { 0xFFFFU, 0x0FFFU };
+        (void)dsp_send_cmd(DSP_CMD_PATH_MASK, mask, 2U);
+        break;
+    }
+    case 5U:
+        probe_mix_all(DSP_CMD_MIX_27, 1, 0);
+        probe_mix_all(DSP_CMD_MIX_29, 1, 0);
+        probe_mix_all(DSP_CMD_MIX_30, 1, 0);
+        probe_mix_all(DSP_CMD_MIX_31, 1, 0);
+        probe_mix_all(DSP_CMD_MIX_PCM_RX, 1, 0);
+        probe_mix_all(DSP_CMD_MIX_75, 1, 0);
+        break;
+    case 6U:
+        probe_mix_all(DSP_CMD_MIX_DAC, 1, 0);
+        probe_mix_all(DSP_CMD_MIX_DAC_R, 1, 0);
+        break;
+    case 7U:
+        probe_set_gains();
+        break;
+    default:
+        break;
+    }
+}
+
+int audio_dsp_raw_cmd(uint16_t cmd, const uint16_t *args, uint32_t n_args) {
+    return dsp_send_cmd(cmd, args, n_args);
+}
+
+int audio_probe_start(enum audio_probe_mode m) {
+    if (m == AUDIO_PROBE_OFF) {
+        audio_probe_stop();
+        return AUDIO_OK;
+    }
+    if (m != AUDIO_PROBE_TONE && m != AUDIO_PROBE_MIC) {
+        return AUDIO_ERR_INVAL;
+    }
+    if (!s_aud.st.dsp_booted) {
+        return AUDIO_ERR_STATE;
+    }
+
+    audio_stop_all();
+    if (m == AUDIO_PROBE_TONE) {
+        s_aud.st.route = AUDIO_ROUTE_SPK;
+        s_aud.st.volume = 100U;
+        s_aud.st.muted = 0U;
+        int rc = audio_tone_start(1000U, 0U, 2000U, 100U);
+        if (rc != AUDIO_OK) {
+            return rc;
+        }
+        s_aud.probe_mode = AUDIO_PROBE_TONE;
+        s_aud.probe_step = 0U;
+        s_aud.probe_ms = 0U;
+        aud_log("probe tone step", 0U, 0U, 0U);
+        return AUDIO_OK;
+    }
+
+    s_aud.st.mic = AUDIO_MIC_MAIN;
+    s_aud.st.route = AUDIO_ROUTE_SPK;
+    s_aud.st.volume = 60U;
+    s_aud.st.mic_gain = 100U;
+    int rc = audio_pcm_rx_start(AUDIO_MIC_MAIN);
+    if (rc != AUDIO_OK) {
+        return rc;
+    }
+    s_aud.probe_mode = AUDIO_PROBE_MIC;
+    s_aud.probe_step = 0U;
+    s_aud.probe_ms = 0U;
+    s_aud.pr_min = 32767;
+    s_aud.pr_max = -32768;
+    s_aud.pr_nz = 0U;
+    aud_log("probe mic step", 0U, 0U, 0U);
+    return AUDIO_OK;
+}
+
+void audio_probe_stop(void) {
+    if (s_aud.probe_mode != AUDIO_PROBE_OFF) {
+        s_aud.probe_mode = AUDIO_PROBE_OFF;
+        audio_stop_all();
+    }
+}
+
+uint8_t audio_probe_active(void) {
+    return (s_aud.probe_mode != AUDIO_PROBE_OFF) ? 1U : 0U;
+}
+
 void audio_poll_5ms(void) {
+    if (s_aud.probe_mode == AUDIO_PROBE_TONE) {
+        s_aud.probe_ms += 5U;
+        if (s_aud.probe_ms >= 2000U) {
+            s_aud.probe_ms = 0U;
+            s_aud.probe_step++;
+            if (s_aud.probe_step == 10U) {
+                aud_log("probe tone done", 0U, 0U, 0U);
+                s_aud.probe_mode = AUDIO_PROBE_OFF;
+                audio_stop_all();
+                return;
+            }
+            aud_log("probe tone step", s_aud.probe_step, 0U, 0U);
+            probe_apply_tone_step(s_aud.probe_step);
+            for (uint32_t i = 0U; i < 11U; i++) {
+                audio_mmio_wr16(DSP_TONE_BUF + i * 2U, s_aud.dbg.tdesc[i]);
+            }
+            (void)dsp_send_cmd(DSP_CMD_TONE_START, NULL, 0U);
+        }
+        return;
+    }
+    if (s_aud.probe_mode == AUDIO_PROBE_MIC) {
+        for (uint32_t i = 0U; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
+            int16_t s = (int16_t)audio_mmio_rd16(DSP_PCM_RX_BUF + i * 2U);
+            if (s < s_aud.pr_min) s_aud.pr_min = s;
+            if (s > s_aud.pr_max) s_aud.pr_max = s;
+            if (s != 0) s_aud.pr_nz++;
+        }
+        s_aud.probe_ms += 5U;
+        if (s_aud.probe_ms >= 1000U) {
+            s_aud.probe_ms = 0U;
+            uint32_t packed = (uint32_t)(uint16_t)s_aud.pr_min |
+                              ((uint32_t)(uint16_t)s_aud.pr_max << 16);
+            aud_log("probe mic res", s_aud.probe_step, packed, s_aud.pr_nz);
+            s_aud.pr_min = 32767;
+            s_aud.pr_max = -32768;
+            s_aud.pr_nz = 0U;
+            s_aud.probe_step++;
+            if (s_aud.probe_step == 8U) {
+                aud_log("probe mic done", 0U, 0U, 0U);
+                s_aud.probe_mode = AUDIO_PROBE_OFF;
+                audio_stop_all();
+                return;
+            }
+            aud_log("probe mic step", s_aud.probe_step, 0U, 0U);
+            probe_apply_mic_step(s_aud.probe_step);
+        }
+        return;
+    }
     if (s_aud.st.tone_active && s_aud.st.tone_ms_left > 0U) {
         if (s_aud.st.tone_ms_left <= 5U) {
             (void)audio_tone_stop();
@@ -1360,7 +1598,7 @@ void audio_poll_5ms(void) {
 
 void audio_handle_event(uint32_t evt) {
     if (evt == AUDIO_EVT_TONE_DONE) {
-        if (s_aud.st.tone_active) {
+        if (s_aud.st.tone_active && s_aud.probe_mode == AUDIO_PROBE_OFF) {
             (void)audio_tone_stop();
         }
     } else if (evt == AUDIO_EVT_PCM_FRAME) {

@@ -1276,7 +1276,7 @@ static int cmd_audio(int argc, char *argv[]) {
             int rc = audio_probe_start(AUDIO_PROBE_TONE);
             klogf("[SHELL] audio probe tone rc=%d\n", rc);
             if (rc == AUDIO_OK) {
-                klogf("[SHELL] listen: note first step number where a 1kHz beep is heard (2 s/step, 10 steps)\n");
+                klogf("[SHELL] listen: note first step (0..5, 1.5s/step; step 5 = PCM 1kHz) where beep is heard\n");
             }
             return (rc == AUDIO_OK) ? 0 : -1;
         }
@@ -1284,7 +1284,7 @@ static int cmd_audio(int argc, char *argv[]) {
             int rc = audio_probe_start(AUDIO_PROBE_MIC);
             klogf("[SHELL] audio probe mic rc=%d\n", rc);
             if (rc == AUDIO_OK) {
-                klogf("[SHELL] speak/tap mic continuously ~8 s; results in [AUDIO] probe mic res lines\n");
+                klogf("[SHELL] speak/tap mic ~5s (steps 0..4, step 3 = sidetone); results in [AUDIO] probe mic res\n");
             }
             return (rc == AUDIO_OK) ? 0 : -1;
         }

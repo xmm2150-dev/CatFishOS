@@ -1354,7 +1354,7 @@ void audio_stop_all(void) {
     (void)dsp_apply_afe();
 }
 
-static void probe_mix_all(uint16_t cmd, int with_mic, int non_mic) {
+static int probe_mix_all(uint16_t cmd, int with_mic, int non_mic, uint16_t *fail_cmd) {
     uint16_t w[11];
     w[0] = 1U;
     for (uint32_t i = 1U; i < 11U; i++) {
@@ -1364,109 +1364,157 @@ static void probe_mix_all(uint16_t cmd, int with_mic, int non_mic) {
             w[i] = non_mic ? 0x7FFFU : 0U;
         }
     }
-    (void)dsp_send_cmd(cmd, w, 11U);
+    int rc = dsp_send_cmd(cmd, w, 11U);
+    if (rc != AUDIO_OK && fail_cmd != NULL) {
+        *fail_cmd = cmd;
+    }
+    return rc;
 }
 
-static void probe_set_gains(void) {
+static int probe_set_gains(uint16_t *fail_cmd) {
+    static const uint16_t g33[16] = {
+        0x4000U, 0x4000U, 0x4000U, 0x4000U,
+        0x4000U, 0x4000U, 0x4000U, 0x4000U,
+        0x4000U, 0x4000U, 0x4000U, 0x4000U,
+        0x4000U, 0x4000U, 0x4000U, 0x4000U
+    };
     static const uint16_t g34[8] = {
         0x4000U, 0x4000U, 0x4000U, 0x4000U,
         0x4000U, 0x4000U, 0x4000U, 0x4000U
     };
     static const uint16_t g35[4] = { 0x4000U, 0x4000U, 0x4000U, 0x4000U };
     uint16_t ramp_v = 500U;
-    (void)dsp_send_cmd(DSP_CMD_GAIN_BLK2, g34, 8U);
-    (void)dsp_send_cmd(DSP_CMD_GAIN_BLK3, g35, 4U);
-    (void)dsp_send_cmd(DSP_CMD_GAIN_RAMP, &ramp_v, 1U);
+    int rc = dsp_send_cmd(DSP_CMD_GAIN_BLK1, g33, 16U);
+    if (rc != AUDIO_OK) {
+        if (fail_cmd != NULL) *fail_cmd = DSP_CMD_GAIN_BLK1;
+        return rc;
+    }
+    rc = dsp_send_cmd(DSP_CMD_GAIN_BLK2, g34, 8U);
+    if (rc != AUDIO_OK) {
+        if (fail_cmd != NULL) *fail_cmd = DSP_CMD_GAIN_BLK2;
+        return rc;
+    }
+    rc = dsp_send_cmd(DSP_CMD_GAIN_BLK3, g35, 4U);
+    if (rc != AUDIO_OK) {
+        if (fail_cmd != NULL) *fail_cmd = DSP_CMD_GAIN_BLK3;
+        return rc;
+    }
+    rc = dsp_send_cmd(DSP_CMD_GAIN_RAMP, &ramp_v, 1U);
+    if (rc != AUDIO_OK && fail_cmd != NULL) {
+        *fail_cmd = DSP_CMD_GAIN_RAMP;
+    }
+    return rc;
 }
 
-static void probe_apply_tone_step(uint8_t step) {
-    uint16_t w1;
+static int probe_send_cmd48(uint16_t *fail_cmd) {
+    uint16_t w[15];
+    memset(w, 0, sizeof(w));
+    w[0] = 0x7FFFU;
+    int rc = dsp_send_cmd(DSP_CMD_FILTER_GAIN, w, 15U);
+    if (rc != AUDIO_OK && fail_cmd != NULL) {
+        *fail_cmd = DSP_CMD_FILTER_GAIN;
+    }
+    return rc;
+}
+
+static void probe_abort_cleanup(uint16_t fail_cmd) {
+    uint32_t d2a = audio_mmio_rd32(DSP_D2A_STAT);
+    aud_log("probe abort", s_aud.probe_step, fail_cmd, d2a);
+    s_aud.probe_mode = AUDIO_PROBE_OFF;
+    if (d2a == 7U) {
+        /* DSP is hung: clear host state without sending further mailbox cmds. */
+        s_aud.st.tone_active = 0U;
+        s_aud.st.tone_ms_left = 0U;
+        s_aud.st.pcm_tx_active = 0U;
+        s_aud.st.pcm_rx_active = 0U;
+        s_aud.st.loopback = 0U;
+        aud_notify(AUDIO_EVT_SYNC, 0U);
+        return;
+    }
+    audio_stop_all();
+}
+
+static int probe_apply_tone_step(uint8_t step, uint16_t *fail_cmd) {
+    int rc = AUDIO_OK;
+    static const uint16_t k_mix_cmds[6] = {
+        DSP_CMD_MIX_27, DSP_CMD_MIX_29, DSP_CMD_MIX_30,
+        DSP_CMD_MIX_31, DSP_CMD_MIX_68, DSP_CMD_MIX_75
+    };
     switch (step) {
     case 1U:
-        w1 = 1U;
-        (void)dsp_send_cmd(DSP_CMD_PATH_TONE, &w1, 1U);
-        break;
+        rc = probe_mix_all(DSP_CMD_MIX_DAC, 0, 1, fail_cmd);
+        if (rc != AUDIO_OK) return rc;
+        return probe_mix_all(DSP_CMD_MIX_DAC_R, 0, 1, fail_cmd);
     case 2U:
-        w1 = 7U;
-        (void)dsp_send_cmd(DSP_CMD_PATH_TONE, &w1, 1U);
-        break;
+        for (uint32_t i = 0U; i < 6U; i++) {
+            rc = probe_mix_all(k_mix_cmds[i], 0, 1, fail_cmd);
+            if (rc != AUDIO_OK) return rc;
+        }
+        return AUDIO_OK;
     case 3U:
-        w1 = 0x3D9FU;
-        (void)dsp_send_cmd(DSP_CMD_PATH_A, &w1, 1U);
-        break;
+        return probe_set_gains(fail_cmd);
     case 4U:
-        w1 = 0x001FU;
-        (void)dsp_send_cmd(DSP_CMD_PATH_B, &w1, 1U);
-        break;
-    case 5U:
-        w1 = 3U;
-        (void)dsp_send_cmd(DSP_CMD_PATH_C, &w1, 1U);
-        break;
-    case 6U: {
-        static const uint16_t mask[2] = { 0xFFFFU, 0x0FFFU };
-        (void)dsp_send_cmd(DSP_CMD_PATH_MASK, mask, 2U);
-        break;
+        return probe_send_cmd48(fail_cmd);
+    case 5U: {
+        rc = dsp_send_cmd(DSP_CMD_TONE_STOP, NULL, 0U);
+        if (rc != AUDIO_OK) {
+            if (fail_cmd != NULL) *fail_cmd = DSP_CMD_TONE_STOP;
+            return rc;
+        }
+        s_aud.st.tone_active = 0U;
+        s_aud.st.tone_ms_left = 0U;
+        s_aud.tx_head = 0U;
+        s_aud.tx_tail = 0U;
+        synth_chime_note(1000U, 500U, 24000U);
+        int16_t prefill[AUDIO_PCM_FRAME_SAMPLES];
+        uint32_t got = audio_ring_pop(s_aud.tx_ring, AUDIO_TX_RING_SAMPLES,
+                                      s_aud.tx_head, &s_aud.tx_tail,
+                                      prefill, AUDIO_PCM_FRAME_SAMPLES);
+        for (uint32_t i = got; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
+            prefill[i] = 0;
+        }
+        dsp_write_pcm_tx_buf(prefill, AUDIO_PCM_FRAME_SAMPLES);
+        uint16_t cfg[6] = { 1U, 0U, 0U, 0U, 0U, 0U };
+        memcpy(s_aud.pcm_cfg_words, cfg, sizeof(cfg));
+        rc = dsp_send_cmd(DSP_CMD_PCM_CFG, cfg, 6U);
+        if (rc != AUDIO_OK) {
+            if (fail_cmd != NULL) *fail_cmd = DSP_CMD_PCM_CFG;
+            return rc;
+        }
+        s_aud.pcm_irqs = 0U;
+        s_aud.st.pcm_tx_active = 1U;
+        return AUDIO_OK;
     }
-    case 7U:
-        probe_mix_all(DSP_CMD_MIX_DAC, 0, 1);
-        probe_mix_all(DSP_CMD_MIX_DAC_R, 0, 1);
-        break;
-    case 8U:
-        probe_mix_all(DSP_CMD_MIX_27, 0, 1);
-        probe_mix_all(DSP_CMD_MIX_29, 0, 1);
-        probe_mix_all(DSP_CMD_MIX_30, 0, 1);
-        probe_mix_all(DSP_CMD_MIX_31, 0, 1);
-        probe_mix_all(DSP_CMD_MIX_68, 0, 1);
-        probe_mix_all(DSP_CMD_MIX_75, 0, 1);
-        break;
-    case 9U:
-        probe_set_gains();
-        break;
     default:
-        break;
+        return AUDIO_OK;
     }
 }
 
-static void probe_apply_mic_step(uint8_t step) {
-    uint16_t w1;
+static int probe_apply_mic_step(uint8_t step, uint16_t *fail_cmd) {
+    int rc = AUDIO_OK;
+    static const uint16_t k_mix_cmds[6] = {
+        DSP_CMD_MIX_27, DSP_CMD_MIX_29, DSP_CMD_MIX_30,
+        DSP_CMD_MIX_31, DSP_CMD_MIX_PCM_RX, DSP_CMD_MIX_75
+    };
     switch (step) {
     case 1U:
-        probe_mix_all(DSP_CMD_MIX_68, 1, 0);
-        break;
+        return probe_mix_all(DSP_CMD_MIX_68, 1, 0, fail_cmd);
     case 2U:
-        w1 = 0x3D9FU;
-        (void)dsp_send_cmd(DSP_CMD_PATH_A, &w1, 1U);
-        break;
+        for (uint32_t i = 0U; i < 6U; i++) {
+            rc = probe_mix_all(k_mix_cmds[i], 1, 0, fail_cmd);
+            if (rc != AUDIO_OK) return rc;
+        }
+        return AUDIO_OK;
     case 3U:
-        w1 = 7U;
-        (void)dsp_send_cmd(DSP_CMD_PATH_TONE, &w1, 1U);
-        w1 = 0x001FU;
-        (void)dsp_send_cmd(DSP_CMD_PATH_B, &w1, 1U);
-        w1 = 3U;
-        (void)dsp_send_cmd(DSP_CMD_PATH_C, &w1, 1U);
-        break;
-    case 4U: {
-        static const uint16_t mask[2] = { 0xFFFFU, 0x0FFFU };
-        (void)dsp_send_cmd(DSP_CMD_PATH_MASK, mask, 2U);
-        break;
-    }
-    case 5U:
-        probe_mix_all(DSP_CMD_MIX_27, 1, 0);
-        probe_mix_all(DSP_CMD_MIX_29, 1, 0);
-        probe_mix_all(DSP_CMD_MIX_30, 1, 0);
-        probe_mix_all(DSP_CMD_MIX_31, 1, 0);
-        probe_mix_all(DSP_CMD_MIX_PCM_RX, 1, 0);
-        probe_mix_all(DSP_CMD_MIX_75, 1, 0);
-        break;
-    case 6U:
-        probe_mix_all(DSP_CMD_MIX_DAC, 1, 0);
-        probe_mix_all(DSP_CMD_MIX_DAC_R, 1, 0);
-        break;
-    case 7U:
-        probe_set_gains();
-        break;
+        rc = probe_mix_all(DSP_CMD_MIX_DAC, 1, 0, fail_cmd);
+        if (rc != AUDIO_OK) return rc;
+        return probe_mix_all(DSP_CMD_MIX_DAC_R, 1, 0, fail_cmd);
+    case 4U:
+        rc = probe_set_gains(fail_cmd);
+        if (rc != AUDIO_OK) return rc;
+        return probe_send_cmd48(fail_cmd);
     default:
-        break;
+        return AUDIO_OK;
     }
 }
 
@@ -1491,7 +1539,7 @@ int audio_probe_start(enum audio_probe_mode m) {
         s_aud.st.route = AUDIO_ROUTE_SPK;
         s_aud.st.volume = 100U;
         s_aud.st.muted = 0U;
-        int rc = audio_tone_start(1000U, 0U, 2000U, 100U);
+        int rc = audio_tone_start(1000U, 0U, 1500U, 100U);
         if (rc != AUDIO_OK) {
             return rc;
         }
@@ -1533,22 +1581,36 @@ uint8_t audio_probe_active(void) {
 
 void audio_poll_5ms(void) {
     if (s_aud.probe_mode == AUDIO_PROBE_TONE) {
+        if (s_aud.probe_step == 5U && s_aud.pcm_irqs == 0U) {
+            pump_pcm_tx_frame();
+        }
         s_aud.probe_ms += 5U;
-        if (s_aud.probe_ms >= 2000U) {
+        if (s_aud.probe_ms >= 1500U) {
             s_aud.probe_ms = 0U;
             s_aud.probe_step++;
-            if (s_aud.probe_step == 10U) {
+            if (s_aud.probe_step == 6U) {
                 aud_log("probe tone done", 0U, 0U, 0U);
                 s_aud.probe_mode = AUDIO_PROBE_OFF;
                 audio_stop_all();
                 return;
             }
             aud_log("probe tone step", s_aud.probe_step, 0U, 0U);
-            probe_apply_tone_step(s_aud.probe_step);
-            for (uint32_t i = 0U; i < 11U; i++) {
-                audio_mmio_wr16(DSP_TONE_BUF + i * 2U, s_aud.dbg.tdesc[i]);
+            uint16_t fail_cmd = 0U;
+            int rc = probe_apply_tone_step(s_aud.probe_step, &fail_cmd);
+            if (rc != AUDIO_OK) {
+                probe_abort_cleanup(fail_cmd);
+                return;
             }
-            (void)dsp_send_cmd(DSP_CMD_TONE_START, NULL, 0U);
+            if (s_aud.probe_step < 5U) {
+                for (uint32_t i = 0U; i < 11U; i++) {
+                    audio_mmio_wr16(DSP_TONE_BUF + i * 2U, s_aud.dbg.tdesc[i]);
+                }
+                rc = dsp_send_cmd(DSP_CMD_TONE_START, NULL, 0U);
+                if (rc != AUDIO_OK) {
+                    probe_abort_cleanup(DSP_CMD_TONE_START);
+                    return;
+                }
+            }
         }
         return;
     }
@@ -1569,14 +1631,19 @@ void audio_poll_5ms(void) {
             s_aud.pr_max = -32768;
             s_aud.pr_nz = 0U;
             s_aud.probe_step++;
-            if (s_aud.probe_step == 8U) {
+            if (s_aud.probe_step == 5U) {
                 aud_log("probe mic done", 0U, 0U, 0U);
                 s_aud.probe_mode = AUDIO_PROBE_OFF;
                 audio_stop_all();
                 return;
             }
             aud_log("probe mic step", s_aud.probe_step, 0U, 0U);
-            probe_apply_mic_step(s_aud.probe_step);
+            uint16_t fail_cmd = 0U;
+            int rc = probe_apply_mic_step(s_aud.probe_step, &fail_cmd);
+            if (rc != AUDIO_OK) {
+                probe_abort_cleanup(fail_cmd);
+                return;
+            }
         }
         return;
     }

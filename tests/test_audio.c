@@ -518,16 +518,16 @@ int main(void) {
 
     assert(audio_probe_start(AUDIO_PROBE_TONE) == AUDIO_OK);
     assert(audio_probe_active() == 1U);
-    for (int i = 0; i < 10 * 400 + 10; i++) {
+    for (int i = 0; i < 6 * 300 + 20; i++) {
         audio_poll_5ms();
     }
     assert(audio_probe_active() == 0U);
     audio_get_state(&st);
-    assert(st.tone_active == 0U);
-    assert(cmd_hist_contains(DSP_CMD_PATH_TONE) && cmd_hist_contains(DSP_CMD_PATH_A) &&
-           cmd_hist_contains(DSP_CMD_PATH_B) && cmd_hist_contains(DSP_CMD_PATH_C) &&
-           cmd_hist_contains(DSP_CMD_PATH_MASK) && cmd_hist_contains(DSP_CMD_MIX_68) &&
-           cmd_hist_contains(DSP_CMD_MIX_75) && cmd_hist_contains(DSP_CMD_TONE_START));
+    assert(st.tone_active == 0U && st.pcm_tx_active == 0U);
+    assert(cmd_hist_contains(DSP_CMD_MIX_DAC) && cmd_hist_contains(DSP_CMD_MIX_68) &&
+           cmd_hist_contains(DSP_CMD_GAIN_BLK1) && cmd_hist_contains(DSP_CMD_FILTER_GAIN) &&
+           cmd_hist_contains(DSP_CMD_TONE_START) && cmd_hist_contains(DSP_CMD_PCM_CFG));
+    assert(!cmd_hist_contains(DSP_CMD_PATH_A) && !cmd_hist_contains(DSP_CMD_PATH_TONE));
 
     for (uint32_t i = 0U; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
         g_dsp_ram[((DSP_PCM_RX_BUF - DSP_BASE) >> 1) + i] =
@@ -535,11 +535,12 @@ int main(void) {
     }
     assert(audio_probe_start(AUDIO_PROBE_MIC) == AUDIO_OK);
     assert(audio_probe_active() == 1U);
-    for (int i = 0; i < 8 * 200 + 10; i++) {
+    for (int i = 0; i < 5 * 200 + 20; i++) {
         audio_poll_5ms();
     }
     assert(audio_probe_active() == 0U);
-    assert(cmd_hist_contains(DSP_CMD_PCM_CTRL) && cmd_hist_contains(DSP_CMD_MIX_68));
+    assert(cmd_hist_contains(DSP_CMD_PCM_CTRL) && cmd_hist_contains(DSP_CMD_MIX_68) &&
+           cmd_hist_contains(DSP_CMD_FILTER_GAIN));
     assert(g_log_cnt > 0U && g_log_mic_res_nz > 0U);
 
     uint16_t raw_arg[1] = { 1U };

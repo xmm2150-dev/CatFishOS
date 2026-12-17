@@ -33,15 +33,16 @@ static const uint16_t k_dsp_eq_defaults[15] = {
     (uint16_t)(int16_t)-315, 570U
 };
 
-/* Verified 8-step DAC/ADC PGA curves (CODE 0x63469E10 / 0x63469E20 / 0x63469E30). */
-static const uint8_t k_dac_pga_steps[8] = { 6U, 5U, 4U, 3U, 2U, 0U, 0U, 6U };
-static const uint8_t k_adc_pga_steps[8] = { 2U, 3U, 4U, 5U, 6U, 7U, 7U, 0U };
+/* Verified 8-step DAC/PA PGA curves (CODE 0x63469E10 RCV/HS attenuation, 0x63469E20 SPK gain). */
+static const uint8_t k_rcv_hs_pga_steps[8] = { 6U, 5U, 4U, 3U, 2U, 0U, 0U, 6U };
+static const uint8_t k_spk_pga_steps[8]    = { 2U, 3U, 4U, 5U, 6U, 7U, 7U, 0U };
 
 static struct audio_ops s_ops;
 
 static struct {
     struct audio_state st;
     struct audio_debug dbg;
+    uint8_t  rate_active;
     uint16_t pcm_cfg_words[6];
     uint32_t pcm_irqs;
     uint32_t tx_head;
@@ -304,6 +305,21 @@ void audio_mic_analyze_frame(const int16_t *samples, uint32_t count,
     }
 }
 
+uint16_t audio_pct_to_dsp_gain(uint8_t pct) {
+    static const uint16_t k_anchors[5] = { 0U, 218U, 919U, 3876U, 16345U };
+    if (pct == 0U) {
+        return 0U;
+    }
+    if (pct >= 100U) {
+        return k_anchors[4];
+    }
+    uint32_t seg = (uint32_t)pct / 25U;
+    uint32_t rem = (uint32_t)pct - seg * 25U;
+    uint32_t lo = k_anchors[seg];
+    uint32_t hi = k_anchors[seg + 1U];
+    return (uint16_t)(lo + ((hi - lo) * rem + 12U) / 25U);
+}
+
 void audio_afe_build_words(enum audio_route route, enum audio_mic mic,
                            uint8_t vol_pct, uint8_t mic_pct, int muted,
                            uint16_t cmd20_w[8], uint16_t cmd23_w[9]) {
@@ -322,16 +338,16 @@ void audio_afe_build_words(enum audio_route route, enum audio_mic mic,
         return;
     }
 
-    /* Indices 0..6 in CODE 0x63469E10 are monotonic {6,5,4,3,2,0,0} (0 = max gain). */
     uint32_t vol_idx = ((uint32_t)vol_pct * 6U + 50U) / 100U;
     if (vol_idx > 6U) vol_idx = 6U;
-    uint8_t dac_pga = k_dac_pga_steps[vol_idx];
+    uint8_t rcv_hs_pga = k_rcv_hs_pga_steps[vol_idx];
+    uint8_t spk_pga    = k_spk_pga_steps[vol_idx];
 
-    uint32_t mic_idx = ((uint32_t)mic_pct * 6U + 50U) / 100U;
-    if (mic_idx > 6U) mic_idx = 6U;
-    uint8_t adc_pga = k_adc_pga_steps[mic_idx];
-    uint16_t mic_gain_code = (uint16_t)((mic_pct >= 85U) ? ((mic_pct >= 95U) ? 3U : 2U)
-                                                         : ((mic_pct >= 75U) ? 1U : 0U));
+    uint16_t mic_gain_code = (mic_pct == 0U) ? 0U
+                           : (uint16_t)(((uint32_t)mic_pct * 26U + 50U) / 100U);
+    if (mic_gain_code > 26U) {
+        mic_gain_code = 26U;
+    }
 
     /* CODE sub_40101E78: route masks TX[0]=0x4 (RCV), TX[2]=0x220 (SPK),
      * TX[5/9]=0x818 (HS); RX[0]=0x40 (MIC1), RX[1]=0x80 (MIC2). */
@@ -345,17 +361,17 @@ void audio_afe_build_words(enum audio_route route, enum audio_mic mic,
             cmd20_w[2] |= 0x0630U; /* [10:9]=3 (0x3C), bit5 (0x20), bit4 (0x200) */
             cmd20_w[3] |= 0x0080U; /* !(v7 & 0x08) */
             cmd20_w[4] |= 0x0140U; /* bit8 (0x20) + bit6 (if !tx_on) */
-            cmd20_w[5] |= (uint16_t)(0x0001U | ((uint16_t)(dac_pga & 7U) << 1));
+            cmd20_w[5] |= (uint16_t)(0x0001U | ((uint16_t)(spk_pga & 7U) << 1));
             cmd20_w[7] |= 0x0900U; /* bits 11,8 (0x20) */
         } else if (route == AUDIO_ROUTE_RCV) {
             /* TX[0] "Handset Earpiece": v7 = 0x4 -> bits 0x3C, 0x04; !(v7 & 8) */
-            cmd20_w[2] |= (uint16_t)(0x0641U | ((uint16_t)(dac_pga & 7U) << 1));
+            cmd20_w[2] |= (uint16_t)(0x0641U | ((uint16_t)(rcv_hs_pga & 7U) << 1));
             cmd20_w[3] |= 0x0080U;
             cmd20_w[4] |= 0x0040U;
         } else if (route == AUDIO_ROUTE_HS) {
             /* TX[5/9] "Stereo HS": v7 = 0x818 -> bits 0x3C, 0x10, 0x08, 0x800 */
             cmd20_w[2] |= 0x0620U;
-            cmd20_w[3] |= (uint16_t)(0x040EU | ((uint16_t)(dac_pga & 7U) << 4));
+            cmd20_w[3] |= (uint16_t)(0x040EU | ((uint16_t)(rcv_hs_pga & 7U) << 4));
             cmd20_w[4] |= 0x0040U;
         }
     } else {
@@ -364,7 +380,7 @@ void audio_afe_build_words(enum audio_route route, enum audio_mic mic,
     }
 
     if (tx_on) {
-        cmd20_w[7] |= 0x1000U;
+        cmd20_w[7] |= 0x1800U; /* Master AFE 0x1000 + ADC/MIC bias 0x0800 (CODE sub_40101E78) */
         cmd20_w[4] = (uint16_t)((cmd20_w[4] & ~0x00FFU) | 0x0100U | (mic_gain_code & 0x1FU));
         if (mic == AUDIO_MIC_MAIN) {
             /* RX[0] "Handset Microphone": v7 & 0x40 -> clear w[4] bits [7:5], preserve w[3] bit7 (0x80) */
@@ -375,9 +391,6 @@ void audio_afe_build_words(enum audio_route route, enum audio_mic mic,
             cmd20_w[3] &= ~0x0070U;
             cmd20_w[4] |= 0x0020U;
             cmd20_w[7] = (uint16_t)((cmd20_w[7] & ~0x0070U) | 0x0040U);
-        }
-        if (!rx_on) {
-            cmd20_w[5] |= (uint16_t)((uint16_t)(adc_pga & 7U) << 1);
         }
     }
     /* CODE sub_401028CC sets v7 |= 0x80000 when !0x609903AA -> sub_40101E78 sets w[6] |= 0x0100. */
@@ -578,15 +591,45 @@ static int dsp_apply_afe(void) {
     if (!want_ldo) {
         uint16_t off20[8];
         uint16_t off23[9];
+        uint16_t cmd28[11];
+        uint16_t cmd32[11];
+        static const uint16_t k_idle34[8] = {
+            0x2000U, 0U, 0U, 0x4000U, 12287U, 12288U, 0U, 0U
+        };
+        static const uint16_t k_idle35[4] = { 0U, 0U, 0x2000U, 0U };
         memset(off20, 0, sizeof(off20));
         memset(off23, 0, sizeof(off23));
+        memset(cmd28, 0, sizeof(cmd28));
+        memset(cmd32, 0, sizeof(cmd32));
         memcpy(s_aud.dbg.cmd20, off20, sizeof(off20));
         memcpy(s_aud.dbg.cmd23, off23, sizeof(off23));
+        memcpy(s_aud.dbg.cmd28, cmd28, sizeof(cmd28));
+        memcpy(s_aud.dbg.cmd32, cmd32, sizeof(cmd32));
+        memcpy(s_aud.dbg.cmd34, k_idle34, sizeof(k_idle34));
+        memcpy(s_aud.dbg.cmd35, k_idle35, sizeof(k_idle35));
         s_aud.st.afe_active = 0U;
         if (s_aud.st.dsp_booted) {
+            (void)dsp_send_cmd(DSP_CMD_MIX_DAC, cmd28, 11U);
+            (void)dsp_send_cmd(DSP_CMD_MIX_DAC_R, cmd28, 11U);
+            (void)dsp_send_cmd(DSP_CMD_MIX_PCM_RX, cmd32, 11U);
+            (void)dsp_send_cmd(DSP_CMD_GAIN_BLK2, k_idle34, 8U);
+            (void)dsp_send_cmd(DSP_CMD_GAIN_BLK3, k_idle35, 4U);
+            uint16_t ramp_v = 500U;
+            (void)dsp_send_cmd(DSP_CMD_GAIN_RAMP, &ramp_v, 1U);
+            if (s_aud.rate_active != 0U) {
+                static const uint16_t rate_off[2] = { 0U, 0U };
+                (void)dsp_send_cmd(DSP_CMD_RATE_CTRL, rate_off, 2U);
+                s_aud.rate_active = 0U;
+            }
             (void)dsp_send_cmd(DSP_CMD_AFE_CTRL, off20, 8U);
             (void)dsp_send_cmd(DSP_CMD_AFE_GAIN, off23, 9U);
+            if (s_aud.dbg.dsp_audio_en != 0U) {
+                uint16_t en0 = 0U;
+                (void)dsp_send_cmd(DSP_CMD_AUDIO_EN, &en0, 1U);
+            }
         }
+        s_aud.dbg.dsp_audio_en = 0U;
+        s_aud.rate_active = 0U;
         return AUDIO_OK;
     }
 
@@ -599,11 +642,77 @@ static int dsp_apply_afe(void) {
     if (cmd20[0] != 0U && !was_active) {
         cmd20[0] = 3U;
     }
+
+    int rx_on = (!s_aud.st.muted && s_aud.st.route != AUDIO_ROUTE_NONE && s_aud.st.volume > 0U);
+    int mic_on = ((s_aud.st.pcm_rx_active || s_aud.st.loopback) && s_aud.st.mic != AUDIO_MIC_NONE);
+    int tx_stream = (s_aud.st.pcm_tx_active || s_aud.st.loopback);
+
+    uint16_t cmd28[11];
+    uint16_t cmd32[11];
+    memset(cmd28, 0, sizeof(cmd28));
+    memset(cmd32, 0, sizeof(cmd32));
+    if (rx_on && (s_aud.st.tone_active || tx_stream)) {
+        cmd28[0] = 1U;
+        if (s_aud.st.tone_active) {
+            cmd28[9] = 0x7FFFU; /* src 5 Tone -> dest 0 AFE DAC */
+        }
+        if (tx_stream) {
+            cmd28[6] = 0x7FFFU; /* src 6 PCM TX -> dest 0 AFE DAC */
+        }
+    }
+    if (mic_on) {
+        cmd32[0] = 1U;
+        cmd32[2] = 0x7FFFU;  /* src 0 AFE MIC -> dest 4 PCM RX */
+        cmd32[10] = 0x7FFFU; /* src 0 second channel (CODE sub_4010EC38) */
+    }
+
+    uint16_t dl_gain = rx_on ? audio_pct_to_dsp_gain(s_aud.st.volume) : 0U;
+    uint16_t ul_gain = mic_on ? audio_pct_to_dsp_gain(s_aud.st.mic_gain) : 0U;
+    uint16_t cmd34[8] = {
+        0x2000U,
+        s_aud.st.tone_active ? 0x2000U : 0U,
+        dl_gain,
+        0x4000U,
+        12287U,
+        12288U,
+        ul_gain,
+        0U
+    };
+    uint16_t cmd35[4] = {
+        mic_on ? 0x2000U : 0U,
+        tx_stream ? 0x2000U : 0U,
+        0x2000U,
+        0U
+    };
+
     memcpy(s_aud.dbg.cmd20, cmd20, sizeof(cmd20));
     memcpy(s_aud.dbg.cmd23, cmd23, sizeof(cmd23));
+    memcpy(s_aud.dbg.cmd28, cmd28, sizeof(cmd28));
+    memcpy(s_aud.dbg.cmd32, cmd32, sizeof(cmd32));
+    memcpy(s_aud.dbg.cmd34, cmd34, sizeof(cmd34));
+    memcpy(s_aud.dbg.cmd35, cmd35, sizeof(cmd35));
     s_aud.st.afe_active = (cmd20[0] != 0U) ? 1U : 0U;
     if (!s_aud.st.dsp_booted) {
+        s_aud.dbg.dsp_audio_en = 1U;
         return AUDIO_OK;
+    }
+
+    int rc;
+    if (s_aud.dbg.dsp_audio_en == 0U) {
+        uint16_t en1 = 1U;
+        rc = dsp_send_cmd(DSP_CMD_AUDIO_EN, &en1, 1U);
+        if (rc != AUDIO_OK) {
+            return rc;
+        }
+        s_aud.dbg.dsp_audio_en = 1U;
+    }
+    if (s_aud.rate_active == 0U) {
+        static const uint16_t rate_on[2] = { 1U, 0U };
+        rc = dsp_send_cmd(DSP_CMD_RATE_CTRL, rate_on, 2U);
+        if (rc != AUDIO_OK) {
+            return rc;
+        }
+        s_aud.rate_active = 1U;
     }
     if (!was_active && s_aud.st.route == AUDIO_ROUTE_HS && !s_aud.st.muted) {
         /* CODE sub_40102338 4-stage Headset AFE anti-pop power-up ramp */
@@ -628,11 +737,36 @@ static int dsp_apply_afe(void) {
         ramp[6] = (uint16_t)((ramp[6] & ~0x0070U) | 0x0060U);
         (void)dsp_send_cmd(DSP_CMD_AFE_CTRL, ramp, 8U);
     }
-    int rc = dsp_send_cmd(DSP_CMD_AFE_CTRL, cmd20, 8U);
+    rc = dsp_send_cmd(DSP_CMD_AFE_CTRL, cmd20, 8U);
     if (rc != AUDIO_OK) {
         return rc;
     }
-    return dsp_send_cmd(DSP_CMD_AFE_GAIN, cmd23, 9U);
+    rc = dsp_send_cmd(DSP_CMD_AFE_GAIN, cmd23, 9U);
+    if (rc != AUDIO_OK) {
+        return rc;
+    }
+    rc = dsp_send_cmd(DSP_CMD_MIX_DAC, cmd28, 11U);
+    if (rc != AUDIO_OK) {
+        return rc;
+    }
+    rc = dsp_send_cmd(DSP_CMD_MIX_DAC_R, cmd28, 11U);
+    if (rc != AUDIO_OK) {
+        return rc;
+    }
+    rc = dsp_send_cmd(DSP_CMD_MIX_PCM_RX, cmd32, 11U);
+    if (rc != AUDIO_OK) {
+        return rc;
+    }
+    rc = dsp_send_cmd(DSP_CMD_GAIN_BLK2, cmd34, 8U);
+    if (rc != AUDIO_OK) {
+        return rc;
+    }
+    rc = dsp_send_cmd(DSP_CMD_GAIN_BLK3, cmd35, 4U);
+    if (rc != AUDIO_OK) {
+        return rc;
+    }
+    uint16_t ramp_v = 500U;
+    return dsp_send_cmd(DSP_CMD_GAIN_RAMP, &ramp_v, 1U);
 }
 
 static void synth_chime_note(uint16_t freq_hz, uint32_t ms, uint16_t peak_q15) {
@@ -870,6 +1004,24 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
 
     /* Release post-init DSP run mode (CODE 0x40148948(0) -> DSP_CTRL = 0x100) */
     audio_mmio_wr32(DSP_CTRL, 0x0100U);
+
+    /* Initialize DSP digital gains & mixer defaults (CODE sub_4010E30C + sub_40116844) */
+    s_aud.dbg.dsp_audio_en = 0U;
+    s_aud.rate_active = 0U;
+    uint16_t ramp_init = 22937U;
+    (void)dsp_send_cmd(DSP_CMD_GAIN_RAMP, &ramp_init, 1U);
+    static const uint16_t k_gain_blk1[16] = {
+        12287U, 12287U, 12287U, 12287U, 0x2000U, 0U, 0x2000U, 0U,
+        0x2000U, 0U, 0x2000U, 0U, 0x2000U, 0U, 0x2000U, 0U
+    };
+    (void)dsp_send_cmd(DSP_CMD_GAIN_BLK1, k_gain_blk1, 16U);
+    static const uint16_t k_gain_blk2[8] = {
+        0x2000U, 0x2000U, 12287U, 0x4000U, 12287U, 12288U, 6200U, 0U
+    };
+    (void)dsp_send_cmd(DSP_CMD_GAIN_BLK2, k_gain_blk2, 8U);
+    static const uint16_t k_gain_blk3[4] = { 0U, 0U, 0x2000U, 0U };
+    (void)dsp_send_cmd(DSP_CMD_GAIN_BLK3, k_gain_blk3, 4U);
+    (void)dsp_send_cmd(DSP_CMD_MIX_INIT, NULL, 0U);
 
     /* Unmask DSP INT2/INT3/INT6/INT7 in SCU after clearing stale latched IRQs. */
     audio_mmio_wr32(SCU_DSP_ICLR, 0xFF00U);

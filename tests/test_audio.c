@@ -36,10 +36,31 @@ static uint32_t g_dsp_d2a_stat;
 static uint32_t g_dsp_d2a_clr;
 static uint16_t g_dsp_last_cmd;
 static uint32_t g_dsp_suppress_boot_id;
-static uint32_t g_dsp_cmd_hist[32];
+static uint32_t g_dsp_cmd_hist[256];
 static uint32_t g_dsp_cmd_cnt;
 static uint32_t g_evt_tone_done;
 static uint32_t g_evt_pcm;
+
+static int cmd_hist_contains(uint16_t cmd) {
+    uint32_t n = (g_dsp_cmd_cnt < 256U) ? g_dsp_cmd_cnt : 256U;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (g_dsp_cmd_hist[i] == cmd) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static uint32_t cmd_hist_count(uint16_t cmd) {
+    uint32_t n = (g_dsp_cmd_cnt < 256U) ? g_dsp_cmd_cnt : 256U;
+    uint32_t c = 0U;
+    for (uint32_t i = 0U; i < n; i++) {
+        if (g_dsp_cmd_hist[i] == cmd) {
+            c++;
+        }
+    }
+    return c;
+}
 
 static uint8_t  g_fake_nand[64][64][2048];
 static uint32_t g_nand_reads;
@@ -157,7 +178,7 @@ static void mock_wr32(uint32_t addr, uint32_t val) {
             if (g_dsp_last_cmd != 0U) {
                 uint16_t cmd = g_dsp_ram[(sbase - DSP_BASE) >> 1];
                 g_dsp_last_cmd = cmd;
-                if (g_dsp_cmd_cnt < 32U) {
+                if (g_dsp_cmd_cnt < 256U) {
                     g_dsp_cmd_hist[g_dsp_cmd_cnt++] = cmd;
                 }
                 g_dsp_ram[(sbase - DSP_BASE) >> 1] = (uint16_t)(0U - cmd);
@@ -278,8 +299,43 @@ int main(void) {
 
     audio_afe_build_words(AUDIO_ROUTE_SPK, AUDIO_MIC_MAIN, 100U, 70U, 0, w20, w23);
     assert(w20[2] == 0x0630U && w20[3] == 0x0080U && (w20[4] & 0x0100U) == 0x0100U &&
-           (w20[5] & 0x000FU) == 0x0001U && w20[6] == 0x0100U); /* dac_pga=0 max gain */
+           (w20[5] & 0x000FU) == 0x000FU && w20[6] == 0x0100U); /* spk_pga=7 max gain */
     assert((w20[7] & 0x1930U) == 0x1930U && w23[4] == 150U);
+
+    /* Volume monotonicity for all 3 routes (SPK ascending gain 2..7; RCV & HS descending atten 6..0) */
+    uint16_t w20_lo[8], w20_hi[8];
+    audio_afe_build_words(AUDIO_ROUTE_SPK, AUDIO_MIC_NONE, 20U, 0U, 0, w20_lo, w23);
+    audio_afe_build_words(AUDIO_ROUTE_SPK, AUDIO_MIC_NONE, 100U, 0U, 0, w20_hi, w23);
+    assert(((w20_lo[5] >> 1) & 7U) < ((w20_hi[5] >> 1) & 7U));
+    assert(((w20_hi[5] >> 1) & 7U) == 7U);
+
+    audio_afe_build_words(AUDIO_ROUTE_RCV, AUDIO_MIC_NONE, 20U, 0U, 0, w20_lo, w23);
+    audio_afe_build_words(AUDIO_ROUTE_RCV, AUDIO_MIC_NONE, 100U, 0U, 0, w20_hi, w23);
+    assert(((w20_lo[2] >> 1) & 7U) > ((w20_hi[2] >> 1) & 7U));
+    assert(((w20_hi[2] >> 1) & 7U) == 0U);
+
+    audio_afe_build_words(AUDIO_ROUTE_HS, AUDIO_MIC_NONE, 20U, 0U, 0, w20_lo, w23);
+    audio_afe_build_words(AUDIO_ROUTE_HS, AUDIO_MIC_NONE, 100U, 0U, 0, w20_hi, w23);
+    assert(((w20_lo[3] >> 4) & 7U) > ((w20_hi[3] >> 4) & 7U));
+    assert(((w20_hi[3] >> 4) & 7U) == 0U);
+
+    /* MIC PGA spans 0..26 (CODE 0x63469E30); TX-only does not touch w[5] and sets 0x1800 */
+    audio_afe_build_words(AUDIO_ROUTE_NONE, AUDIO_MIC_MAIN, 0U, 0U, 0, w20, w23);
+    assert((w20[4] & 0x1FU) == 0U && w20[5] == 0U && (w20[7] & 0x1800U) == 0x1800U);
+    audio_afe_build_words(AUDIO_ROUTE_NONE, AUDIO_MIC_MAIN, 0U, 70U, 0, w20, w23);
+    assert((w20[4] & 0x1FU) == 18U && w20[5] == 0U && (w20[7] & 0x1800U) == 0x1800U);
+    audio_afe_build_words(AUDIO_ROUTE_NONE, AUDIO_MIC_MAIN, 0U, 100U, 0, w20, w23);
+    assert((w20[4] & 0x1FU) == 26U && w20[5] == 0U && (w20[7] & 0x1800U) == 0x1800U);
+
+    /* DSP digital gain LUT (CODE 0x6348CB88): exact anchors & monotonicity across 0..100% */
+    assert(audio_pct_to_dsp_gain(0U) == 0U);
+    assert(audio_pct_to_dsp_gain(25U) == 218U);
+    assert(audio_pct_to_dsp_gain(50U) == 919U);
+    assert(audio_pct_to_dsp_gain(75U) == 3876U);
+    assert(audio_pct_to_dsp_gain(100U) == 16345U);
+    for (uint8_t p = 0U; p < 100U; p++) {
+        assert(audio_pct_to_dsp_gain(p) <= audio_pct_to_dsp_gain((uint8_t)(p + 1U)));
+    }
 
     audio_afe_build_words(AUDIO_ROUTE_RCV, AUDIO_MIC_NONE, 100U, 0U, 0, w20, w23);
     assert((w20[2] & 0x0641U) == 0x0641U && w20[3] == 0x0080U && w20[7] == 0x1000U);
@@ -344,6 +400,9 @@ int main(void) {
     assert(st.dsp_id == DSP_BOOT_ID && st.dsp_ver == 0x3728U);
     assert(st.fail_stage == 0U && g_dsp_ctrl == 0x0100U);
     assert(g_dsp_cmd_cnt >= 4U && g_dsp_cmd_hist[0] == DSP_CMD_BOOT_INFO);
+    assert(cmd_hist_contains(DSP_CMD_GAIN_RAMP) && cmd_hist_contains(DSP_CMD_GAIN_BLK1) &&
+           cmd_hist_contains(DSP_CMD_GAIN_BLK2) && cmd_hist_contains(DSP_CMD_GAIN_BLK3) &&
+           cmd_hist_contains(DSP_CMD_MIX_INIT));
 
     /* Headset PA (EAR_AMP_EN PCL 43) must activate ONLY during unmuted HS playback */
     assert((g_pcl_ear_amp & 0x200U) == 0U);
@@ -359,11 +418,20 @@ int main(void) {
     /* 0->1 AFE start uses cmd20[0]=3; 440Hz @ 80% Q15 sin ~= 8877 (not ~88!) */
     assert(adbg.cmd20[0] == 3U && adbg.tdesc[6] == 160U && adbg.tdesc[8] == 10U);
     assert(adbg.tdesc[1] > 4000U && adbg.tdesc[3] > 8000U);
+    assert(adbg.dsp_audio_en == 1U && adbg.cmd28[0] == 1U &&
+           adbg.cmd28[9] == 0x7FFFU && adbg.cmd28[6] == 0U &&
+           adbg.cmd34[1] == 0x2000U && adbg.cmd34[2] > 0U);
+    assert(cmd_hist_contains(DSP_CMD_AUDIO_EN) && cmd_hist_contains(DSP_CMD_RATE_CTRL) &&
+           cmd_hist_contains(DSP_CMD_MIX_DAC) && cmd_hist_contains(DSP_CMD_MIX_DAC_R));
 
-    /* Updating volume while active uses cmd20[0]=2; mute/unmute restarts with 3 */
+    /* Updating volume while active uses cmd20[0]=2, updates cmd34[2], and does not re-send cmd 24 */
+    uint32_t cmd24_cnt_before = cmd_hist_count(DSP_CMD_AUDIO_EN);
+    uint16_t dl_gain_before = adbg.cmd34[2];
     assert(audio_set_volume(90U) == AUDIO_OK);
     audio_get_debug(&adbg);
     assert(adbg.cmd20[0] == 2U);
+    assert(adbg.cmd34[2] > dl_gain_before);
+    assert(cmd_hist_count(DSP_CMD_AUDIO_EN) == cmd24_cnt_before);
 
     /* Mute must drop EAR_AMP_EN immediately, unmute restores it (AFE remains active via MIC_MAIN) */
     assert(audio_set_mute(1) == AUDIO_OK);
@@ -386,6 +454,8 @@ int main(void) {
     assert(audio_play_chime(AUDIO_CHIME_BOOT) == AUDIO_OK);
     audio_get_state(&st);
     assert(st.pcm_tx_active == 1U && st.tx_buffered > 2000U);
+    audio_get_debug(&adbg);
+    assert(adbg.cmd28[0] == 1U && adbg.cmd28[6] == 0x7FFFU && adbg.cmd35[1] == 0x2000U);
     for (int i = 0; i < 6; i++) {
         audio_poll_5ms();
     }
@@ -398,6 +468,10 @@ int main(void) {
         g_dsp_ram[((DSP_PCM_RX_BUF - DSP_BASE) >> 1) + i] = (uint16_t)(int16_t)((i & 1U) ? 8000 : -8000);
     }
     assert(audio_set_loopback(1) == AUDIO_OK);
+    audio_get_debug(&adbg);
+    assert(adbg.cmd28[0] == 1U && adbg.cmd28[6] == 0x7FFFU &&
+           adbg.cmd32[0] == 1U && adbg.cmd32[2] == 0x7FFFU && adbg.cmd32[10] == 0x7FFFU &&
+           adbg.cmd35[0] == 0x2000U && adbg.cmd35[1] == 0x2000U && adbg.cmd34[6] > 0U);
     audio_poll_5ms();
     audio_get_state(&st);
     assert(st.rx_frames == 1U && st.tx_frames >= 7U);
@@ -405,6 +479,9 @@ int main(void) {
     int16_t rx_out[64];
     assert(audio_pcm_rx_read(rx_out, 64U) == AUDIO_PCM_FRAME_SAMPLES);
     audio_stop_all();
+    audio_get_debug(&adbg);
+    assert(adbg.dsp_audio_en == 0U && adbg.cmd28[0] == 0U && adbg.cmd32[0] == 0U &&
+           adbg.cmd35[0] == 0U && adbg.cmd35[1] == 0U);
     assert((g_pmu_224 & 0x10U) == 0x10U); /* LDO disabled at idle */
 
     /* DSP IRQ dispatcher clears SCU & DSP ack bits (including DSP_INT2 D2A bits 8..9) and emits IPC notice */

@@ -77,10 +77,20 @@ extern const uint16_t g_audio_dsp_v3_init_tbl[DSP_FILTER_TBL_WORDS];
 #define DSP_CMD_EQ_COEF       16U
 #define DSP_CMD_AFE_CTRL      20U
 #define DSP_CMD_AFE_GAIN      23U
+#define DSP_CMD_AUDIO_EN      24U
+#define DSP_CMD_RATE_CTRL     26U
+#define DSP_CMD_MIX_DAC       28U
+#define DSP_CMD_MIX_PCM_RX    32U
+#define DSP_CMD_GAIN_BLK1     33U
+#define DSP_CMD_GAIN_BLK2     34U
+#define DSP_CMD_GAIN_BLK3     35U
+#define DSP_CMD_GAIN_RAMP     36U
+#define DSP_CMD_MIX_INIT      40U
 #define DSP_CMD_TONE_START    41U
 #define DSP_CMD_TONE_STOP     42U
 #define DSP_CMD_PCM_CFG       58U
 #define DSP_CMD_PCM_CTRL      59U
+#define DSP_CMD_MIX_DAC_R     76U
 
 #define DSP_ICU_BASE          34U
 #define DSP_ICU_LAST          41U

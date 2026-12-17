@@ -99,6 +99,11 @@ struct audio_debug {
     uint16_t cmd20[8];
     uint16_t cmd23[9];
     uint16_t tdesc[11];
+    uint16_t cmd28[11];
+    uint16_t cmd32[11];
+    uint16_t cmd34[8];
+    uint16_t cmd35[4];
+    uint8_t  dsp_audio_en;
 };
 
 void audio_set_ops(const struct audio_ops *ops);
@@ -161,6 +166,7 @@ int audio_dsp_validate_image(const uint8_t *buf, uint32_t len,
                              uint32_t *out_used_bytes);
 int16_t audio_q15_sin_phase(uint32_t phase_q32);
 int16_t audio_q15_cos_hz(uint16_t freq_hz);
+uint16_t audio_pct_to_dsp_gain(uint8_t pct);
 void audio_afe_build_words(enum audio_route route, enum audio_mic mic,
                            uint8_t vol_pct, uint8_t mic_pct, int muted,
                            uint16_t cmd20_w[8], uint16_t cmd23_w[9]);

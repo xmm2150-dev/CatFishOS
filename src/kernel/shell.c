@@ -1107,6 +1107,13 @@ static void audio_print_dbg(void) {
           dbg.tdesc[0], dbg.tdesc[1], dbg.tdesc[2], dbg.tdesc[3],
           dbg.tdesc[4], dbg.tdesc[5], dbg.tdesc[6], dbg.tdesc[7],
           dbg.tdesc[8], dbg.tdesc[9], dbg.tdesc[10]);
+    klogf("[SHELL] cmd24=%u cmd28=%x,%x,%x cmd32=%x,%x,%x\n",
+          (unsigned)dbg.dsp_audio_en,
+          dbg.cmd28[0], dbg.cmd28[6], dbg.cmd28[9],
+          dbg.cmd32[0], dbg.cmd32[2], dbg.cmd32[10]);
+    klogf("[SHELL] cmd34=%x,%x,%x,%x cmd35=%x,%x\n",
+          dbg.cmd34[0], dbg.cmd34[1], dbg.cmd34[2], dbg.cmd34[6],
+          dbg.cmd35[0], dbg.cmd35[1]);
 }
 
 static int cmd_audio(int argc, char *argv[]) {

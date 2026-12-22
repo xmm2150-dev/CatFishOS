@@ -700,7 +700,7 @@ static int dsp_apply_afe(void) {
     uint16_t cmd34[8] = {
         0x2000U,
         s_aud.st.tone_active ? 0x2000U : 0U,
-        dl_gain,
+        rx_on ? 0x2000U : 0U, /* Unity: master DAC volume lives in cmd 33[2..3] (no double-squaring) */
         0x4000U,
         12287U,
         12288U,
@@ -802,10 +802,11 @@ static int dsp_apply_afe(void) {
     if (rc != AUDIO_OK) {
         return rc;
     }
-    /* Keep cmd 33 DAC (X:0x5DB2/5DB3) and MIC ADC (X:0x5DB0/5DB1) at fixed Q13 unity 0x2000
-     * per stock CODE sub_4010E30C; volume/mic_gain scaling happens solely in cmd 34[2]/[6]
-     * (scaling both squared the curve -> -69 dB silence at vol 25%). */
-    uint16_t dac_gain = rx_on ? 0x2000U : 0U;
+    /* Scale master AFE DAC volume in cmd 33[2..3] (X:0x5DB2/5DB3, ROM P:0x6574..6582):
+     * sits downstream of cmd 27/28/76 (3FE0), so it uniformly controls volume for beep, chime,
+     * AND DSP-native mic loopback across SPK/RCV/HS (0..0x1FEC <= Q13 unity 0x2000).
+     * Keep cmd 34[2] and cmd 33[0..1] at unity 0x2000 to avoid double-squaring the curve. */
+    uint16_t dac_gain = rx_on ? (uint16_t)(dl_gain >> 1) : 0U;
     uint16_t adc_gain = mic_on ? 0x2000U : 0U;
     uint16_t active33[16] = {
         adc_gain, adc_gain, dac_gain, dac_gain, 0x2000U, 0U, 0x2000U, 0U,

@@ -40,6 +40,7 @@ static uint32_t g_dsp_cmd_hist[1024];
 static uint32_t g_dsp_cmd_cnt;
 static uint32_t g_dsp_patched_xpeek;
 static uint16_t g_dsp_last_ramp;
+static uint16_t g_dsp_last_cmd33[16];
 static uint32_t g_evt_tone_done;
 static uint32_t g_evt_pcm;
 static uint32_t g_evt_pcm_tx;
@@ -105,6 +106,7 @@ static void reset_hw_mocks(void) {
     g_dsp_cmd_cnt = 0U;
     g_dsp_patched_xpeek = 0U;
     g_dsp_last_ramp = 0U;
+    memset(g_dsp_last_cmd33, 0, sizeof(g_dsp_last_cmd33));
     g_evt_tone_done = 0U;
     g_evt_pcm = 0U;
     g_evt_pcm_tx = 0U;
@@ -203,6 +205,12 @@ static void mock_wr32(uint32_t addr, uint32_t val) {
                 }
                 if (cmd == DSP_CMD_GAIN_RAMP) {
                     g_dsp_last_ramp = g_dsp_ram[((sbase + 2U) - DSP_BASE) >> 1];
+                }
+                if (cmd == DSP_CMD_GAIN_BLK1) {
+                    uint32_t widx = (sbase + 2U - DSP_BASE) >> 1;
+                    for (uint32_t i = 0U; i < 16U; i++) {
+                        g_dsp_last_cmd33[i] = g_dsp_ram[widx + i];
+                    }
                 }
                 g_dsp_ram[(sbase - DSP_BASE) >> 1] = (uint16_t)(0U - cmd);
             }
@@ -469,13 +477,18 @@ int main(void) {
            cmd_hist_contains(DSP_CMD_MIX_27) && cmd_hist_contains(DSP_CMD_MIX_DAC) &&
            cmd_hist_contains(DSP_CMD_MIX_DAC_R));
 
-    /* Updating volume while active uses cmd20[0]=2, updates cmd34[2], and does not re-send cmd 24 */
+    /* Updating volume while active uses cmd20[0]=2, scales cmd 33[2..3] (<= 0x2000 unity,
+     * covering beep, chime, AND DSP-native loopback), keeps cmd 34[2] at unity 0x2000,
+     * and does not re-send cmd 24 */
     uint32_t cmd24_cnt_before = cmd_hist_count(DSP_CMD_AUDIO_EN);
-    uint16_t dl_gain_before = adbg.cmd34[2];
+    uint16_t dac33_before = g_dsp_last_cmd33[2];
+    assert(adbg.cmd34[2] == 0x2000U && dac33_before > 0U && dac33_before == g_dsp_last_cmd33[3]);
     assert(audio_set_volume(90U) == AUDIO_OK);
     audio_get_debug(&adbg);
     assert(adbg.cmd20[0] == 2U);
-    assert(adbg.cmd34[2] > dl_gain_before);
+    assert(adbg.cmd34[2] == 0x2000U);
+    assert(g_dsp_last_cmd33[2] > dac33_before && g_dsp_last_cmd33[2] <= 0x2000U &&
+           g_dsp_last_cmd33[2] == g_dsp_last_cmd33[3]);
     assert(cmd_hist_count(DSP_CMD_AUDIO_EN) == cmd24_cnt_before);
 
     /* Mute must drop EAR_AMP_EN immediately, unmute restores it (AFE remains active via MIC_MAIN) */

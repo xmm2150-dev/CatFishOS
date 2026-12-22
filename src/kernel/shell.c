@@ -32,7 +32,7 @@
 #include <stdint.h>
 
 #define SHELL_LINE_MAX    128U
-#define SHELL_MAX_TOKENS  8U
+#define SHELL_MAX_TOKENS  20U
 #define SHELL_RD_MAX      32U
 
 static char   s_line_buf[SHELL_LINE_MAX];
@@ -1077,7 +1077,7 @@ static void audio_print_dbg(void) {
     audio_get_debug(&dbg);
     audio_print_status();
     klogf("[SHELL] audio_hw dsp_ctrl=%x d2a=%x pcm_stat=%x/%x 10c0=%x 2100=%x 2104=%x "
-          "pmu=%x/%x/%x/%x pcl43=%x\n",
+          "pmu=%x/%x/%x/%x pcl9=%x\n",
           (unsigned)shell_mmio_rd32(0xE3300000U),
           (unsigned)shell_mmio_rd32(0xE3300018U),
           (unsigned)(shell_mmio_rd32(0xE3302748U) >> 16),
@@ -1089,7 +1089,7 @@ static void audio_print_dbg(void) {
           (unsigned)shell_mmio_rd32(0xE4A00224U),
           (unsigned)shell_mmio_rd32(0xE4A00228U),
           (unsigned)shell_mmio_rd32(0xE4A0022CU),
-          (unsigned)shell_mmio_rd32(0xE48000CCU));
+          (unsigned)shell_mmio_rd32(0xE4800044U));
     klogf("[SHELL] audio_icu g=%u thr=%u m1=%x p36..41=%u/%u/%u/%u hits=%u/%u/%u/%u\n",
           (unsigned)icu_read_global(),
           (unsigned)icu_read_threshold(),
@@ -1107,13 +1107,36 @@ static void audio_print_dbg(void) {
           dbg.tdesc[0], dbg.tdesc[1], dbg.tdesc[2], dbg.tdesc[3],
           dbg.tdesc[4], dbg.tdesc[5], dbg.tdesc[6], dbg.tdesc[7],
           dbg.tdesc[8], dbg.tdesc[9], dbg.tdesc[10]);
-    klogf("[SHELL] cmd24=%u cmd28=%x,%x,%x cmd32=%x,%x,%x\n",
+    klogf("[SHELL] cmd24=%u cmd28=%x,%x,%x,%x cmd32=%x,%x,%x\n",
           (unsigned)dbg.dsp_audio_en,
-          dbg.cmd28[0], dbg.cmd28[6], dbg.cmd28[9],
-          dbg.cmd32[0], dbg.cmd32[2], dbg.cmd32[10]);
-    klogf("[SHELL] cmd34=%x,%x,%x,%x cmd35=%x,%x\n",
+          dbg.cmd28[0], dbg.cmd28[1], dbg.cmd28[6], dbg.cmd28[9],
+          dbg.cmd32[0], dbg.cmd32[1], dbg.cmd32[2]);
+    klogf("[SHELL] cmd34=%x,%x,%x,%x cmd35=%x,%x cmd58=%x,%x,%x,%x,%x,%x cmd59=%x,%x,%x\n",
           dbg.cmd34[0], dbg.cmd34[1], dbg.cmd34[2], dbg.cmd34[6],
-          dbg.cmd35[0], dbg.cmd35[1]);
+          dbg.cmd35[0], dbg.cmd35[1],
+          dbg.cmd58[0], dbg.cmd58[1], dbg.cmd58[2], dbg.cmd58[3], dbg.cmd58[4], dbg.cmd58[5],
+          dbg.cmd59[0], dbg.cmd59[1], dbg.cmd59[2]);
+    klogf("[SHELL] audio_scu rst=%x 10a0=%x 10b0=%x 10b4=%x 10b8=%x 10bc=%x 20a8=%x 20b0=%x psync=%x/%x/%x\n",
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x0018U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10A0U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B4U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B8U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10BCU),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x20A8U),
+          (unsigned)shell_mmio_rd32(SCU_BASE + 0x20B0U),
+          (unsigned)shell_mmio_rd32(0xE03000E0U),
+          (unsigned)shell_mmio_rd32(0xE03000E4U),
+          (unsigned)shell_mmio_rd32(0xE03000E8U));
+    klogf("[SHELL] pcm_rx0=%x,%x,%x,%x pcm_tx0=%x,%x,%x,%x\n",
+          (unsigned)(shell_mmio_rd32(0xE3301BE4U) >> 16),
+          (unsigned)(shell_mmio_rd32(0xE3301BE8U) & 0xFFFFU),
+          (unsigned)(shell_mmio_rd32(0xE3301BE8U) >> 16),
+          (unsigned)(shell_mmio_rd32(0xE3301BECU) & 0xFFFFU),
+          (unsigned)(shell_mmio_rd32(0xE3302224U) >> 16),
+          (unsigned)(shell_mmio_rd32(0xE3302228U) & 0xFFFFU),
+          (unsigned)(shell_mmio_rd32(0xE3302228U) >> 16),
+          (unsigned)(shell_mmio_rd32(0xE330222CU) & 0xFFFFU));
 }
 
 static int cmd_audio(int argc, char *argv[]) {

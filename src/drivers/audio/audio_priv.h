@@ -24,8 +24,11 @@
 #define SCU_DSP_ISTAT         (SCU_BASE + 0x2104U)
 #define SCU_DSP_ICLR          (SCU_BASE + 0x210CU)
 
-/* PCL GPIO43 = EAR_AMP_EN (headset PA enable on GT-S5222) */
-#define PCL_EAR_AMP_EN        0xE48000CCU
+/* PCL idx 9 = EAR_AMP_EN (headset PA U401 enable on GT-S5222).
+ * CODE sub_400BB980 -> sub_40079784(0x2B, on) -> 0x634922BE[0x2B]={pin=0xA0, fn=9}
+ * -> 0x6348C564[0xA0]={idx=9, mode0=0x0500} -> 0xE4800020 + 4*9 = 0xE4800044.
+ * (0xE48000CC was reg=0x1F idx=43, an LCD DBI pin!) */
+#define PCL_EAR_AMP_EN        0xE4800044U
 
 /* PMU Analog LDO sync + register (PMB8815 on-chip AFE power domains 3,4,5) */
 #define PMU_SYNC_CTRL         0xE03000E0U

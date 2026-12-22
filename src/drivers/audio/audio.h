@@ -4,7 +4,7 @@
  * Supports:
  *   - Read-only OneNAND part_3 TeakLite DSP v3 image & filter table loader
  *   - SCU/CGU audio/DSP clock gating, DSP reset/boot, and 3-slot mailbox
- *   - Analog LDOs (PMU 0xE4A00220) and external headset PA (EAR_AMP_EN PCL 43)
+ *   - Analog LDOs (PMU 0xE4A00220) and external headset PA (EAR_AMP_EN PCL idx 9)
  *   - Output routing: Speaker (SPK), Earpiece (RCV), Headset (HS) + volume/mute
  *   - Hardware single/DTMF tone generator (DSP cmd 41/42) & Q15 PCM chimes
  *   - Full-duplex 8 kHz PCM playback TX & microphone capture RX (MIC1 / MIC2)
@@ -29,14 +29,16 @@
 #define AUDIO_RX_RING_SAMPLES   4096U /* 512 ms @ 8 kHz mono Q15 */
 
 #define AUDIO_EVT_TONE_DONE     1U
-#define AUDIO_EVT_PCM_FRAME     2U
+#define AUDIO_EVT_PCM_FRAME     2U /* Combined TX+RX fallback */
 #define AUDIO_EVT_SYNC          3U
+#define AUDIO_EVT_PCM_TX        4U /* DSP_INT6 (0x0040): TX frame consumed (200 Hz) */
+#define AUDIO_EVT_PCM_RX        5U /* DSP_INT7 (0x0080): RX frame ready (200 Hz) */
 
 enum audio_route {
     AUDIO_ROUTE_NONE = 0,
     AUDIO_ROUTE_SPK  = 1, /* Loudspeaker (SPK_P / SPK_N) */
     AUDIO_ROUTE_RCV  = 2, /* Earpiece receiver (RCV_P / RCV_N) */
-    AUDIO_ROUTE_HS   = 3  /* Wired headset (HSL / HSR + EAR_AMP_EN PCL 43) */
+    AUDIO_ROUTE_HS   = 3  /* Wired headset (HSL / HSR + EAR_AMP_EN PCL idx 9) */
 };
 
 enum audio_mic {
@@ -110,6 +112,8 @@ struct audio_debug {
     uint16_t cmd32[11];
     uint16_t cmd34[8];
     uint16_t cmd35[4];
+    uint16_t cmd58[6];
+    uint16_t cmd59[3];
     uint8_t  dsp_audio_en;
 };
 

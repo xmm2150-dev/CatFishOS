@@ -308,6 +308,7 @@ static void boot_usb_early(struct usb_svc_state *usb_state) {
         }
     }
     if (usb_state->ready) {
+        /* Pre-time_init()/pre-IRQ wait so early boot logs work before ICU/timer. */
         for (uint32_t wait = 0U; wait < 1500000U && !usb_is_configured(); wait++) {
             usb_poll_ep0();
             log_flush_poll();

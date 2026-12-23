@@ -444,7 +444,7 @@ void msleep(uint32_t ms) {
         return;
     }
 
-    uint32_t wait_ticks = (ms + TIME_TICK_MS - 1U) / TIME_TICK_MS;
+    uint32_t wait_ticks = time_ms_to_ticks(ms);
     uint32_t start = s_ticks;
     while ((uint32_t)(s_ticks - start) < wait_ticks) {
         if (ipc_is_initialized()) {

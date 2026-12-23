@@ -18,12 +18,13 @@
  */
 
 #include "tsp.h"
+#include "delay.h"
 #include "log.h"
 #include "mmio.h"
 
 #include <stddef.h>
 
-#define TSP_INT_PCL_REG     (USB_PHY_BASE + 0x20U + 4U * 10U) /* 0xE4800048 */
+#define TSP_INT_PCL_REG     PCL_REG(10U) /* 0xE4800048 */
 #define TSP_INT_PCL_MODE_EINT 5U
 
 #define EINT_TRIG_DEBOUNCE_REG (SCU_BASE + 0x038U) /* 0xE4900038 (sub_40207118) */
@@ -58,23 +59,12 @@ static uint32_t   s_io_err_streak;
 static struct tsp_state s_state;
 static volatile uint32_t s_isr_hits;
 
-#ifdef CATFISHOS_HOST_TEST
-extern uint32_t host_test_tsp_rd32(uint32_t addr);
-extern void     host_test_tsp_wr32(uint32_t addr, uint32_t val);
-static uint32_t tsp_rd32(uint32_t addr) { return host_test_tsp_rd32(addr); }
-static void     tsp_wr32(uint32_t addr, uint32_t val) { host_test_tsp_wr32(addr, val); }
-#else
-static uint32_t tsp_rd32(uint32_t addr) { return rd32(addr); }
-static void     tsp_wr32(uint32_t addr, uint32_t val) { wr32(addr, val); }
-#endif
-
 static void tsp_wait_ms(uint32_t ms) {
     if (s_ops_ready && s_ops.delay_ms != NULL) {
         s_ops.delay_ms(ms);
         return;
     }
-    for (volatile uint32_t i = 0U; i < ms * 10000U; i++) {
-    }
+    platform_mdelay(ms);
 }
 
 static uint16_t read_le16(const uint8_t *p) {
@@ -160,10 +150,10 @@ static void tsp_svc_handler(const struct ipc_msg *msg, void *ctx) {
     if (rc == TSP_OK) {
         s_io_err_streak = 0U;
         s_state.storm_masked = 0U;
-        uint32_t m = tsp_rd32(EINT_MASK_REG);
+        uint32_t m = rd32(EINT_MASK_REG);
         if (m != 0xFFFFFFFFU) {
-            tsp_wr32(EINT_CLR_REG, TSP_EINT9_BIT);
-            tsp_wr32(EINT_MASK_REG, m | TSP_EINT9_BIT);
+            wr32(EINT_CLR_REG, TSP_EINT9_BIT);
+            wr32(EINT_MASK_REG, m | TSP_EINT9_BIT);
         }
         return;
     }
@@ -348,9 +338,9 @@ int tsp_init(void) {
     (void)tsp_clear_int();
 
     /* Configure TSP_INT pin (PCL 0xA2 / slot 10 = EINT9 mode 5) and clear edge. */
-    tsp_wr32(TSP_INT_PCL_REG, TSP_INT_PCL_MODE_EINT);
-    if (tsp_rd32(EINT_CLR_REG) != 0xFFFFFFFFU) {
-        tsp_wr32(EINT_CLR_REG, TSP_EINT9_BIT);
+    wr32(TSP_INT_PCL_REG, TSP_INT_PCL_MODE_EINT);
+    if (rd32(EINT_CLR_REG) != 0xFFFFFFFFU) {
+        wr32(EINT_CLR_REG, TSP_EINT9_BIT);
     }
 
     if (ipc_is_initialized()) {
@@ -364,7 +354,7 @@ int tsp_init(void) {
 
     klog_info("[TSP] ready at I2C 0x20 fw=%x int_pcl=%x\n",
               (unsigned)s_state.fw_ver,
-              (unsigned)tsp_rd32(TSP_INT_PCL_REG));
+              (unsigned)rd32(TSP_INT_PCL_REG));
     return TSP_OK;
 }
 
@@ -373,7 +363,7 @@ void tsp_set_target_port(ipc_port_t dst) {
 }
 
 void tsp_irq_enable(int on) {
-    uint32_t cur = tsp_rd32(EINT_MASK_REG);
+    uint32_t cur = rd32(EINT_MASK_REG);
     if (cur == 0xFFFFFFFFU) {
         s_state.irq_enabled = 0U;
         return;
@@ -389,22 +379,22 @@ void tsp_irq_enable(int on) {
          * sub_40228C7C(1) -> sub_40079568(0x15, 4)): mask first, program
          * active-LOW level on SCU+0x500 bits[11:10]=2 with edge/debounce=0,
          * clear any pending status, then unmask bit 5 (0x20) in SCU+0x2100. */
-        tsp_wr32(EINT_MASK_REG, cur & ~TSP_EINT9_BIT);
-        tsp_wr32(EINT_TRIG_LEVEL_REG,
-                 (tsp_rd32(EINT_TRIG_LEVEL_REG) & ~TSP_EINT9_TRIG_MASK) |
+        wr32(EINT_MASK_REG, cur & ~TSP_EINT9_BIT);
+        wr32(EINT_TRIG_LEVEL_REG,
+                 (rd32(EINT_TRIG_LEVEL_REG) & ~TSP_EINT9_TRIG_MASK) |
                  TSP_EINT9_LEVEL_LOW);
-        tsp_wr32(EINT_TRIG_EDGE_REG,
-                 tsp_rd32(EINT_TRIG_EDGE_REG) & ~TSP_EINT9_TRIG_MASK);
-        tsp_wr32(EINT_TRIG_DEBOUNCE_REG,
-                 tsp_rd32(EINT_TRIG_DEBOUNCE_REG) & ~TSP_EINT9_TRIG_MASK);
+        wr32(EINT_TRIG_EDGE_REG,
+                 rd32(EINT_TRIG_EDGE_REG) & ~TSP_EINT9_TRIG_MASK);
+        wr32(EINT_TRIG_DEBOUNCE_REG,
+                 rd32(EINT_TRIG_DEBOUNCE_REG) & ~TSP_EINT9_TRIG_MASK);
         if (s_state.present) {
             (void)tsp_clear_int();
         }
-        tsp_wr32(EINT_CLR_REG, TSP_EINT9_BIT);
-        tsp_wr32(EINT_MASK_REG, cur | TSP_EINT9_BIT);
+        wr32(EINT_CLR_REG, TSP_EINT9_BIT);
+        wr32(EINT_MASK_REG, cur | TSP_EINT9_BIT);
         s_state.irq_enabled = 1U;
     } else {
-        tsp_wr32(EINT_MASK_REG, cur & ~TSP_EINT9_BIT);
+        wr32(EINT_MASK_REG, cur & ~TSP_EINT9_BIT);
         s_state.irq_enabled = 0U;
         s_state.pressed = 0U;
         s_state.tkey_mask = 0U;
@@ -429,18 +419,18 @@ void tsp_irq_handler(uint32_t src) {
     s_state.irq_hits = s_isr_hits;
     /* Mask EINT9 in ISR while TSP_INT remains asserted until thread context
      * clears it over I2C ([0x03,0x00]), avoiding level-IRQ storms. */
-    uint32_t m = tsp_rd32(EINT_MASK_REG);
+    uint32_t m = rd32(EINT_MASK_REG);
     if (m != 0xFFFFFFFFU) {
-        tsp_wr32(EINT_MASK_REG, m & ~TSP_EINT9_BIT);
+        wr32(EINT_MASK_REG, m & ~TSP_EINT9_BIT);
     }
-    tsp_wr32(EINT_CLR_REG, TSP_EINT9_BIT);
+    wr32(EINT_CLR_REG, TSP_EINT9_BIT);
 
     if (s_tsp_svc_port != IPC_PORT_NONE && ipc_is_initialized()) {
         struct ipc_msg ev = {
             .type = IPC_MSG_IRQ_EVENT,
             .src  = IPC_PORT_KERNEL,
             .dst  = s_tsp_svc_port,
-            .arg  = { src, tsp_rd32(EINT_STAT_REG), s_isr_hits, 0U }
+            .arg  = { src, rd32(EINT_STAT_REG), s_isr_hits, 0U }
         };
         (void)ipc_send_from_isr(s_tsp_svc_port, &ev);
     }

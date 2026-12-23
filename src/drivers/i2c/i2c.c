@@ -11,12 +11,10 @@
  */
 
 #include "i2c.h"
+#include "delay.h"
 #include "mmio.h"
 
 #include <stddef.h>
-
-#define PCL_ARRAY_BASE   (USB_PHY_BASE + 0x20U) /* 0xE4800020 */
-#define PCL_REG(slot)    (PCL_ARRAY_BASE + 4U * (uint32_t)(slot))
 
 #define PCL_BIT_DATA     (1U << 9)  /* 0x0200 */
 #define PCL_OUT_LOW      0x1500U    /* 5376: GPIO output, level 0 */
@@ -37,41 +35,55 @@ static const struct i2c_bus_cfg s_bus_cfg[I2C_BUS_COUNT] = {
     /* I2C_BUS_PMU */ { 8U,  44U, (uint16_t)PCL_IN_PMU }
 };
 
-static i2c_delay_us_fn_t s_delay_us;
+static i2c_lock_fn_t s_lock_fn;
+static i2c_lock_fn_t s_unlock_fn;
+static volatile uint8_t s_bus_busy[I2C_BUS_COUNT];
 
-#ifdef CATFISHOS_HOST_TEST
-extern uint32_t host_test_i2c_rd32(uint32_t addr);
-extern void     host_test_i2c_wr32(uint32_t addr, uint32_t val);
-static uint32_t i2c_rd32(uint32_t addr) { return host_test_i2c_rd32(addr); }
-static void     i2c_wr32(uint32_t addr, uint32_t val) { host_test_i2c_wr32(addr, val); }
-#else
-static uint32_t i2c_rd32(uint32_t addr) { return rd32(addr); }
-static void     i2c_wr32(uint32_t addr, uint32_t val) { wr32(addr, val); }
-#endif
+static int i2c_bus_acquire(enum i2c_bus bus) {
+    if (s_lock_fn != NULL) {
+        s_lock_fn();
+    }
+    uint32_t flags = irq_save();
+    if (s_bus_busy[(unsigned)bus] != 0U) {
+        irq_restore(flags);
+        if (s_unlock_fn != NULL) {
+            s_unlock_fn();
+        }
+        return I2C_ERR_BUS_BUSY;
+    }
+    s_bus_busy[(unsigned)bus] = 1U;
+    irq_restore(flags);
+    return I2C_OK;
+}
 
-static void i2c_wait_us(uint32_t us) {
-    if (s_delay_us != NULL) {
-        s_delay_us(us);
-        return;
+static void i2c_bus_release(enum i2c_bus bus) {
+    uint32_t flags = irq_save();
+    s_bus_busy[(unsigned)bus] = 0U;
+    irq_restore(flags);
+    if (s_unlock_fn != NULL) {
+        s_unlock_fn();
     }
-    for (volatile uint32_t i = 0U; i < us * 40U; i++) {
-    }
+}
+
+void i2c_set_lock_hooks(i2c_lock_fn_t lock_fn, i2c_lock_fn_t unlock_fn) {
+    s_lock_fn = lock_fn;
+    s_unlock_fn = unlock_fn;
 }
 
 static void scl_set(const struct i2c_bus_cfg *cfg, int high) {
-    i2c_wr32(PCL_REG(cfg->scl_slot), high ? PCL_OUT_HIGH : PCL_OUT_LOW);
+    wr32(PCL_REG(cfg->scl_slot), high ? PCL_OUT_HIGH : PCL_OUT_LOW);
 }
 
 static void sda_set(const struct i2c_bus_cfg *cfg, int high) {
-    i2c_wr32(PCL_REG(cfg->sda_slot), high ? PCL_OUT_HIGH : PCL_OUT_LOW);
+    wr32(PCL_REG(cfg->sda_slot), high ? PCL_OUT_HIGH : PCL_OUT_LOW);
 }
 
 static void sda_input(const struct i2c_bus_cfg *cfg) {
-    i2c_wr32(PCL_REG(cfg->sda_slot), (uint32_t)cfg->sda_in_val);
+    wr32(PCL_REG(cfg->sda_slot), (uint32_t)cfg->sda_in_val);
 }
 
 static int sda_read(const struct i2c_bus_cfg *cfg) {
-    return ((i2c_rd32(PCL_REG(cfg->sda_slot)) & PCL_BIT_DATA) != 0U) ? 1 : 0;
+    return ((rd32(PCL_REG(cfg->sda_slot)) & PCL_BIT_DATA) != 0U) ? 1 : 0;
 }
 
 static const struct i2c_bus_cfg *get_cfg(enum i2c_bus bus) {
@@ -84,46 +96,46 @@ static const struct i2c_bus_cfg *get_cfg(enum i2c_bus bus) {
 static void i2c_start_cond(const struct i2c_bus_cfg *cfg, int repeated) {
     if (repeated) {
         sda_set(cfg, 1);
-        i2c_wait_us(1U);
+        platform_udelay(1U);
         scl_set(cfg, 1);
-        i2c_wait_us(I2C_HALF_US);
+        platform_udelay(I2C_HALF_US);
     } else {
         sda_set(cfg, 1);
         scl_set(cfg, 1);
-        i2c_wait_us(I2C_HALF_US);
+        platform_udelay(I2C_HALF_US);
     }
     sda_set(cfg, 0);
-    i2c_wait_us(I2C_HALF_US);
+    platform_udelay(I2C_HALF_US);
     scl_set(cfg, 0);
-    i2c_wait_us(1U);
+    platform_udelay(1U);
 }
 
 static void i2c_stop_cond(const struct i2c_bus_cfg *cfg) {
     sda_set(cfg, 0);
-    i2c_wait_us(1U);
+    platform_udelay(1U);
     scl_set(cfg, 1);
-    i2c_wait_us(I2C_HALF_US);
+    platform_udelay(I2C_HALF_US);
     sda_set(cfg, 1);
-    i2c_wait_us(I2C_HALF_US);
+    platform_udelay(I2C_HALF_US);
 }
 
 static int i2c_tx_byte(const struct i2c_bus_cfg *cfg, uint8_t b) {
     for (int bit = 7; bit >= 0; bit--) {
         sda_set(cfg, ((b >> (unsigned)bit) & 1U) != 0U);
-        i2c_wait_us(1U);
+        platform_udelay(1U);
         scl_set(cfg, 1);
-        i2c_wait_us(I2C_HALF_US);
+        platform_udelay(I2C_HALF_US);
         scl_set(cfg, 0);
-        i2c_wait_us(1U);
+        platform_udelay(1U);
     }
 
     sda_input(cfg);
-    i2c_wait_us(1U);
+    platform_udelay(1U);
     scl_set(cfg, 1);
-    i2c_wait_us(I2C_HALF_US);
+    platform_udelay(I2C_HALF_US);
     int nack = sda_read(cfg);
     scl_set(cfg, 0);
-    i2c_wait_us(1U);
+    platform_udelay(1U);
     sda_set(cfg, 0);
     return nack ? I2C_ERR_NACK : I2C_OK;
 }
@@ -132,36 +144,32 @@ static uint8_t i2c_rx_byte(const struct i2c_bus_cfg *cfg, int send_ack) {
     uint8_t val = 0U;
     sda_input(cfg);
     for (int bit = 0; bit < 8; bit++) {
-        i2c_wait_us(1U);
+        platform_udelay(1U);
         scl_set(cfg, 1);
-        i2c_wait_us(I2C_HALF_US);
+        platform_udelay(I2C_HALF_US);
         val = (uint8_t)((val << 1) | (uint8_t)sda_read(cfg));
         scl_set(cfg, 0);
-        i2c_wait_us(1U);
+        platform_udelay(1U);
     }
     sda_set(cfg, send_ack ? 0 : 1);
-    i2c_wait_us(1U);
+    platform_udelay(1U);
     scl_set(cfg, 1);
-    i2c_wait_us(I2C_HALF_US);
+    platform_udelay(I2C_HALF_US);
     scl_set(cfg, 0);
-    i2c_wait_us(1U);
+    platform_udelay(1U);
     return val;
-}
-
-void i2c_set_delay_hook(i2c_delay_us_fn_t fn) {
-    s_delay_us = fn;
 }
 
 static int i2c_recover_bus(const struct i2c_bus_cfg *cfg) {
     /* Check for a slave holding SDA low, clock up to 9 cycles to release it. */
     scl_set(cfg, 1);
     sda_input(cfg);
-    i2c_wait_us(I2C_HALF_US);
+    platform_udelay(I2C_HALF_US);
     for (int i = 0; i < 9 && sda_read(cfg) == 0; i++) {
         scl_set(cfg, 0);
-        i2c_wait_us(I2C_HALF_US);
+        platform_udelay(I2C_HALF_US);
         scl_set(cfg, 1);
-        i2c_wait_us(I2C_HALF_US);
+        platform_udelay(I2C_HALF_US);
     }
     int stuck = (sda_read(cfg) == 0);
     i2c_stop_cond(cfg);
@@ -175,13 +183,19 @@ int i2c_init(enum i2c_bus bus) {
     if (cfg == NULL) {
         return I2C_ERR_ARG;
     }
-    return i2c_recover_bus(cfg);
+    int rc = i2c_bus_acquire(bus);
+    if (rc != I2C_OK) {
+        return rc;
+    }
+    rc = i2c_recover_bus(cfg);
+    i2c_bus_release(bus);
+    return rc;
 }
 
 static int i2c_ensure_idle(const struct i2c_bus_cfg *cfg) {
     scl_set(cfg, 1);
     sda_input(cfg);
-    i2c_wait_us(I2C_HALF_US);
+    platform_udelay(I2C_HALF_US);
     if (sda_read(cfg) == 0) {
         return i2c_recover_bus(cfg);
     }
@@ -193,12 +207,18 @@ int i2c_probe(enum i2c_bus bus, uint8_t addr7) {
     if (cfg == NULL || addr7 > 0x7FU) {
         return I2C_ERR_ARG;
     }
+    int rc = i2c_bus_acquire(bus);
+    if (rc != I2C_OK) {
+        return rc;
+    }
     if (i2c_ensure_idle(cfg) != I2C_OK) {
+        i2c_bus_release(bus);
         return I2C_ERR_BUS_BUSY;
     }
     i2c_start_cond(cfg, 0);
-    int rc = i2c_tx_byte(cfg, (uint8_t)(addr7 << 1));
+    rc = i2c_tx_byte(cfg, (uint8_t)(addr7 << 1));
     i2c_stop_cond(cfg);
+    i2c_bus_release(bus);
     return rc;
 }
 
@@ -207,15 +227,21 @@ int i2c_write(enum i2c_bus bus, uint8_t addr7, const uint8_t *buf, uint32_t len)
     if (cfg == NULL || addr7 > 0x7FU || buf == NULL || len == 0U) {
         return I2C_ERR_ARG;
     }
+    int rc = i2c_bus_acquire(bus);
+    if (rc != I2C_OK) {
+        return rc;
+    }
     if (i2c_ensure_idle(cfg) != I2C_OK) {
+        i2c_bus_release(bus);
         return I2C_ERR_BUS_BUSY;
     }
     i2c_start_cond(cfg, 0);
-    int rc = i2c_tx_byte(cfg, (uint8_t)(addr7 << 1));
+    rc = i2c_tx_byte(cfg, (uint8_t)(addr7 << 1));
     for (uint32_t i = 0U; rc == I2C_OK && i < len; i++) {
         rc = i2c_tx_byte(cfg, buf[i]);
     }
     i2c_stop_cond(cfg);
+    i2c_bus_release(bus);
     return rc;
 }
 
@@ -224,17 +250,23 @@ int i2c_read(enum i2c_bus bus, uint8_t addr7, uint8_t *buf, uint32_t len) {
     if (cfg == NULL || addr7 > 0x7FU || buf == NULL || len == 0U) {
         return I2C_ERR_ARG;
     }
+    int rc = i2c_bus_acquire(bus);
+    if (rc != I2C_OK) {
+        return rc;
+    }
     if (i2c_ensure_idle(cfg) != I2C_OK) {
+        i2c_bus_release(bus);
         return I2C_ERR_BUS_BUSY;
     }
     i2c_start_cond(cfg, 0);
-    int rc = i2c_tx_byte(cfg, (uint8_t)((addr7 << 1) | 1U));
+    rc = i2c_tx_byte(cfg, (uint8_t)((addr7 << 1) | 1U));
     if (rc == I2C_OK) {
         for (uint32_t i = 0U; i < len; i++) {
             buf[i] = i2c_rx_byte(cfg, (i + 1U) < len);
         }
     }
     i2c_stop_cond(cfg);
+    i2c_bus_release(bus);
     return rc;
 }
 
@@ -246,11 +278,16 @@ int i2c_write_read(enum i2c_bus bus, uint8_t addr7,
         rx == NULL || rx_len == 0U) {
         return I2C_ERR_ARG;
     }
+    int rc = i2c_bus_acquire(bus);
+    if (rc != I2C_OK) {
+        return rc;
+    }
     if (i2c_ensure_idle(cfg) != I2C_OK) {
+        i2c_bus_release(bus);
         return I2C_ERR_BUS_BUSY;
     }
     i2c_start_cond(cfg, 0);
-    int rc = i2c_tx_byte(cfg, (uint8_t)(addr7 << 1));
+    rc = i2c_tx_byte(cfg, (uint8_t)(addr7 << 1));
     for (uint32_t i = 0U; rc == I2C_OK && i < tx_len; i++) {
         rc = i2c_tx_byte(cfg, tx[i]);
     }
@@ -264,6 +301,7 @@ int i2c_write_read(enum i2c_bus bus, uint8_t addr7,
         }
     }
     i2c_stop_cond(cfg);
+    i2c_bus_release(bus);
     return rc;
 }
 
@@ -273,10 +311,10 @@ int i2c_line_state(enum i2c_bus bus, uint32_t *scl_val, uint32_t *sda_val) {
         return I2C_ERR_ARG;
     }
     if (scl_val != NULL) {
-        *scl_val = i2c_rd32(PCL_REG(cfg->scl_slot));
+        *scl_val = rd32(PCL_REG(cfg->scl_slot));
     }
     if (sda_val != NULL) {
-        *sda_val = i2c_rd32(PCL_REG(cfg->sda_slot));
+        *sda_val = rd32(PCL_REG(cfg->sda_slot));
     }
     return I2C_OK;
 }

@@ -22,10 +22,10 @@ enum i2c_bus {
 #define I2C_ERR_NACK      (-2)
 #define I2C_ERR_BUS_BUSY  (-3)
 
-typedef void (*i2c_delay_us_fn_t)(uint32_t us);
+typedef void (*i2c_lock_fn_t)(void);
 
-/* Wire kernel udelay() into the driver without creating a driver->time dep. */
-void i2c_set_delay_hook(i2c_delay_us_fn_t fn);
+/* Wire kernel preemption lock/unlock callbacks around bit-bang transactions. */
+void i2c_set_lock_hooks(i2c_lock_fn_t lock_fn, i2c_lock_fn_t unlock_fn);
 
 /* Configure PCL SCL/SDA pads as I2C open-idle outputs and recover any stuck
  * slave holding SDA low (up to 9 SCL pulses + STOP). */

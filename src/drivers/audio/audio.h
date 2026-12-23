@@ -22,6 +22,7 @@
 #define AUDIO_ERR_NAND   -3
 #define AUDIO_ERR_FORMAT -4
 #define AUDIO_ERR_TIMEOUT -5
+#define AUDIO_ERR_NOMEM   -6
 
 #define AUDIO_PCM_RATE_HZ       8000U
 #define AUDIO_PCM_FRAME_SAMPLES 40U   /* 5 ms DSP tick @ 8 kHz (CODE cmd 58/59) */
@@ -58,12 +59,8 @@ struct audio_ops {
     void (*udelay)(uint32_t us);
     void (*on_event)(uint32_t evt, uint32_t arg);
     void (*log)(const char *tag, uint32_t a, uint32_t b, uint32_t c);
-};
-
-enum audio_probe_mode {
-    AUDIO_PROBE_OFF  = 0,
-    AUDIO_PROBE_TONE = 1,
-    AUDIO_PROBE_MIC  = 2
+    void *(*alloc)(size_t size);
+    void (*free)(void *ptr);
 };
 
 struct audio_state {
@@ -159,8 +156,8 @@ void audio_reset_mic_meter(void);
 /* Stop all active tone/PCM streams and power down AFE safely. */
 void audio_stop_all(void);
 
-/* 5 ms service tick (pumps PCM TX/RX frames, tone countdown, and SW tone fallback). */
-void audio_poll_5ms(void);
+/* Periodic service tick (pumps PCM TX/RX fallback and tone countdown by dt_ms). */
+void audio_tick(uint32_t dt_ms);
 
 /* Thread-context handler for IPC audio events posted from ISR. */
 void audio_handle_event(uint32_t evt);
@@ -171,11 +168,8 @@ void audio_dsp_irq_handler(uint32_t icu_src);
 void audio_get_state(struct audio_state *out);
 void audio_get_debug(struct audio_debug *out);
 
-/* Raw TeakLite DSP command & on-device routing probes (TONE / MIC). */
+/* Raw TeakLite DSP mailbox command helper. */
 int audio_dsp_raw_cmd(uint16_t cmd, const uint16_t *args, uint32_t n_args);
-int audio_probe_start(enum audio_probe_mode m);
-void audio_probe_stop(void);
-uint8_t audio_probe_active(void);
 
 /* Pure integer / Q15 helpers (exposed for host ASan/UBSan testing). */
 int audio_dsp_validate_image(const uint8_t *buf, uint32_t len,
@@ -193,15 +187,9 @@ void audio_mic_analyze_frame(const int16_t *samples, uint32_t count,
 
 #ifdef CATFISHOS_HOST_TEST
 /* Host-only test hooks (absent from ARM firmware builds). */
-typedef uint32_t (*audio_host_rd32_t)(uint32_t addr);
-typedef void (*audio_host_wr32_t)(uint32_t addr, uint32_t val);
-typedef uint16_t (*audio_host_rd16_t)(uint32_t addr);
-typedef void (*audio_host_wr16_t)(uint32_t addr, uint16_t val);
 typedef int (*audio_host_nand_read_t)(uint32_t block, uint32_t page,
                                       uint8_t *out_2048);
 
-void audio_host_set_io(audio_host_rd32_t r32, audio_host_wr32_t w32,
-                       audio_host_rd16_t r16, audio_host_wr16_t w16);
 void audio_host_set_nand_reader(audio_host_nand_read_t fn);
 void audio_host_reset(void);
 #endif

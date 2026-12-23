@@ -25,10 +25,7 @@ INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel -Isrc/ui \
 # Verbose debug logs & bring-up diagnostics (0=clean kernel logs, 1=verbose)
 DEBUG ?= 0
 OPT_FLAG ?= -O2
-# LCD bring-up staging: 0=probe only, 1=+CGU/DBI_CLC, 2=+DBI device_init,
-# 3=+LCD_RST, 4=+panel read probe, 5=+seq A, 6=+window/test pattern (default),
-# 9=diagnostic DBI_CLC + low-reg dump + 7-reg write-scan.
-LCD_BRINGUP_STEP ?= 6
+# Panel variant and backlight build options (defaults: SMD panel, backlight on).
 LCD_PANEL_BOE ?= 0
 LCD_SKIP_BACKLIGHT ?= 0
 CFLAGS    := $(CPUFLAGS) $(OPT_FLAG) -Wall -Wextra -Werror -ffreestanding -fno-builtin \
@@ -36,7 +33,6 @@ CFLAGS    := $(CPUFLAGS) $(OPT_FLAG) -Wall -Wextra -Werror -ffreestanding -fno-b
              -DCATFISHOS_DEBUG=$(DEBUG) \
              -DCATFISHOS_COMPILER=\"$(notdir $(CC))\" \
              -DCATFISHOS_OPT=\"$(OPT_FLAG)\" \
-             -DLCD_BRINGUP_STEP=$(LCD_BRINGUP_STEP) \
              -DLCD_PANEL_BOE_DEFAULT=$(LCD_PANEL_BOE) \
              -DLCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT) \
              $(INCDIRS) -MMD -MP
@@ -44,7 +40,7 @@ ASFLAGS   := $(CPUFLAGS) $(INCDIRS) -MMD -MP
 LDFLAGS   := -T linker.ld -nostdlib --gc-sections --no-warn-rwx-segments
 
 BUILD_DIR := build
-BUILD_CFG := DEBUG=$(DEBUG) OPT_FLAG=$(OPT_FLAG) LCD_BRINGUP_STEP=$(LCD_BRINGUP_STEP) \
+BUILD_CFG := DEBUG=$(DEBUG) OPT_FLAG=$(OPT_FLAG) \
              LCD_PANEL_BOE=$(LCD_PANEL_BOE) LCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT)
 CFG_STAMP := $(BUILD_DIR)/config.stamp
 _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
@@ -63,7 +59,8 @@ SRCS_S := src/arch/arm1176/start.S \
           src/arch/arm1176/exc_handlers.S \
           src/drivers/icu/icu_dispatch.S
 SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_widgets.c src/ui/ui_kit.c \
-           src/ui/ui_shade.c src/ui/ui_apps.c src/ui/ui.c \
+           src/ui/ui_shade.c src/ui/ui_apps.c src/ui/ui_wallpaper.c \
+           src/ui/ui_notify.c src/ui/ui_services.c src/ui/ui.c \
            src/ui/sys/sys_home.c src/ui/sys/sys_drawer.c \
            src/ui/sys/sys_recents.c src/ui/sys/sys_lock.c \
            src/ui/sys/sys_wallpaper.c \
@@ -71,6 +68,7 @@ SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_widgets.c src/ui/ui_kit.c \
            src/ui/apps/app_sysmon.c src/ui/apps/app_console.c \
            src/ui/apps/app_calc.c src/ui/apps/app_touch.c
 SRCS_C := src/platform/build_info.c \
+          src/platform/delay.c \
           src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
           src/kernel/thread.c src/kernel/time.c src/kernel/pm.c src/kernel/mm.c src/kernel/mmu.c \
           src/kernel/panic.c src/kernel/shell.c src/kernel/syscall.c src/kernel/usrtest.c \
@@ -89,12 +87,13 @@ SRCS_C := src/platform/build_info.c \
           src/drivers/audio/audio_nand.c \
           src/drivers/audio/audio_dsp_v3.c
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
-        $(BUILD_DIR)/build_info.o \
+        $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
         $(BUILD_DIR)/mm.o $(BUILD_DIR)/mmu.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/shell.o \
         $(BUILD_DIR)/syscall.o $(BUILD_DIR)/usrtest.o \
         $(BUILD_DIR)/gfx.o $(BUILD_DIR)/ui_assets.o $(BUILD_DIR)/ui_widgets.o $(BUILD_DIR)/ui_kit.o \
-        $(BUILD_DIR)/ui_shade.o $(BUILD_DIR)/ui_apps.o $(BUILD_DIR)/ui.o \
+        $(BUILD_DIR)/ui_shade.o $(BUILD_DIR)/ui_apps.o $(BUILD_DIR)/ui_wallpaper.o \
+        $(BUILD_DIR)/ui_notify.o $(BUILD_DIR)/ui_services.o $(BUILD_DIR)/ui.o \
         $(BUILD_DIR)/sys_home.o $(BUILD_DIR)/sys_drawer.o \
         $(BUILD_DIR)/sys_recents.o $(BUILD_DIR)/sys_lock.o \
         $(BUILD_DIR)/sys_wallpaper.o \
@@ -127,22 +126,8 @@ $(BUILD_DIR)/build_info.o: src/platform/build_info.c $(filter-out $(BUILD_DIR)/b
 $(BUILD_DIR)/CatFishOS.elf: $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
-# Record which LCD_BRINGUP_STEP this image was built with.  Without it a
-# later `make` with the default step silently overwrites build/CatFishOS.bin
-# and the next ram-boot flashes the wrong staging level - that happened
-# once (2026-12-12): step 9 was built, then a default build replaced it and
-# the diagnostic image never ran.  `make step` prints this.
 $(BUILD_DIR)/CatFishOS.bin: $(BUILD_DIR)/CatFishOS.elf
 	$(OBJCOPY) -O binary $< $@
-	@echo "$(LCD_BRINGUP_STEP)" > $(BUILD_DIR)/step.txt
-
-# Print the staging level stored in build/ next to the image.
-step:
-	@if [ -f $(BUILD_DIR)/step.txt ]; then \
-		echo "build/CatFishOS.bin was built with LCD_BRINGUP_STEP=$$(cat $(BUILD_DIR)/step.txt)"; \
-	else \
-		echo "no $(BUILD_DIR)/step.txt - rebuild before flashing"; \
-	fi
 
 # AGENTS.md §1/§7 forbidden ARMv6T2/ARMv7 mnemonics must never appear in the
 # image.  This is a blunt grep over objdump output; a hit fails the build.
@@ -157,7 +142,14 @@ check: $(BUILD_DIR)/CatFishOS.elf
 	@grep -rnE '#include\s+"(ui_priv|lcd|dwc2|tsp|kpd|rtc|pmu|audio|mm|thread|log)\.h"' src/ui/apps/ \
 		&& { echo "[-] UI layer violation in src/ui/apps/ (see AGENTS.md §7.15)"; exit 1; } \
 		|| echo "[+] check: src/ui/apps/ layer isolation clean"
+	@grep -rnE '#include\s+"(time|thread|mm|mmu|shell|panic|syscall|ui|ui_priv)\.h"' src/drivers/ \
+		&& { echo "[-] driver layer violation in src/drivers/ (forbidden kernel/UI include)"; exit 1; } \
+		|| echo "[+] check: src/drivers/ layer isolation clean"
 	@size $<
+	@top=$$($(CROSS_COMPILE)nm $< | awk '$$3 == "_stack_svc_top" { print "0x" $$1 }'); \
+	 used=$$(( top - 0x60000000 )); \
+	 free=$$(( 0x60080000 - top )); \
+	 printf "[+] check: SDRAM budget used=%d B / 524288 B, headroom=%d B (%.1f KiB)\n" "$$used" "$$free" "$$(awk -v f="$$free" 'BEGIN{print f/1024}')"
 
 dis: $(BUILD_DIR)/CatFishOS.elf
 	$(OBJDUMP) -d $<
@@ -171,12 +163,13 @@ HOST_CFLAGS := -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 test: | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_mm.c src/kernel/mm.c -o $(BUILD_DIR)/test_mm
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_mmu.c src/kernel/mmu.c src/kernel/mm.c -o $(BUILD_DIR)/test_mmu
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_irq_storm.c src/drivers/usb/dwc2.c src/drivers/tsp/tsp.c src/drivers/i2c/i2c.c src/kernel/ipc.c src/kernel/mm.c -o $(BUILD_DIR)/test_irq_storm
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_irq_storm.c src/drivers/usb/dwc2.c src/drivers/tsp/tsp.c src/drivers/i2c/i2c.c src/platform/delay.c src/kernel/ipc.c src/kernel/mm.c -o $(BUILD_DIR)/test_irq_storm
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_pmu.c src/drivers/pmu/pmu.c -o $(BUILD_DIR)/test_pmu
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_pm.c src/kernel/pm.c -o $(BUILD_DIR)/test_pm
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c -o $(BUILD_DIR)/test_rtc
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c src/platform/delay.c -o $(BUILD_DIR)/test_rtc
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c -o $(BUILD_DIR)/test_kernel_edge
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_audio.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c src/drivers/audio/audio_dsp_v3.c -o $(BUILD_DIR)/test_audio
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK -DCATFISHOS_HOST_MMIO_HOOK_16 tests/test_audio.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c src/drivers/audio/audio_dsp_v3.c -o $(BUILD_DIR)/test_audio
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c -o $(BUILD_DIR)/test_shell
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/build_info.c $(SRCS_UI) -o $(BUILD_DIR)/test_ui_host
 	./$(BUILD_DIR)/test_mm
 	./$(BUILD_DIR)/test_mmu
@@ -186,6 +179,7 @@ test: | $(BUILD_DIR)
 	./$(BUILD_DIR)/test_rtc
 	./$(BUILD_DIR)/test_kernel_edge
 	./$(BUILD_DIR)/test_audio
+	./$(BUILD_DIR)/test_shell
 	cd . && ./$(BUILD_DIR)/test_ui_host
 
 clean:
@@ -194,4 +188,4 @@ clean:
 DEPS := $(shell find $(BUILD_DIR) -name '*.d' 2>/dev/null)
 -include $(DEPS)
 
-.PHONY: all check dis test clean step
+.PHONY: all check dis test clean

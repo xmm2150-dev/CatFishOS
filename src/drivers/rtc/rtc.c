@@ -23,6 +23,7 @@
 
 #include "rtc.h"
 #include "build_info.h"
+#include "delay.h"
 #include "log.h"
 #include "mmio.h"
 
@@ -60,8 +61,6 @@
 #define RTC_TIME_INIT_WORD  ((RTC_HR_BASE << 16) | (RTC_MIN_BASE << 10) | RTC_SEC_BASE)
 #define RTC_DAYS_INIT_WORD  65171U /* 65536 - 365 */
 
-static void (*s_delay_ms)(uint32_t ms);
-static void (*s_udelay)(uint32_t us);
 static uint16_t s_rtc_year = 2026U;
 static uint32_t s_rtc_days_base = RTC_DAYS_INIT_WORD;
 static uint32_t s_rtc_day_offset;
@@ -102,37 +101,12 @@ static uint8_t calc_wday(uint16_t y, uint8_t m, uint8_t d) {
     return (uint8_t)((y + y / 4U - y / 100U + y / 400U + t[m - 1U] + d) % 7U);
 }
 
-void rtc_set_delay_hook(void (*delay_ms_fn)(uint32_t ms)) {
-    s_delay_ms = delay_ms_fn;
-}
-
-void rtc_set_udelay_hook(void (*udelay_fn)(uint32_t us)) {
-    s_udelay = udelay_fn;
-}
-
-static void rtc_wait_us(uint32_t us) {
-    if (s_udelay != NULL) {
-        s_udelay(us);
-        return;
-    }
-    for (volatile uint32_t i = 0U; i < us * 16U; i++) {
-    }
-}
-
-static void rtc_wait_ms(uint32_t ms) {
-    if (s_delay_ms != NULL) {
-        s_delay_ms(ms);
-        return;
-    }
-    rtc_wait_us(ms * 1000U);
-}
-
 static int rtc_wait_sync_set(void) {
     for (uint32_t i = 0U; i < RTC_SYNC_WAIT_ITERS; i++) {
         if ((rd32(RTC_STAT) & RTC_STAT_BUSY) != 0U) {
             return 0;
         }
-        rtc_wait_us(10U);
+        platform_udelay(10U);
     }
     return -1;
 }
@@ -142,7 +116,7 @@ static int rtc_wait_sync_clear(void) {
         if ((rd32(RTC_STAT) & RTC_STAT_BUSY) == 0U) {
             return 0;
         }
-        rtc_wait_us(10U);
+        platform_udelay(10U);
     }
     return -1;
 }
@@ -154,15 +128,15 @@ static int rtc_enter_config(uint32_t *out_ctrl) {
     wr32(SCU_RTC_UNLOCK, 0xAAU);
     mmio_barrier();
 
-    if ((rd32(RTC_CLC) & 0xFFFFU) != 0x0100U) {
-        wr32(RTC_CLC, 0x0100U);
+    if ((rd32(RTC_CLC) & 0xFFFFU) != SOC_CLC_RMC1) {
+        wr32(RTC_CLC, SOC_CLC_RMC1);
         mmio_barrier();
     }
     for (uint32_t i = 0U; i < RTC_SYNC_WAIT_ITERS; i++) {
-        if ((rd32(RTC_CLC) & 0x3U) != 2U) {
+        if ((rd32(RTC_CLC) & 0x3U) != SOC_CLC_DISS) {
             break;
         }
-        rtc_wait_us(10U);
+        platform_udelay(10U);
     }
 
     uint32_t ctrl = rd32(RTC_CTRL);
@@ -213,7 +187,7 @@ static void rtc_write_datetime_regs(uint16_t year, uint8_t month, uint8_t day,
 }
 
 static int rtc_is_ticking(void) {
-    if ((rd32(RTC_CLC) & 0xFFFFU) != 0x0100U) {
+    if ((rd32(RTC_CLC) & 0xFFFFU) != SOC_CLC_RMC1) {
         return 0;
     }
     uint32_t ctrl = rd32(RTC_CTRL);
@@ -221,7 +195,7 @@ static int rtc_is_ticking(void) {
         return 0;
     }
     uint32_t s0 = rd32(RTC_SUBSEC);
-    rtc_wait_us(2000U);
+    platform_udelay(2000U);
     uint32_t s1 = rd32(RTC_SUBSEC);
     return (s1 != s0) ? 1 : 0;
 }
@@ -242,7 +216,7 @@ int rtc_init(void) {
     if (warm_osc && rtc_time_bases_ok()) {
         int set_rc = rtc_set_datetime(bi->year, bi->month, bi->day, bi->hh, bi->mm, bi->ss);
         uint32_t s0 = rd32(RTC_SUBSEC);
-        rtc_wait_us(5000U);
+        platform_udelay(5000U);
         uint32_t s1 = rd32(RTC_SUBSEC);
         klog_info("[RTC] ready (warm osc32k rc=%d sub=%x->%x ctrl=%x stat=%x build=%s)\n",
                   set_rc, (unsigned)s0, (unsigned)s1,
@@ -260,11 +234,11 @@ int rtc_init(void) {
         uint32_t rst = rd32(SCU_RST_CTRL);
         wr32(SCU_RST_CTRL, rst | SCU_RST_RTC_BIT);
         mmio_barrier();
-        rtc_wait_us(20U);
+        platform_udelay(20U);
         wr32(SCU_RST_CTRL, rst & ~SCU_RST_RTC_BIT);
         mmio_barrier();
 
-        wr32(RTC_CLC, 0x0100U);
+        wr32(RTC_CLC, SOC_CLC_RMC1);
         mmio_barrier();
 
         ctrl = rd32(RTC_CTRL) & ~RTC_CTRL_OSC_ALL;
@@ -274,7 +248,7 @@ int rtc_init(void) {
         wr32(RTC_CTRL, ctrl);
         mmio_barrier();
 
-        rtc_wait_ms(1000U);
+        platform_mdelay(1000U);
 
         ctrl |= RTC_CTRL_OSC_B13;
         wr32(RTC_CTRL, ctrl);
@@ -282,7 +256,7 @@ int rtc_init(void) {
         ctrl |= RTC_CTRL_OSC_B15;
         wr32(RTC_CTRL, ctrl);
         mmio_barrier();
-        rtc_wait_ms(15U);
+        platform_mdelay(15U);
     }
 
     /* Configure subsecond + time bitfield reloads & start counting (CODE sub_401FC000). */
@@ -310,7 +284,7 @@ int rtc_init(void) {
     }
 
     uint32_t s0 = rd32(RTC_SUBSEC);
-    rtc_wait_us(5000U);
+    platform_udelay(5000U);
     uint32_t s1 = rd32(RTC_SUBSEC);
     if (s1 == s0) {
         klog_err("[RTC] osc32k stalled (sub=%x ctrl=%x)\n",

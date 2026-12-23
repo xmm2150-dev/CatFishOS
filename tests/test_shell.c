@@ -1,0 +1,306 @@
+/*
+ * test_shell.c - Host ASan/UBSan unit tests for table-driven shell.c.
+ */
+#include "shell.h"
+
+#include "audio.h"
+#include "dwc2.h"
+#include "fbcon.h"
+#include "i2c.h"
+#include "icu.h"
+#include "ipc.h"
+#include "kpd.h"
+#include "lcd.h"
+#include "log.h"
+#include "mm.h"
+#include "mmio.h"
+#include "mmu.h"
+#include "pm.h"
+#include "pmu.h"
+#include "rtc.h"
+#include "thread.h"
+#include "time.h"
+#include "timer.h"
+#include "tsp.h"
+#include "ui.h"
+#include "usrtest.h"
+
+#include <assert.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+static uint32_t g_logs;
+static uint32_t g_wr_addr;
+static uint32_t g_wr_val;
+static uint32_t g_wr_count;
+static uint32_t g_last_audio_cmd;
+static uint32_t g_last_audio_n;
+static uint32_t g_fb_clears;
+static uint32_t g_fb_puts;
+static int      g_fb_ready = 1;
+static int      g_ui_active = 1;
+static enum ui_theme_id g_ui_theme = UI_THEME_GINGERBREAD;
+static uint32_t g_lcd_bl;
+static uint16_t g_lcd_fill_val;
+static enum log_level g_log_lvl = LOG_LEVEL_INFO;
+static int      g_log_input;
+static enum cpu_dvfs_mode g_dvfs = CPU_DVFS_OFF;
+static uint32_t g_pm_sleep_ms = 30000U;
+static uint32_t g_pm_dim_ms = 10000U;
+
+/* Unified host MMIO hooks (mmio.h) */
+uint32_t host_mmio_rd32(uint32_t addr) {
+    if (addr == g_wr_addr && g_wr_addr != 0U) {
+        return g_wr_val;
+    }
+    return 0x12340000U | (addr & 0xFFFFU);
+}
+
+void host_mmio_wr32(uint32_t addr, uint32_t val) {
+    g_wr_addr = addr;
+    g_wr_val = val;
+    g_wr_count++;
+}
+
+uint32_t host_test_read_cpsr(void) { return 0x13U; }
+uint32_t host_test_read_sctlr(void) { return 0x0045397DU; }
+
+void klogf(const char *fmt, ...) {
+    (void)fmt;
+    g_logs++;
+}
+
+/* Kernel / driver stubs */
+volatile uint32_t icu_dbg_hits[128];
+uint32_t icu_read_status(void) { return 0U; }
+uint32_t icu_active_source(void) { return 0U; }
+uint32_t icu_read_active_priority(void) { return 0U; }
+uint32_t icu_read_threshold(void) { return 0U; }
+uint32_t icu_read_global(void) { return 1U; }
+uint32_t icu_read_priority(uint32_t src) { (void)src; return 6U; }
+uint32_t icu_read_mask_word(uint32_t src) { (void)src; return 0U; }
+uint32_t icu_read_mask_reg(uint32_t w) { (void)w; return 0U; }
+uint32_t icu_table_handler(uint32_t src) { (void)src; return 0U; }
+uint32_t icu_table_prio(uint32_t src) { (void)src; return 6U; }
+uint32_t icu_total_irqs(void) { return 42U; }
+
+uint32_t uptime_ms(void) { return 1000U; }
+uint32_t time_ticks(void) { return 250U; }
+uint8_t  time_cpu_load_pct(void) { return 12U; }
+uint32_t time_cpu_khz(void) { return 208000U; }
+uint32_t time_scu_cpu_khz(void) { return 208000U; }
+uint32_t time_measure_cpu_khz(void) { return 208000U; }
+int      time_is_cpu_26m(void) { return 0; }
+int      time_set_cpu_26m(int low) { (void)low; return 0; }
+void     time_set_dvfs_mode(enum cpu_dvfs_mode m) { g_dvfs = m; }
+enum cpu_dvfs_mode time_get_dvfs_mode(void) { return g_dvfs; }
+void     udelay(uint32_t us) { (void)us; }
+uint32_t timer_poll_read_full(void) { return 26000U; }
+
+size_t   mm_used_bytes(void) { return 1024U; }
+size_t   mm_free_bytes(void) { return 65536U; }
+size_t   mm_total_bytes(void) { return 66560U; }
+uint32_t mm_alloc_count(void) { return 1U; }
+size_t   mm_dma_free_bytes(void) { return 65536U; }
+
+uint32_t mmu_ttbr0(void) { return 0x60054000U; }
+uint32_t mmu_ctr(void) { return 0U; }
+int      mmu_is_enabled(void) { return 1; }
+int      mmu_dcache_enabled(void) { return 1; }
+uint32_t mmu_l1_entry(uint32_t va) { (void)va; return 0x0C1EU; }
+
+void     ipc_get_stats(struct ipc_stats *out) { memset(out, 0, sizeof(*out)); }
+int      ipc_port_bind(ipc_port_t p, ipc_handler_t h, void *c) { (void)p; (void)h; (void)c; return IPC_OK; }
+int      ipc_port_alloc(const char *n, ipc_port_t *o) { (void)n; *o = 16U; return IPC_OK; }
+int      ipc_port_free(ipc_port_t p) { (void)p; return IPC_OK; }
+int      ipc_send(ipc_port_t d, const struct ipc_msg *m) { (void)d; (void)m; return IPC_OK; }
+int      ipc_recv(ipc_port_t p, struct ipc_msg *o, uint32_t t) { (void)p; (void)o; (void)t; return IPC_OK; }
+
+uint32_t dwc2_rx_packets(void) { return 0U; }
+uint32_t dwc2_rx_dropped(void) { return 0U; }
+uint32_t dwc2_ep0_timeouts(void) { return 0U; }
+uint32_t dwc2_ep0_overruns(void) { return 0U; }
+uint32_t dwc2_irq_count(void) { return 0U; }
+int      dwc2_irq_is_enabled(void) { return 1; }
+uint32_t dwc2_irq_storms(void) { return 0U; }
+void     dwc2_set_rx_port(ipc_port_t p) { (void)p; }
+uint32_t dwc2_rx_read(uint8_t *b, uint32_t n) { (void)b; (void)n; return 0U; }
+
+enum log_level log_get_level(void) { return g_log_lvl; }
+void     log_set_level(enum log_level l) { g_log_lvl = l; }
+int      log_get_input_trace(void) { return g_log_input; }
+void     log_set_input_trace(int e) { g_log_input = e; }
+uint32_t log_dropped_lines(void) { return 0U; }
+
+void     pm_get_stats(struct pm_stats *out) { memset(out, 0, sizeof(*out)); }
+void     pm_enter_dim(void) {}
+void     pm_enter_sleep(void) {}
+void     pm_wake(void) {}
+void     pm_set_auto_sleep_ms(uint32_t ms) { g_pm_sleep_ms = ms; }
+uint32_t pm_get_auto_sleep_ms(void) { return g_pm_sleep_ms; }
+void     pm_set_auto_dim_ms(uint32_t ms) { g_pm_dim_ms = ms; }
+uint32_t pm_get_auto_dim_ms(void) { return g_pm_dim_ms; }
+
+void     pmu_poll(void) {}
+void     pmu_get_state(struct pmu_state *out) { memset(out, 0, sizeof(*out)); }
+int      pmu_reg_read(uint8_t r, uint8_t *v) { (void)r; *v = 0U; return PMU_OK; }
+int      pmu_set_user_charge(int en) { (void)en; return PMU_OK; }
+int      pmu_adc_read_raw(uint8_t ch, uint16_t *o) { (void)ch; *o = 750U; return PMU_OK; }
+uint16_t pmu_adc_raw_to_mv(uint16_t r) { (void)r; return 3750U; }
+void     pmu_set_vbat_ch(uint8_t ch) { (void)ch; }
+const char *pmu_chg_name(uint8_t t) { (void)t; return "NONE"; }
+
+void     rtc_read_counters(uint32_t *sub, uint32_t *sec) { *sub = 1U; *sec = 2U; }
+void     rtc_get_datetime(uint16_t *y, uint8_t *mo, uint8_t *d, uint8_t *w,
+                          uint8_t *hh, uint8_t *mm, uint8_t *ss) {
+    *y = 2026U; *mo = 12U; *d = 23U; *w = 3U; *hh = 10U; *mm = 0U; *ss = 0U;
+}
+void     kpd_read_raw(uint32_t *lo, uint32_t *hi) { *lo = 0xFFFFFFFFU; *hi = 0xFFFFFFFFU; }
+uint32_t kpd_pressed_mask(void) { return 0U; }
+uint32_t kpd_irq_count(void) { return 0U; }
+uint32_t kpd_dropped_events(void) { return 0U; }
+
+int      i2c_init(enum i2c_bus b) { (void)b; return I2C_OK; }
+int      i2c_probe(enum i2c_bus b, uint8_t a) { (void)b; (void)a; return I2C_ERR_NACK; }
+int      i2c_write(enum i2c_bus b, uint8_t a, const uint8_t *d, uint32_t n) { (void)b; (void)a; (void)d; (void)n; return I2C_OK; }
+int      i2c_write_read(enum i2c_bus b, uint8_t a, const uint8_t *tx, uint32_t tn, uint8_t *rx, uint32_t rn) {
+    (void)b; (void)a; (void)tx; (void)tn; memset(rx, 0xAA, rn); return I2C_OK;
+}
+int      i2c_line_state(enum i2c_bus b, uint32_t *s, uint32_t *d) { (void)b; *s = 0x1700U; *d = 0x1700U; return I2C_OK; }
+
+void     tsp_get_state(struct tsp_state *o) { memset(o, 0, sizeof(*o)); }
+int      tsp_power(int on) { (void)on; return TSP_OK; }
+int      tsp_sample_once(uint8_t r[10]) { memset(r, 0, 10U); return TSP_OK; }
+
+int      lcd_set_backlight(uint8_t p) { g_lcd_bl = p; return LCD_OK; }
+int      lcd_fill(uint16_t c) { g_lcd_fill_val = c; return LCD_OK; }
+int      lcd_present_full(void) { return LCD_OK; }
+void     lcd_get_dma_stats(uint32_t *i, uint32_t *w, int *e) { *i = 1U; *w = 1U; *e = 1; }
+
+int      fbcon_init(uint16_t fg, uint16_t bg) { (void)fg; (void)bg; g_fb_ready = 1; return 0; }
+int      fbcon_is_ready(void) { return g_fb_ready; }
+void     fbcon_set_enabled(int e) { g_fb_ready = e; }
+void     fbcon_clear(void) { g_fb_clears++; }
+void     fbcon_puts(const char *s) { (void)s; g_fb_puts++; }
+void     fbcon_putc(char c) { (void)c; }
+void     fbcon_flush(void) {}
+
+int      ui_init(void) { g_ui_active = 1; return 0; }
+int      ui_is_active(void) { return g_ui_active; }
+void     ui_set_enabled(int e) { g_ui_active = e; }
+enum ui_theme_id ui_get_theme(void) { return g_ui_theme; }
+void     ui_set_theme(enum ui_theme_id t) { g_ui_theme = t; }
+
+int      sched_is_running(void) { return 0; }
+thread_id_t thread_current_id(void) { return THREAD_MAIN_ID; }
+int      thread_create(const char *n, thread_fn_t e, void *a, enum thread_prio p, uint32_t s, thread_id_t *o) {
+    (void)n; (void)e; (void)a; (void)p; (void)s; (void)o; return -1;
+}
+void     thread_sleep_ms(uint32_t ms) { (void)ms; }
+void     thread_exit(int32_t c) { (void)c; for (;;) {} }
+int      thread_join(thread_id_t i, int32_t *o, uint32_t t) { (void)i; (void)o; (void)t; return -1; }
+uint32_t thread_list(struct thread_info *l, uint32_t m) { (void)l; (void)m; return 0U; }
+const char *thread_state_name(uint8_t s) { (void)s; return "READY"; }
+
+int      usrtest_run(void) { return 0; }
+
+int      audio_init(void) { return AUDIO_OK; }
+int      audio_init_nand(void) { return AUDIO_OK; }
+void     audio_get_state(struct audio_state *o) { memset(o, 0, sizeof(*o)); }
+void     audio_get_debug(struct audio_debug *o) { memset(o, 0, sizeof(*o)); }
+int      audio_set_route(enum audio_route r) { (void)r; return AUDIO_OK; }
+int      audio_set_volume(uint8_t v) { (void)v; return AUDIO_OK; }
+int      audio_set_mute(int m) { (void)m; return AUDIO_OK; }
+int      audio_tone_start(uint16_t f, uint16_t f2, uint16_t ms, uint8_t v) { (void)f; (void)f2; (void)ms; (void)v; return AUDIO_OK; }
+int      audio_play_chime(enum audio_chime_id id) { (void)id; return AUDIO_OK; }
+int      audio_pcm_rx_start(enum audio_mic m) { (void)m; return AUDIO_OK; }
+int      audio_pcm_rx_stop(void) { return AUDIO_OK; }
+int      audio_set_mic_gain(uint8_t g) { (void)g; return AUDIO_OK; }
+int      audio_set_loopback(int e) { (void)e; return AUDIO_OK; }
+int      audio_dsp_raw_cmd(uint16_t c, const uint16_t *w, uint32_t n) {
+    (void)w;
+    g_last_audio_cmd = c;
+    g_last_audio_n = n;
+    return AUDIO_OK;
+}
+void     audio_stop_all(void) {}
+
+int main(void) {
+    shell_init();
+
+    /* Basic & NULL / empty / unknown */
+    assert(shell_exec_line(NULL) == -1);
+    assert(shell_exec_line("") == 0);
+    assert(shell_exec_line("   \t  ") == 0);
+    assert(shell_exec_line("no_such_cmd") == -1);
+
+    /* Table-driven commands + min/max argc enforcement */
+    assert(shell_exec_line("help") == 0);
+    assert(shell_exec_line("help extra") == -1);
+    assert(shell_exec_line("info") == 0);
+    assert(shell_exec_line("info x") == -1);
+    assert(shell_exec_line("mmu") == 0);
+    assert(shell_exec_line("ipc") == 0);
+    assert(shell_exec_line("icu") == 0);
+    assert(shell_exec_line("icu 51") == 0);
+    assert(shell_exec_line("icu 0") == -1);
+    assert(shell_exec_line("icu 128") == -1);
+    assert(shell_exec_line("rtc") == 0);
+    assert(shell_exec_line("kpd") == 0);
+    assert(shell_exec_line("usrtest") == 0);
+    assert(shell_exec_line("ps") == 0);
+
+    /* rd / wr validation via unified CATFISHOS_HOST_MMIO_HOOK */
+    assert(shell_exec_line("rd 0x0 1") == -1);
+    assert(shell_exec_line("rd 0x60000001 1") == -1);
+    assert(shell_exec_line("rd 0x60000000 33") == -1);
+    assert(shell_exec_line("rd 0x60000000 4") == 0);
+    assert(shell_exec_line("wr 0xE49010B0 0xdeadbeef") == 0);
+    assert(g_wr_count == 1U && g_wr_addr == 0xE49010B0U && g_wr_val == 0xDEADBEEFU);
+    assert(shell_exec_line("wr 0xE49010B2 1") == -1);
+    assert(shell_exec_line("wr 0xE49010B0") == -1);
+
+    /* Too many arguments (> SHELL_MAX_TOKENS = 20) */
+    assert(shell_exec_line("audio cmd 20 1 2 3 4 5 6 7 8 9 a b c d e f 0 1 2") == -1);
+    assert(shell_exec_line("audio cmd 20 1 2 3 4") == 0);
+    assert(g_last_audio_cmd == 20U && g_last_audio_n == 4U);
+    assert(shell_exec_line("audio cmd 20 zzzz") == -1);
+    assert(shell_exec_line("audio dbg") == 0);
+    assert(shell_exec_line("audio probe tone") == -1); /* removed in Stage 1 */
+
+    /* Subcommand bounds */
+    assert(shell_exec_line("lcd bl 75") == 0 && g_lcd_bl == 75U);
+    assert(shell_exec_line("lcd bl 101") == -1);
+    assert(shell_exec_line("lcd fill f800") == 0 && g_lcd_fill_val == 0xF800U);
+    assert(shell_exec_line("lcd fill 10000") == -1);
+    assert(shell_exec_line("i2c rd tsp 20 80 17") == -1);
+    assert(shell_exec_line("i2c rd tsp 20 80 10") == 0);
+    assert(shell_exec_line("pmu ch 16") == -1);
+    assert(shell_exec_line("pmu ch 8") == 0);
+    assert(shell_exec_line("clk dvfs sched") == 0 && g_dvfs == CPU_DVFS_SCHED);
+    assert(shell_exec_line("log level dbg") == 0 && g_log_lvl == LOG_LEVEL_DBG);
+    assert(shell_exec_line("pm timeout 60 15") == 0 && g_pm_sleep_ms == 60000U && g_pm_dim_ms == 15000U);
+
+    /* Freeform fb command */
+    assert(shell_exec_line("fb   hello world") == 0 && g_fb_puts == 1U);
+    assert(shell_exec_line("fb clear") == 0 && g_fb_clears == 1U);
+    assert(shell_exec_line("fb") == -1);
+
+    /* Line editing: backspace, DEL, Ctrl-U, tabs, overflow recovery */
+    uint32_t wr_before = g_wr_count;
+    const char *edit_seq = "wr\t0x60000000\b\b\b\b0000 1234\x7f" "5\r\n"
+                           "junk\x15" "help\n";
+    shell_feed_bytes(edit_seq, strlen(edit_seq));
+    assert(g_wr_count == wr_before + 1U && g_wr_val == 0x1235U);
+
+    char long_line[200];
+    memset(long_line, 'a', sizeof(long_line));
+    long_line[sizeof(long_line) - 1U] = '\n';
+    shell_feed_bytes(long_line, sizeof(long_line));
+    shell_feed_bytes("info\n", 5U); /* must recover cleanly after overflow */
+
+    printf("[PASS] test_shell (logs=%u, wr=%u)\n", (unsigned)g_logs, (unsigned)g_wr_count);
+    return 0;
+}

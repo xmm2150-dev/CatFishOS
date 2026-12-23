@@ -13,9 +13,9 @@
  */
 
 #include "kpd.h"
+#include "delay.h"
 #include "log.h"
 #include "mmio.h"
-#include "time.h"
 
 #include <stddef.h>
 
@@ -46,8 +46,6 @@
 #define KPD_SCU_10C4_REG    (SCU_BASE + 0x10C4U)
 
 /* PCL pinmux slots (0xE4800020 + 4*idx, CODE sub_4008F3C8 + 0x6348C564). */
-#define KPD_PCL_ARRAY       (USB_PHY_BASE + 0x20U)
-
 struct kpd_pcl_pin {
     uint8_t  reg;
     uint8_t  idx;
@@ -88,29 +86,12 @@ static volatile uint8_t  s_irq_storm_masked;
 static void kpd_svc_handler(const struct ipc_msg *msg, void *ctx);
 
 static void kpd_clocks_on(void) {
-    uint32_t v = rd32(KPD_SCU_10B4_REG);
-    wr32(KPD_SCU_10B4_REG, v | (1U << 24));
-    mmio_barrier();
-
-    v = rd32(KPD_SCU_10B8_REG);
-    wr32(KPD_SCU_10B8_REG, (v & ~((7U << 19) | (7U << 16))) | (1U << 19) | (2U << 16));
-    mmio_barrier();
-
-    v = rd32(KPD_SCU_CLK_REG);
-    wr32(KPD_SCU_CLK_REG, v & ~KPD_SCU_CLK_MASK);
-    mmio_barrier();
-
-    v = rd32(KPD_SCU_10A0_REG);
-    wr32(KPD_SCU_10A0_REG, v | (1U << 3) | (1U << 11));
-    mmio_barrier();
-
-    v = rd32(KPD_SCU_10B0_REG);
-    wr32(KPD_SCU_10B0_REG, v & ~(1U << 19));
-    mmio_barrier();
-
-    v = rd32(KPD_SCU_10C4_REG);
-    wr32(KPD_SCU_10C4_REG, v | (1U << 5) | (1U << 17) | (1U << 24));
-    mmio_barrier();
+    (void)mmio_rmw32(KPD_SCU_10B4_REG, 0U, (1U << 24));
+    (void)mmio_rmw32(KPD_SCU_10B8_REG, (7U << 19) | (7U << 16), (1U << 19) | (2U << 16));
+    (void)mmio_rmw32(KPD_SCU_CLK_REG, KPD_SCU_CLK_MASK, 0U);
+    (void)mmio_rmw32(KPD_SCU_10A0_REG, 0U, (1U << 3) | (1U << 11));
+    (void)mmio_rmw32(KPD_SCU_10B0_REG, (1U << 19), 0U);
+    (void)mmio_rmw32(KPD_SCU_10C4_REG, 0U, (1U << 5) | (1U << 17) | (1U << 24));
 }
 
 static void kpd_emit_event(uint8_t key, uint8_t pressed, uint32_t mask) {
@@ -184,13 +165,12 @@ int kpd_init(void) {
 
     uint32_t pcl[4];
     for (uint32_t i = 0U; i < 4U; i++) {
-        uint32_t addr = KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[i].idx;
-        wr32(addr, (uint32_t)s_kpd_pins[i].mode0);
+        wr32(PCL_REG(s_kpd_pins[i].idx), (uint32_t)s_kpd_pins[i].mode0);
     }
     mmio_barrier();
-    udelay(50U);
+    platform_udelay(50U);
     for (uint32_t i = 0U; i < 4U; i++) {
-        pcl[i] = rd32(KPD_PCL_ARRAY + 4U * (uint32_t)s_kpd_pins[i].idx);
+        pcl[i] = rd32(PCL_REG(s_kpd_pins[i].idx));
     }
 
     s_last_mask = kpd_pressed_mask();

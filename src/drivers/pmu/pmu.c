@@ -24,7 +24,9 @@
 #define PMU_INT_OVP_SET    0x0040U
 #define PMU_INT_OVP_CLR    0x4000U
 
-#define PMU_SCU_ADC_PWR    0xE4A00220U /* CODE sub_4004FB38: |= 0x600 */
+#define PMU_SCU_ADC_PWR    (PMU_AFE_BASE + 0x220U) /* CODE sub_4004FB38: |= 0x600 */
+#define PMU_BAT_PCL_REG    PCL_REG(74U) /* PCL 0x90 (0xE4800148): bit9=0 present, 1 absent */
+#define PMU_BAT_PCL_ABSENT_BIT (1U << 9)
 #define PMU_ADC_BASE       0xE4400000U
 #define PMU_ADC_CLC        (PMU_ADC_BASE + 0x00U)
 #define PMU_ADC_GLOBCTR    (PMU_ADC_BASE + 0x10U)
@@ -337,6 +339,24 @@ void pmu_poll(void) {
     pmu_sample_vbat();
 }
 
+int pmu_battery_present(void) {
+#if defined(CATFISHOS_HOST_TEST) && !defined(CATFISHOS_HOST_MMIO_HOOK)
+    return 1;
+#else
+    return ((rd32(PMU_BAT_PCL_REG) & PMU_BAT_PCL_ABSENT_BIT) == 0U) ? 1 : 0;
+#endif
+}
+
+const char *pmu_chg_name(uint8_t charger_type) {
+    switch (charger_type) {
+    case PMU_CHG_USB: return "USB";
+    case PMU_CHG_TA:  return "TA";
+    case PMU_CHG_JIG: return "JIG";
+    case PMU_CHG_CAR: return "CAR";
+    default:          return "NONE";
+    }
+}
+
 void pmu_get_state(struct pmu_state *out) {
     if (out == NULL) {
         return;
@@ -365,17 +385,14 @@ int pmu_adc_read_raw(uint8_t ch, uint16_t *out_raw) {
     return PMU_OK;
 #else
     /* CODE sub_4004FB38: enable analog ADC supply bits in PMU SCU */
-    wr32(PMU_SCU_ADC_PWR, rd32(PMU_SCU_ADC_PWR) | 0x600U);
+    (void)mmio_rmw32(PMU_SCU_ADC_PWR, 0U, 0x600U);
 
     /* Enable ADC module clock (CLC: RMC=1, DISR=0) and wait DISS=0 */
-    wr32(PMU_ADC_CLC, 0x100U);
-    uint32_t spin = 0U;
-    while ((rd32(PMU_ADC_CLC) & 2U) != 0U) {
-        if (++spin >= PMU_ADC_SPIN_MAX) {
-            wr32(PMU_ADC_CLC, 3U);
-            return PMU_ERR_ADC_TIMEOUT;
-        }
+    if (soc_clc_enable(PMU_ADC_CLC, SOC_CLC_RMC1, PMU_ADC_SPIN_MAX) != 0) {
+        wr32(PMU_ADC_CLC, SOC_CLC_DISABLE);
+        return PMU_ERR_ADC_TIMEOUT;
     }
+    uint32_t spin = 0U;
 
     /* Configure input prescaler, global control, and request source 0 */
     uint32_t inp = rd32(PMU_ADC_INPCR0);
@@ -415,12 +432,7 @@ int pmu_adc_read_raw(uint8_t ch, uint16_t *out_raw) {
     wr32(PMU_ADC_GLOBCTR, rd32(PMU_ADC_GLOBCTR) & ~1U);
     wr32(PMU_ADC_GCR, rd32(PMU_ADC_GCR) & ~0x40000000U);
     wr32(PMU_ADC_RSPR0, rd32(PMU_ADC_RSPR0) & ~0x10000U);
-    wr32(PMU_ADC_CLC, 3U);
-    for (spin = 0U; spin < PMU_ADC_SPIN_MAX; spin++) {
-        if ((rd32(PMU_ADC_CLC) & 2U) != 0U) {
-            break;
-        }
-    }
+    (void)soc_clc_disable(PMU_ADC_CLC, PMU_ADC_SPIN_MAX);
     return rc;
 #endif
 }

@@ -355,67 +355,113 @@ size_t mm_dma_total_bytes(void) {
     return s_dma.total_bytes;
 }
 
-void mm_zero(void *dst, size_t len) {
-    uint8_t *d = (uint8_t *)dst;
-    while (len != 0U && (((uintptr_t)d) & 3U) != 0U) {
-        *d++ = 0U;
-        len--;
-    }
-    uint32_t *dw = (uint32_t *)d;
-    while (len >= 4U) {
-        *dw++ = 0U;
-        len -= 4U;
-    }
-    d = (uint8_t *)dw;
-    while (len != 0U) {
-        *d++ = 0U;
-        len--;
-    }
-}
-
-void mm_copy(void *dst, const void *src, size_t len) {
-    uint8_t *d = (uint8_t *)dst;
-    const uint8_t *s = (const uint8_t *)src;
-    while (len != 0U) {
-        *d++ = *s++;
-        len--;
-    }
-}
-
-#ifndef CATFISHOS_HOST_TEST
 #pragma GCC push_options
 #pragma GCC optimize("no-tree-loop-distribute-patterns")
-void *memset(void *dst, int c, size_t len) {
+static void mm_fill_bytes(void *dst, uint8_t v, size_t len) {
     uint8_t *d = (uint8_t *)dst;
-    uint8_t v = (uint8_t)c;
+    while (len != 0U && (((uintptr_t)d) & 3U) != 0U) {
+        *d++ = v;
+        len--;
+    }
+    if (len >= 4U) {
+        uint32_t w = (uint32_t)v * 0x01010101U;
+        uint32_t *dw = (uint32_t *)d;
+        while (len >= 16U) {
+            dw[0] = w;
+            dw[1] = w;
+            dw[2] = w;
+            dw[3] = w;
+            dw += 4;
+            len -= 16U;
+        }
+        while (len >= 4U) {
+            *dw++ = w;
+            len -= 4U;
+        }
+        d = (uint8_t *)dw;
+    }
     while (len != 0U) {
         *d++ = v;
         len--;
     }
-    return dst;
 }
 
-void *memcpy(void *dst, const void *src, size_t len) {
+static void mm_copy_fwd(void *dst, const void *src, size_t len) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
+    if (len >= 4U && ((((uintptr_t)d) ^ ((uintptr_t)s)) & 3U) == 0U) {
+        while (len != 0U && (((uintptr_t)d) & 3U) != 0U) {
+            *d++ = *s++;
+            len--;
+        }
+        uint32_t *dw = (uint32_t *)d;
+        const uint32_t *sw = (const uint32_t *)s;
+        while (len >= 16U) {
+            dw[0] = sw[0];
+            dw[1] = sw[1];
+            dw[2] = sw[2];
+            dw[3] = sw[3];
+            dw += 4;
+            sw += 4;
+            len -= 16U;
+        }
+        while (len >= 4U) {
+            *dw++ = *sw++;
+            len -= 4U;
+        }
+        d = (uint8_t *)dw;
+        s = (const uint8_t *)sw;
+    }
     while (len != 0U) {
         *d++ = *s++;
         len--;
     }
+}
+
+void mm_zero(void *dst, size_t len) {
+    mm_fill_bytes(dst, 0U, len);
+}
+
+void mm_copy(void *dst, const void *src, size_t len) {
+    mm_copy_fwd(dst, src, len);
+}
+
+#ifndef CATFISHOS_HOST_TEST
+void *memset(void *dst, int c, size_t len) {
+    mm_fill_bytes(dst, (uint8_t)c, len);
+    return dst;
+}
+
+void *memcpy(void *dst, const void *src, size_t len) {
+    mm_copy_fwd(dst, src, len);
     return dst;
 }
 
 void *memmove(void *dst, const void *src, size_t len) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
-    if (d <= s || d >= s + len) {
-        while (len != 0U) {
-            *d++ = *s++;
-            len--;
-        }
+    if (d == s || len == 0U) {
+        return dst;
+    }
+    if ((uintptr_t)d < (uintptr_t)s || (uintptr_t)(d - s) >= len) {
+        mm_copy_fwd(dst, src, len);
     } else {
         d += len;
         s += len;
+        if (len >= 4U && ((((uintptr_t)d) ^ ((uintptr_t)s)) & 3U) == 0U) {
+            while (len != 0U && (((uintptr_t)d) & 3U) != 0U) {
+                *--d = *--s;
+                len--;
+            }
+            uint32_t *dw = (uint32_t *)d;
+            const uint32_t *sw = (const uint32_t *)s;
+            while (len >= 4U) {
+                *--dw = *--sw;
+                len -= 4U;
+            }
+            d = (uint8_t *)dw;
+            s = (const uint8_t *)sw;
+        }
         while (len != 0U) {
             *--d = *--s;
             len--;
@@ -423,5 +469,5 @@ void *memmove(void *dst, const void *src, size_t len) {
     }
     return dst;
 }
-#pragma GCC pop_options
 #endif
+#pragma GCC pop_options

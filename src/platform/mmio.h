@@ -8,6 +8,7 @@
 #ifndef CATFISHOS_MMIO_H
 #define CATFISHOS_MMIO_H
 
+#include "arch_irq.h"
 #include <stdint.h>
 
 #define SCU_BASE        0xE4900000U /* SCU: boot status/reset cause/PLL (board.c in open_psi) */
@@ -23,6 +24,8 @@
                                      * corrected 2026-12-12: vendor
                                      * sub_401ECEB8 writes
                                      * 0xE4800000+4*idx+0x20, see lcd.c) */
+#define PCL_ARRAY_BASE  (USB_PHY_BASE + 0x20U) /* 0xE4800020 */
+#define PCL_REG(slot)   (PCL_ARRAY_BASE + 4U * (uint32_t)(slot))
 #define PMU_AFE_BASE    0xE4A00000U /* PMU/AFE block (USB PHY power/mux lives here) */
 #define LCD_DBI_BASE    0xE1000000U /* MIPI DBI controller; docs/LCD.md §1/§4
                                      * (vendor sub_4017C5C8) */
@@ -51,6 +54,18 @@ static inline void wr32(uint32_t addr, uint32_t val) {
 }
 #endif
 
+#ifdef CATFISHOS_HOST_MMIO_HOOK_16
+uint16_t host_mmio_rd16(uint32_t addr);
+void     host_mmio_wr16(uint32_t addr, uint16_t val);
+
+static inline uint16_t rd16(uint32_t addr) {
+    return host_mmio_rd16(addr);
+}
+
+static inline void wr16(uint32_t addr, uint16_t val) {
+    host_mmio_wr16(addr, val);
+}
+#else
 static inline uint16_t rd16(uint32_t addr) {
     return *(volatile uint16_t *)(uintptr_t)addr;
 }
@@ -58,6 +73,7 @@ static inline uint16_t rd16(uint32_t addr) {
 static inline void wr16(uint32_t addr, uint16_t val) {
     *(volatile uint16_t *)(uintptr_t)addr = val;
 }
+#endif
 
 static inline uint8_t rd8(uint32_t addr) {
     return *(volatile uint8_t *)(uintptr_t)addr;
@@ -70,6 +86,45 @@ static inline void wr8(uint32_t addr, uint8_t val) {
 /* Compiler barrier: keep MMIO accesses ordered relative to each other. */
 static inline void mmio_barrier(void) {
     __asm__ volatile ("" ::: "memory");
+}
+
+/* IRQ-safe 32-bit MMIO read-modify-write helper for shared control registers. */
+static inline uint32_t mmio_rmw32(uint32_t addr, uint32_t clear_mask, uint32_t set_mask) {
+    uint32_t flags = irq_save();
+    uint32_t v = (rd32(addr) & ~clear_mask) | set_mask;
+    wr32(addr, v);
+    mmio_barrier();
+    irq_restore(flags);
+    return v;
+}
+
+/* Infineon module CLC (Clock Control) common bits and helpers. */
+#define SOC_CLC_DISR     (1U << 0)
+#define SOC_CLC_DISS     (1U << 1)
+#define SOC_CLC_RMC_MASK (0xFFU << 8)
+#define SOC_CLC_RMC1     (1U << 8)
+#define SOC_CLC_DISABLE  (SOC_CLC_DISR | SOC_CLC_DISS)
+
+static inline int soc_clc_enable(uint32_t clc_addr, uint32_t val, uint32_t max_spins) {
+    wr32(clc_addr, val);
+    mmio_barrier();
+    for (uint32_t i = 0U; i < max_spins; i++) {
+        if ((rd32(clc_addr) & SOC_CLC_DISS) == 0U) {
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static inline int soc_clc_disable(uint32_t clc_addr, uint32_t max_spins) {
+    wr32(clc_addr, SOC_CLC_DISABLE);
+    mmio_barrier();
+    for (uint32_t i = 0U; i < max_spins; i++) {
+        if ((rd32(clc_addr) & SOC_CLC_DISS) != 0U) {
+            return 0;
+        }
+    }
+    return -1;
 }
 
 #define ITCM_VECTOR_BASE 0xFFFF0000U /* High exception vector table in ITCM (enabled by Boot ROM/PSI) */

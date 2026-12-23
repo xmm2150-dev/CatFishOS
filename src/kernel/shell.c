@@ -34,23 +34,17 @@
 #define SHELL_LINE_MAX    128U
 #define SHELL_MAX_TOKENS  20U
 #define SHELL_RD_MAX      32U
+#define SHELL_DSP_BASE      0xE3300000U
+#define SHELL_PMU_SYNC_BASE 0xE03000E0U
 
 static char   s_line_buf[SHELL_LINE_MAX];
 static size_t s_line_len;
 static int    s_line_overflow;
 
 #ifdef CATFISHOS_HOST_TEST
-extern uint32_t host_test_mmio_rd32(uint32_t addr);
-extern void     host_test_mmio_wr32(uint32_t addr, uint32_t val);
 extern uint32_t host_test_read_cpsr(void);
 extern uint32_t host_test_read_sctlr(void);
 
-static uint32_t shell_mmio_rd32(uint32_t addr) {
-    return host_test_mmio_rd32(addr);
-}
-static void shell_mmio_wr32(uint32_t addr, uint32_t val) {
-    host_test_mmio_wr32(addr, val);
-}
 static uint32_t shell_read_cpsr(void) {
     return host_test_read_cpsr();
 }
@@ -58,12 +52,6 @@ static uint32_t shell_read_sctlr(void) {
     return host_test_read_sctlr();
 }
 #else
-static uint32_t shell_mmio_rd32(uint32_t addr) {
-    return rd32(addr);
-}
-static void shell_mmio_wr32(uint32_t addr, uint32_t val) {
-    wr32(addr, val);
-}
 static uint32_t shell_read_cpsr(void) {
     uint32_t cpsr;
     __asm__ volatile ("mrs %0, cpsr" : "=r" (cpsr));
@@ -154,36 +142,16 @@ static int parse_u32_dec(const char *s, uint32_t *out) {
     return 0;
 }
 
-static int cmd_help(void) {
-    klogf("[SHELL] commands:\n");
-    klogf("  help                    - list commands\n");
-    klogf("  info                    - system summary (tick, cpu, mmu, heap, usb)\n");
-    klogf("  mmu                     - MMU/D-Cache state, TTBR0, CTR, key L1 entries\n");
-    klogf("  ipc                     - IPC dispatcher counters\n");
-    klogf("  ps [test]               - list threads or run live preempt/IPC/kfree test\n");
-    klogf("  usrtest                 - run USR32 SWI/IPC/fault isolation tests\n");
-    klogf("  icu [src]               - ICU global state or source 1..127 details\n");
-    klogf("  rtc                     - RTC / OSC32K clock and counters snapshot\n");
-    klogf("  kpd                     - KPD matrix, IRQ, and PCL/SCU snapshot\n");
-    klogf("  rd <hex_addr> [count]   - read 1..32 aligned 32-bit words\n");
-    klogf("  wr <hex_addr> <hex_val> - write one aligned 32-bit word\n");
-    klogf("  lcd bl <0..100>         - set LCD backlight percentage\n");
-    klogf("  lcd fill <rgb565_hex>   - fill LCD with 16-bit RGB565 color\n");
-    klogf("  lcd dma [test]          - GRA DMA status or full-frame benchmark\n");
-    klogf("  i2c <tsp|pmu>           - bus line state (SCL/SDA PCL regs)\n");
-    klogf("  i2c scan <tsp|pmu>      - probe 7-bit addresses 0x08..0x77\n");
-    klogf("  i2c rd <bus> <a> <r> <n>- read 1..16 bytes from 7-bit addr/reg\n");
-    klogf("  i2c wr <bus> <a> <b0> [b1] - write 1 or 2 bytes to 7-bit addr\n");
-    klogf("  tsp [pwr <0|1>|read]    - TSP status, VTOUCH control, or 10B read\n");
-    klogf("  pmu [regs|chg <on|off>|adc|ch <0..15>] - MAX8985 charger & VBAT ADC\n");
-    klogf("  fb clear | <text>       - clear or append line to fbcon\n");
-    klogf("  ui [0|1|gb|holo]        - toggle UI vs fbcon, or switch theme\n");
-    klogf("  pm [dim|sleep|wake|timeout <s> [dim_s]|dim <s>] - power & dim/sleep\n");
-    klogf("  audio [load|route|vol|mute|mic|beep|chime|loop|cmd|probe|stop] - DSP audio & mic\n");
-    klogf("  clk [26|208|test [ms]|dvfs <off|idle|sched>] - CPU clock & DVFS\n");
-    klogf("  log [level <err|info|dbg>|input <0|1>] - log verbosity & input trace\n");
-    return 0;
-}
+struct shell_cmd {
+    const char *name;
+    const char *usage;
+    const char *desc;
+    int (*fn)(int argc, char *argv[]);
+    uint8_t min_argc;
+    uint8_t max_argc;
+};
+
+static int cmd_help(int argc, char *argv[]);
 
 static int parse_i2c_bus(const char *name, enum i2c_bus *out) {
     if (str_eq(name, "tsp")) {
@@ -292,11 +260,11 @@ static int cmd_tsp(int argc, char *argv[]) {
               (unsigned)st.samples, (unsigned)st.i2c_errors,
               (unsigned)st.storm_masks, (unsigned)st.storm_masked);
         klogf("[SHELL] tsp int_pcl=%x eint_msk=%x eint_st=%x scu3c=%x scu500=%x icu30=%u\n",
-              (unsigned)shell_mmio_rd32(0xE4800048U),
-              (unsigned)shell_mmio_rd32(0xE4902100U),
-              (unsigned)shell_mmio_rd32(0xE4902104U),
-              (unsigned)shell_mmio_rd32(0xE490003CU),
-              (unsigned)shell_mmio_rd32(0xE4900500U),
+              (unsigned)rd32(PCL_REG(10U)),
+              (unsigned)rd32(SCU_BASE + 0x2100U),
+              (unsigned)rd32(SCU_BASE + 0x2104U),
+              (unsigned)rd32(SCU_BASE + 0x003CU),
+              (unsigned)rd32(SCU_BASE + 0x0500U),
               (unsigned)icu_dbg_hits[ICU_SRC_EINT9]);
         return 0;
     }
@@ -329,16 +297,6 @@ static int cmd_tsp(int argc, char *argv[]) {
     return -1;
 }
 
-static const char *pmu_chg_label(uint8_t t) {
-    switch (t) {
-    case PMU_CHG_USB: return "USB";
-    case PMU_CHG_TA:  return "TA";
-    case PMU_CHG_JIG: return "JIG";
-    case PMU_CHG_CAR: return "CAR";
-    default:          return "NONE";
-    }
-}
-
 static void pmu_print_status(void) {
     struct pmu_state st;
     pmu_get_state(&st);
@@ -348,7 +306,7 @@ static void pmu_print_status(void) {
     klogf("[SHELL] pmu ok=%u id=%x(chip=%x,ven=%u) bat=%u dev=%s(%x) chg=%s(uoff=%u) ch=%u vbat=%umV(raw=%u,ok=%u) cap=%u%% intr=%x\n",
           (unsigned)st.present, (unsigned)st.dev_id, (unsigned)st.chip_id,
           (unsigned)st.vendor, (unsigned)st.battery_ok,
-          pmu_chg_label(st.charger_type), (unsigned)st.dev_type_raw,
+          pmu_chg_name(st.charger_type), (unsigned)st.dev_type_raw,
           cstate, (unsigned)st.user_disabled, (unsigned)st.adc_ch,
           (unsigned)st.vbat_mv, (unsigned)st.vbat_raw, (unsigned)st.vbat_valid,
           (unsigned)st.battery_pct, (unsigned)st.last_intr);
@@ -416,7 +374,9 @@ static int cmd_pmu(int argc, char *argv[]) {
     return -1;
 }
 
-static int cmd_info(void) {
+static int cmd_info(int argc, char *argv[]) {
+    (void)argc;
+    (void)argv;
     struct ipc_stats st;
     ipc_get_stats(&st);
     uint32_t sctlr = shell_read_sctlr();
@@ -470,7 +430,9 @@ static int cmd_info(void) {
     return 0;
 }
 
-static int cmd_mmu(void) {
+static int cmd_mmu(int argc, char *argv[]) {
+    (void)argc;
+    (void)argv;
     uint32_t sctlr = shell_read_sctlr();
     klogf("[SHELL] mmu=%u dc=%u bp=%u ic=%u sctlr=%x ttbr0=%x ctr=%x\n",
           (unsigned)((sctlr & 1U) != 0U),
@@ -491,7 +453,9 @@ static int cmd_mmu(void) {
     return 0;
 }
 
-static int cmd_ipc(void) {
+static int cmd_ipc(int argc, char *argv[]) {
+    (void)argc;
+    (void)argv;
     struct ipc_stats st;
     ipc_get_stats(&st);
     klogf("[SHELL] ipc sent=%u isr=%u disp=%u drop=%u timers=%u wfi=%u\n",
@@ -548,14 +512,14 @@ static int cmd_rtc(int argc, char *argv[]) {
     rtc_read_counters(&sub, &sec);
     rtc_get_datetime(&yr, &mo, &dy, &wd, &hh, &mm, &ss);
     klogf("[SHELL] rtc clc=%x ctrl=%x stat=%x sub=%x sec=%u date=%u-%u-%u hms=%u:%u:%u raw28=%x raw2c=%x\n",
-          (unsigned)shell_mmio_rd32(RTC_BASE + 0x00U),
-          (unsigned)shell_mmio_rd32(RTC_BASE + 0x10U),
-          (unsigned)shell_mmio_rd32(RTC_BASE + 0x14U),
+          (unsigned)rd32(RTC_BASE + 0x00U),
+          (unsigned)rd32(RTC_BASE + 0x10U),
+          (unsigned)rd32(RTC_BASE + 0x14U),
           (unsigned)sub, (unsigned)sec,
           (unsigned)yr, (unsigned)mo, (unsigned)dy,
           (unsigned)hh, (unsigned)mm, (unsigned)ss,
-          (unsigned)shell_mmio_rd32(RTC_BASE + 0x28U),
-          (unsigned)shell_mmio_rd32(RTC_BASE + 0x2CU));
+          (unsigned)rd32(RTC_BASE + 0x28U),
+          (unsigned)rd32(RTC_BASE + 0x2CU));
     return 0;
 }
 
@@ -568,26 +532,26 @@ static int cmd_kpd(int argc, char *argv[]) {
     uint32_t lo = 0U, hi = 0U;
     kpd_read_raw(&lo, &hi);
     klogf("[SHELL] kpd id=%x ctrl=%x mis=%x imsc=%x scan=%x,%x mask=%x irq=%u drop=%u\n",
-          (unsigned)shell_mmio_rd32(KPD_BASE + 0x08U),
-          (unsigned)shell_mmio_rd32(KPD_BASE + 0x10U),
-          (unsigned)shell_mmio_rd32(KPD_BASE + 0x88U),
-          (unsigned)shell_mmio_rd32(KPD_BASE + 0x84U),
+          (unsigned)rd32(KPD_BASE + 0x08U),
+          (unsigned)rd32(KPD_BASE + 0x10U),
+          (unsigned)rd32(KPD_BASE + 0x88U),
+          (unsigned)rd32(KPD_BASE + 0x84U),
           (unsigned)lo,
           (unsigned)hi,
           (unsigned)kpd_pressed_mask(),
           (unsigned)kpd_irq_count(),
           (unsigned)kpd_dropped_events());
     klogf("[SHELL] kpd pcl=%x,%x,%x,%x scu 10a0=%x 10b0=%x 10b4=%x 10b8=%x 10c0=%x 10c4=%x\n",
-          (unsigned)shell_mmio_rd32(USB_PHY_BASE + 0x20U + 0U * 4U),
-          (unsigned)shell_mmio_rd32(USB_PHY_BASE + 0x20U + 1U * 4U),
-          (unsigned)shell_mmio_rd32(USB_PHY_BASE + 0x20U + 6U * 4U),
-          (unsigned)shell_mmio_rd32(USB_PHY_BASE + 0x20U + 7U * 4U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10A0U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B4U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B8U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C0U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C4U));
+          (unsigned)rd32(PCL_REG(0U)),
+          (unsigned)rd32(PCL_REG(1U)),
+          (unsigned)rd32(PCL_REG(6U)),
+          (unsigned)rd32(PCL_REG(7U)),
+          (unsigned)rd32(SCU_BASE + 0x10A0U),
+          (unsigned)rd32(SCU_BASE + 0x10B0U),
+          (unsigned)rd32(SCU_BASE + 0x10B4U),
+          (unsigned)rd32(SCU_BASE + 0x10B8U),
+          (unsigned)rd32(SCU_BASE + 0x10C0U),
+          (unsigned)rd32(SCU_BASE + 0x10C4U));
     return 0;
 }
 
@@ -621,7 +585,7 @@ static int cmd_rd(int argc, char *argv[]) {
         klogf("%s:", abuf);
         uint32_t n = ((count - i) > 4U) ? 4U : (count - i);
         for (uint32_t j = 0U; j < n; j++) {
-            uint32_t val = shell_mmio_rd32(row_addr + j * 4U);
+            uint32_t val = rd32(row_addr + j * 4U);
             fmt_hex32(vbuf, val);
             klogf(" %s", vbuf);
         }
@@ -645,9 +609,9 @@ static int cmd_wr(int argc, char *argv[]) {
         klogf("[SHELL] err: invalid hex val\n");
         return -1;
     }
-    uint32_t before = shell_mmio_rd32(addr);
-    shell_mmio_wr32(addr, val);
-    uint32_t after = shell_mmio_rd32(addr);
+    uint32_t before = rd32(addr);
+    wr32(addr, val);
+    uint32_t after = rd32(addr);
     char abuf[9], bbuf[9], nbuf[9];
     fmt_hex32(abuf, addr);
     fmt_hex32(bbuf, before);
@@ -673,9 +637,9 @@ static int cmd_lcd(int argc, char *argv[]) {
                 lcd_get_dma_stats(&dcc_irq, &dcc_wfi, &dcc_en);
                 klogf("[SHELL] lcd dma test: rc=%d dt=%uus (%ufps) stat=%x c0=%x b4=%x irq=%u(%d) wfi=%u\n",
                       rc, (unsigned)dt_us, (unsigned)fps,
-                      (unsigned)shell_mmio_rd32(0xE1000038U),
-                      (unsigned)shell_mmio_rd32(0xE10000C0U),
-                      (unsigned)shell_mmio_rd32(0xE10000B4U),
+                      (unsigned)rd32(LCD_DBI_BASE + 0x38U),
+                      (unsigned)rd32(LCD_DBI_BASE + 0xC0U),
+                      (unsigned)rd32(LCD_DBI_BASE + 0xB4U),
                       (unsigned)dcc_irq, dcc_en, (unsigned)dcc_wfi);
                 return (rc == LCD_OK) ? 0 : -1;
             }
@@ -684,9 +648,9 @@ static int cmd_lcd(int argc, char *argv[]) {
         }
         lcd_get_dma_stats(&dcc_irq, &dcc_wfi, &dcc_en);
         klogf("[SHELL] lcd dma=on stat=%x c0=%x b4=%x irq=%u(%d) wfi=%u\n",
-              (unsigned)shell_mmio_rd32(0xE1000038U),
-              (unsigned)shell_mmio_rd32(0xE10000C0U),
-              (unsigned)shell_mmio_rd32(0xE10000B4U),
+              (unsigned)rd32(LCD_DBI_BASE + 0x38U),
+              (unsigned)rd32(LCD_DBI_BASE + 0xC0U),
+              (unsigned)rd32(LCD_DBI_BASE + 0xB4U),
               (unsigned)dcc_irq, dcc_en, (unsigned)dcc_wfi);
         return 0;
     }
@@ -926,9 +890,9 @@ static int cmd_clk(int argc, char *argv[]) {
               (unsigned)time_scu_cpu_khz(),
               (unsigned)cal,
               dvfs_mode_name(time_get_dvfs_mode()),
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10A0U),
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U),
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C8U));
+              (unsigned)rd32(SCU_BASE + 0x10A0U),
+              (unsigned)rd32(SCU_BASE + 0x10B0U),
+              (unsigned)rd32(SCU_BASE + 0x10C8U));
         return 0;
     }
     if (argc == 2 && str_eq(argv[1], "26")) {
@@ -936,7 +900,7 @@ static int cmd_clk(int argc, char *argv[]) {
         uint32_t cal = time_measure_cpu_khz();
         klogf("[SHELL] clk -> 26MHz scu=%ukHz cal=%ukHz 10b0=%x\n",
               (unsigned)time_scu_cpu_khz(), (unsigned)cal,
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U));
+              (unsigned)rd32(SCU_BASE + 0x10B0U));
         return 0;
     }
     if (argc == 2 && str_eq(argv[1], "208")) {
@@ -944,7 +908,7 @@ static int cmd_clk(int argc, char *argv[]) {
         uint32_t cal = time_measure_cpu_khz();
         klogf("[SHELL] clk -> 208MHz scu=%ukHz cal=%ukHz 10b0=%x\n",
               (unsigned)time_scu_cpu_khz(), (unsigned)cal,
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U));
+              (unsigned)rd32(SCU_BASE + 0x10B0U));
         return 0;
     }
     if ((argc == 2 || argc == 3) && str_eq(argv[1], "test")) {
@@ -956,7 +920,7 @@ static int cmd_clk(int argc, char *argv[]) {
         uint32_t up0 = uptime_ms();
         (void)time_set_cpu_26m(1);
         uint32_t cal26 = time_measure_cpu_khz();
-        uint32_t b10_26 = shell_mmio_rd32(SCU_BASE + 0x10B0U);
+        uint32_t b10_26 = rd32(SCU_BASE + 0x10B0U);
         udelay(ms * 1000U);
         (void)time_set_cpu_26m(0);
         uint32_t cal208 = time_measure_cpu_khz();
@@ -1040,6 +1004,23 @@ static const char *audio_mic_name(uint8_t m) {
     }
 }
 
+static void audio_print_scu_line(const char *extra_fmt, uint32_t extra_a,
+                                 uint32_t extra_b, uint32_t extra_c) {
+    klogf("[SHELL] audio_scu rst=%x 10a0=%x 10b0=%x 10b4=%x 10b8=%x 10bc=%x "
+          "10c0=%x 20a8=%x 20b0=%x 20b4=%x",
+          (unsigned)rd32(SCU_BASE + 0x0018U),
+          (unsigned)rd32(SCU_BASE + 0x10A0U),
+          (unsigned)rd32(SCU_BASE + 0x10B0U),
+          (unsigned)rd32(SCU_BASE + 0x10B4U),
+          (unsigned)rd32(SCU_BASE + 0x10B8U),
+          (unsigned)rd32(SCU_BASE + 0x10BCU),
+          (unsigned)rd32(SCU_BASE + 0x10C0U),
+          (unsigned)rd32(SCU_BASE + 0x20A8U),
+          (unsigned)rd32(SCU_BASE + 0x20B0U),
+          (unsigned)rd32(SCU_BASE + 0x20B4U));
+    klogf(extra_fmt, (unsigned)extra_a, (unsigned)extra_b, (unsigned)extra_c);
+}
+
 static void audio_print_status(void) {
     struct audio_state st;
     audio_get_state(&st);
@@ -1056,19 +1037,8 @@ static void audio_print_status(void) {
           (unsigned)st.dsp_irqs, (unsigned)st.cmd_count, (unsigned)st.cmd_errors,
           (unsigned)st.fail_stage, (unsigned)st.fail_detail, (unsigned)st.last_d2a_stat);
     if (st.fail_stage == 1U) {
-        klogf("[SHELL] audio_scu rst=%x 10a0=%x 10b0=%x 10b4=%x 10b8=%x 10c0=%x "
-              "20a8=%x 20b0=%x 20b4=%x dsp0=%x probe=%x\n",
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x0018U),
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10A0U),
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U),
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B4U),
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B8U),
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C0U),
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x20A8U),
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x20B0U),
-              (unsigned)shell_mmio_rd32(SCU_BASE + 0x20B4U),
-              (unsigned)shell_mmio_rd32(0xE3300000U),
-              (unsigned)st.fail_ram_probe);
+        audio_print_scu_line(" dsp0=%x probe=%x (r=%x)\n",
+                             rd32(SHELL_DSP_BASE), st.fail_ram_probe, 0U);
     }
 }
 
@@ -1078,18 +1048,18 @@ static void audio_print_dbg(void) {
     audio_print_status();
     klogf("[SHELL] audio_hw dsp_ctrl=%x d2a=%x pcm_stat=%x/%x 10c0=%x 2100=%x 2104=%x "
           "pmu=%x/%x/%x/%x pcl9=%x\n",
-          (unsigned)shell_mmio_rd32(0xE3300000U),
-          (unsigned)shell_mmio_rd32(0xE3300018U),
-          (unsigned)(shell_mmio_rd32(0xE3302748U) >> 16),
-          (unsigned)(shell_mmio_rd32(0xE330274CU) & 0xFFFFU),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10C0U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x2100U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x2104U),
-          (unsigned)shell_mmio_rd32(0xE4A00220U),
-          (unsigned)shell_mmio_rd32(0xE4A00224U),
-          (unsigned)shell_mmio_rd32(0xE4A00228U),
-          (unsigned)shell_mmio_rd32(0xE4A0022CU),
-          (unsigned)shell_mmio_rd32(0xE4800044U));
+          (unsigned)rd32(SHELL_DSP_BASE + 0x0000U),
+          (unsigned)rd32(SHELL_DSP_BASE + 0x0018U),
+          (unsigned)(rd32(SHELL_DSP_BASE + 0x2748U) >> 16),
+          (unsigned)(rd32(SHELL_DSP_BASE + 0x274CU) & 0xFFFFU),
+          (unsigned)rd32(SCU_BASE + 0x10C0U),
+          (unsigned)rd32(SCU_BASE + 0x2100U),
+          (unsigned)rd32(SCU_BASE + 0x2104U),
+          (unsigned)rd32(PMU_AFE_BASE + 0x220U),
+          (unsigned)rd32(PMU_AFE_BASE + 0x224U),
+          (unsigned)rd32(PMU_AFE_BASE + 0x228U),
+          (unsigned)rd32(PMU_AFE_BASE + 0x22CU),
+          (unsigned)rd32(PCL_REG(9U)));
     klogf("[SHELL] audio_icu g=%u thr=%u m1=%x p36..41=%u/%u/%u/%u hits=%u/%u/%u/%u\n",
           (unsigned)icu_read_global(),
           (unsigned)icu_read_threshold(),
@@ -1116,27 +1086,19 @@ static void audio_print_dbg(void) {
           dbg.cmd35[0], dbg.cmd35[1],
           dbg.cmd58[0], dbg.cmd58[1], dbg.cmd58[2], dbg.cmd58[3], dbg.cmd58[4], dbg.cmd58[5],
           dbg.cmd59[0], dbg.cmd59[1], dbg.cmd59[2]);
-    klogf("[SHELL] audio_scu rst=%x 10a0=%x 10b0=%x 10b4=%x 10b8=%x 10bc=%x 20a8=%x 20b0=%x psync=%x/%x/%x\n",
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x0018U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10A0U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B0U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B4U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10B8U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x10BCU),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x20A8U),
-          (unsigned)shell_mmio_rd32(SCU_BASE + 0x20B0U),
-          (unsigned)shell_mmio_rd32(0xE03000E0U),
-          (unsigned)shell_mmio_rd32(0xE03000E4U),
-          (unsigned)shell_mmio_rd32(0xE03000E8U));
+    audio_print_scu_line(" psync=%x/%x/%x\n",
+                         rd32(SHELL_PMU_SYNC_BASE + 0x00U),
+                         rd32(SHELL_PMU_SYNC_BASE + 0x04U),
+                         rd32(SHELL_PMU_SYNC_BASE + 0x08U));
     klogf("[SHELL] pcm_rx0=%x,%x,%x,%x pcm_tx0=%x,%x,%x,%x\n",
-          (unsigned)(shell_mmio_rd32(0xE3301BE4U) >> 16),
-          (unsigned)(shell_mmio_rd32(0xE3301BE8U) & 0xFFFFU),
-          (unsigned)(shell_mmio_rd32(0xE3301BE8U) >> 16),
-          (unsigned)(shell_mmio_rd32(0xE3301BECU) & 0xFFFFU),
-          (unsigned)(shell_mmio_rd32(0xE3302224U) >> 16),
-          (unsigned)(shell_mmio_rd32(0xE3302228U) & 0xFFFFU),
-          (unsigned)(shell_mmio_rd32(0xE3302228U) >> 16),
-          (unsigned)(shell_mmio_rd32(0xE330222CU) & 0xFFFFU));
+          (unsigned)(rd32(SHELL_DSP_BASE + 0x1BE4U) >> 16),
+          (unsigned)(rd32(SHELL_DSP_BASE + 0x1BE8U) & 0xFFFFU),
+          (unsigned)(rd32(SHELL_DSP_BASE + 0x1BE8U) >> 16),
+          (unsigned)(rd32(SHELL_DSP_BASE + 0x1BECU) & 0xFFFFU),
+          (unsigned)(rd32(SHELL_DSP_BASE + 0x2224U) >> 16),
+          (unsigned)(rd32(SHELL_DSP_BASE + 0x2228U) & 0xFFFFU),
+          (unsigned)(rd32(SHELL_DSP_BASE + 0x2228U) >> 16),
+          (unsigned)(rd32(SHELL_DSP_BASE + 0x222CU) & 0xFFFFU));
 }
 
 static int cmd_audio(int argc, char *argv[]) {
@@ -1294,41 +1256,54 @@ static int cmd_audio(int argc, char *argv[]) {
               (unsigned)cmd_id, (unsigned)n, rc);
         return (rc == AUDIO_OK) ? 0 : -1;
     }
-    if (argc == 3 && str_eq(argv[1], "probe")) {
-        if (str_eq(argv[2], "tone")) {
-            int rc = audio_probe_start(AUDIO_PROBE_TONE);
-            klogf("[SHELL] audio probe tone rc=%d\n", rc);
-            if (rc == AUDIO_OK) {
-                klogf("[SHELL] listen: note first step (0..5, 1.5s/step; step 5 = PCM 1kHz) where beep is heard\n");
-            }
-            return (rc == AUDIO_OK) ? 0 : -1;
-        }
-        if (str_eq(argv[2], "mic")) {
-            int rc = audio_probe_start(AUDIO_PROBE_MIC);
-            klogf("[SHELL] audio probe mic rc=%d\n", rc);
-            if (rc == AUDIO_OK) {
-                klogf("[SHELL] speak/tap mic ~5s (steps 0..4, step 3 = sidetone); results in [AUDIO] probe mic res\n");
-            }
-            return (rc == AUDIO_OK) ? 0 : -1;
-        }
-        if (str_eq(argv[2], "stop")) {
-            audio_probe_stop();
-            klogf("[SHELL] audio probe stop rc=0\n");
-            return 0;
-        }
-        klogf("[SHELL] err: usage: audio probe <tone|mic|stop>\n");
-        return -1;
-    }
     if (argc == 2 && str_eq(argv[1], "stop")) {
         audio_stop_all();
         klogf("[SHELL] audio stopped\n");
         return 0;
     }
-    klogf("[SHELL] err: usage: audio [status|dbg|load|route|vol|mute|beep|chime|mic|loop|cmd|probe|stop]\n");
+    klogf("[SHELL] err: usage: audio [status|dbg|load|route|vol|mute|beep|chime|mic|loop|cmd|stop]\n");
     return -1;
 }
 
-static int cmd_tsp(int argc, char *argv[]);
+static int cmd_usrtest(int argc, char *argv[]) {
+    (void)argc;
+    (void)argv;
+    return usrtest_run();
+}
+
+static const struct shell_cmd s_cmds[] = {
+    { "help",    "help",                                        "list commands",                                   cmd_help,    1U, 1U },
+    { "info",    "info",                                        "system summary (tick, cpu, mmu, heap, usb)",      cmd_info,    1U, 1U },
+    { "mmu",     "mmu",                                         "MMU/D-Cache state, TTBR0, CTR, key L1 entries",   cmd_mmu,     1U, 1U },
+    { "ipc",     "ipc",                                         "IPC dispatcher counters",                         cmd_ipc,     1U, 1U },
+    { "ps",      "ps [test]",                                   "list threads or run live preempt/IPC/kfree test", cmd_ps,      1U, 2U },
+    { "usrtest", "usrtest",                                     "run USR32 SWI/IPC/fault isolation tests",         cmd_usrtest, 1U, 1U },
+    { "icu",     "icu [src]",                                   "ICU global state or source 1..127 details",       cmd_icu,     1U, 2U },
+    { "rtc",     "rtc",                                         "RTC / OSC32K clock and counters snapshot",        cmd_rtc,     1U, 1U },
+    { "kpd",     "kpd",                                         "KPD matrix, IRQ, and PCL/SCU snapshot",           cmd_kpd,     1U, 1U },
+    { "rd",      "rd <hex_addr> [1..32]",                       "read 1..32 aligned 32-bit words",                 cmd_rd,      2U, 3U },
+    { "wr",      "wr <hex_addr> <hex_val>",                     "write one aligned 32-bit word",                   cmd_wr,      3U, 3U },
+    { "lcd",     "lcd bl <0..100>|fill <hex>|dma [test]",       "LCD backlight, fill, and GRA DMA stats",          cmd_lcd,     2U, 3U },
+    { "i2c",     "i2c <bus>|scan <bus>|rd ...|wr ...",          "I2C line state, scan, read, and write",           cmd_i2c,     2U, 6U },
+    { "tsp",     "tsp [pwr <0|1>|read]",                        "TSP status, VTOUCH control, or 10B read",         cmd_tsp,     1U, 3U },
+    { "pmu",     "pmu [status|regs|chg <on|off>|adc|ch <0..15>]", "MAX8985 charger & VBAT ADC",                  cmd_pmu,     1U, 3U },
+    { "ui",      "ui [0|1|gb|holo]",                            "toggle UI vs fbcon, or switch theme",             cmd_ui,      1U, 2U },
+    { "pm",      "pm [dim|sleep|wake|timeout <s> [d]|dim <s>]", "power state & auto dim/sleep timers",             cmd_pm,      1U, 4U },
+    { "audio",   "audio [status|dbg|load|route|vol|mute|beep|chime|mic|loop|cmd|stop]", "DSP audio & mic",       cmd_audio,   1U, SHELL_MAX_TOKENS },
+    { "clk",     "clk [26|208|test [ms]|dvfs <off|idle|sched>]", "CPU clock & DVFS",                             cmd_clk,     1U, 3U },
+    { "log",     "log [level <err|info|dbg>|input <0|1>]",      "log verbosity & input trace",                     cmd_log,     1U, 3U },
+};
+
+static int cmd_help(int argc, char *argv[]) {
+    (void)argc;
+    (void)argv;
+    klogf("[SHELL] commands:\n");
+    for (size_t i = 0U; i < sizeof(s_cmds) / sizeof(s_cmds[0]); i++) {
+        klogf("  %-24s - %s\n", s_cmds[i].usage, s_cmds[i].desc);
+    }
+    klogf("  %-24s - %s\n", "fb clear | <text>", "clear or append line to fbcon");
+    return 0;
+}
 
 int shell_exec_line(const char *line) {
     if (line == NULL) {
@@ -1381,65 +1356,14 @@ int shell_exec_line(const char *line) {
     if (argc == 0) {
         return 0;
     }
-    if (str_eq(argv[0], "help")) {
-        return (argc == 1) ? cmd_help() : (klogf("[SHELL] err: usage: help\n"), -1);
-    }
-    if (str_eq(argv[0], "info")) {
-        return (argc == 1) ? cmd_info() : (klogf("[SHELL] err: usage: info\n"), -1);
-    }
-    if (str_eq(argv[0], "mmu")) {
-        return (argc == 1) ? cmd_mmu() : (klogf("[SHELL] err: usage: mmu\n"), -1);
-    }
-    if (str_eq(argv[0], "ipc")) {
-        return (argc == 1) ? cmd_ipc() : (klogf("[SHELL] err: usage: ipc\n"), -1);
-    }
-    if (str_eq(argv[0], "icu")) {
-        return cmd_icu(argc, argv);
-    }
-    if (str_eq(argv[0], "rtc")) {
-        return cmd_rtc(argc, argv);
-    }
-    if (str_eq(argv[0], "kpd")) {
-        return cmd_kpd(argc, argv);
-    }
-    if (str_eq(argv[0], "rd")) {
-        return cmd_rd(argc, argv);
-    }
-    if (str_eq(argv[0], "wr")) {
-        return cmd_wr(argc, argv);
-    }
-    if (str_eq(argv[0], "lcd")) {
-        return cmd_lcd(argc, argv);
-    }
-    if (str_eq(argv[0], "i2c")) {
-        return cmd_i2c(argc, argv);
-    }
-    if (str_eq(argv[0], "tsp")) {
-        return cmd_tsp(argc, argv);
-    }
-    if (str_eq(argv[0], "pmu")) {
-        return cmd_pmu(argc, argv);
-    }
-    if (str_eq(argv[0], "ui")) {
-        return cmd_ui(argc, argv);
-    }
-    if (str_eq(argv[0], "pm")) {
-        return cmd_pm(argc, argv);
-    }
-    if (str_eq(argv[0], "audio")) {
-        return cmd_audio(argc, argv);
-    }
-    if (str_eq(argv[0], "clk")) {
-        return cmd_clk(argc, argv);
-    }
-    if (str_eq(argv[0], "log")) {
-        return cmd_log(argc, argv);
-    }
-    if (str_eq(argv[0], "ps")) {
-        return cmd_ps(argc, argv);
-    }
-    if (str_eq(argv[0], "usrtest")) {
-        return (argc == 1) ? usrtest_run() : (klogf("[SHELL] err: usage: usrtest\n"), -1);
+    for (size_t i = 0U; i < sizeof(s_cmds) / sizeof(s_cmds[0]); i++) {
+        if (str_eq(argv[0], s_cmds[i].name)) {
+            if (argc < (int)s_cmds[i].min_argc || argc > (int)s_cmds[i].max_argc) {
+                klogf("[SHELL] err: usage: %s\n", s_cmds[i].usage);
+                return -1;
+            }
+            return s_cmds[i].fn(argc, argv);
+        }
     }
 
     klogf("[SHELL] unknown command '%s' (try 'help')\n", argv[0]);

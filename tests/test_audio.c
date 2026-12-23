@@ -118,7 +118,7 @@ static void reset_hw_mocks(void) {
     g_nand_max_blk = 0U;
 }
 
-static uint32_t mock_rd32(uint32_t addr) {
+uint32_t host_mmio_rd32(uint32_t addr) {
     switch (addr) {
     case SCU_RST_CTRL:   return g_scu_18;
     case SCU_DSP_IRQ0:   return g_scu_30;
@@ -145,7 +145,7 @@ static uint32_t mock_rd32(uint32_t addr) {
     }
 }
 
-static void mock_wr32(uint32_t addr, uint32_t val) {
+void host_mmio_wr32(uint32_t addr, uint32_t val) {
     switch (addr) {
     case SCU_RST_CTRL:
         g_scu_18 = val;
@@ -221,7 +221,7 @@ static void mock_wr32(uint32_t addr, uint32_t val) {
     }
 }
 
-static uint16_t mock_rd16(uint32_t addr) {
+uint16_t host_mmio_rd16(uint32_t addr) {
     assert(addr >= DSP_BASE + 0x1000U); /* 0xE3300000..0x001C must use 32-bit AHB */
     if (addr >= DSP_BASE && addr < DSP_BASE + 0x3000U) {
         return g_dsp_ram[(addr - DSP_BASE) >> 1];
@@ -229,7 +229,7 @@ static uint16_t mock_rd16(uint32_t addr) {
     return 0U;
 }
 
-static void mock_wr16(uint32_t addr, uint16_t val) {
+void host_mmio_wr16(uint32_t addr, uint16_t val) {
     assert(addr >= DSP_BASE + 0x1000U); /* 0xE3300000..0x001C must use 32-bit AHB */
     if (addr >= DSP_BASE && addr < DSP_BASE + 0x3000U) {
         g_dsp_ram[(addr - DSP_BASE) >> 1] = val;
@@ -420,8 +420,7 @@ int main(void) {
     /* 4. Embedded 12,366-byte TeakLite DSP v3 boot + tone + PCM + mic loopback */
     reset_hw_mocks();
     audio_host_reset();
-    audio_host_set_io(mock_rd32, mock_wr32, mock_rd16, mock_wr16);
-    static const struct audio_ops ops = { noop_ms, noop_us, test_on_evt, test_log };
+    static const struct audio_ops ops = { noop_ms, noop_us, test_on_evt, test_log, NULL, NULL };
     audio_set_ops(&ops);
 
     assert(audio_init() == AUDIO_OK);
@@ -499,13 +498,24 @@ int main(void) {
     audio_get_debug(&adbg);
     assert(adbg.cmd20[0] == 2U);
 
-    /* Poll countdown completes 20 ms tone cleanly */
+    /* Poll countdown completes 20 ms tone cleanly (both 5 ms and 4 ms ticks) */
     for (int i = 0; i < 4; i++) {
-        audio_poll_5ms();
+        audio_tick(5U);
     }
     audio_get_state(&st);
     assert(st.tone_active == 0U && g_evt_tone_done == 1U);
     assert(g_pcl_ear_amp == 0x0500U);
+
+    g_evt_tone_done = 0U;
+    assert(audio_tone_start(440U, 0U, 20U, 80U) == AUDIO_OK);
+    for (int i = 0; i < 4; i++) {
+        audio_tick(4U);
+        audio_get_state(&st);
+        assert(st.tone_active == 1U && st.tone_ms_left == (uint16_t)(20U - (i + 1) * 4));
+    }
+    audio_tick(4U);
+    audio_get_state(&st);
+    assert(st.tone_active == 0U && g_evt_tone_done == 1U);
 
     /* Chime playback populates TX ring and streams frames to DSP_PCM_TX_BUF */
     assert(audio_set_route(AUDIO_ROUTE_SPK) == AUDIO_OK);
@@ -515,7 +525,7 @@ int main(void) {
     audio_get_debug(&adbg);
     assert(adbg.cmd28[0] == 1U && adbg.cmd28[6] == 0x7FFFU && adbg.cmd35[1] == 0x2000U);
     for (int i = 0; i < 6; i++) {
-        audio_poll_5ms();
+        audio_tick(5U);
     }
     audio_get_state(&st);
     assert(st.tx_frames == 6U);
@@ -533,7 +543,7 @@ int main(void) {
            adbg.cmd32[0] == 1U && adbg.cmd32[1] == 0x7FFFU && adbg.cmd32[2] == 0U &&
            adbg.cmd32[10] == 0U &&
            adbg.cmd35[0] == 0x2000U && adbg.cmd35[1] == 0U && adbg.cmd34[6] > 0U);
-    audio_poll_5ms();
+    audio_tick(5U);
     audio_get_state(&st);
     assert(st.rx_frames == 1U);
     assert(st.mic_rms_q15 >= 7000U && st.mic_peak_q15 >= 7500U);
@@ -575,40 +585,11 @@ int main(void) {
     assert(st.tx_frames == tx0 + 1U && st.rx_frames == rx0 + 1U);
     audio_stop_all();
 
-    /* 4b. On-device TONE & MIC routing probes + raw DSP command API */
+    /* 4b. Raw DSP command API */
     reset_hw_mocks();
     audio_host_reset();
-    audio_host_set_io(mock_rd32, mock_wr32, mock_rd16, mock_wr16);
     audio_set_ops(&ops);
     assert(audio_init() == AUDIO_OK);
-
-    assert(audio_probe_start(AUDIO_PROBE_TONE) == AUDIO_OK);
-    assert(audio_probe_active() == 1U);
-    for (int i = 0; i < 6 * 300 + 20; i++) {
-        audio_poll_5ms();
-    }
-    assert(audio_probe_active() == 0U);
-    audio_get_state(&st);
-    assert(st.tone_active == 0U && st.pcm_tx_active == 0U);
-    assert(cmd_hist_contains(DSP_CMD_MIX_DAC) && cmd_hist_contains(DSP_CMD_MIX_68) &&
-           cmd_hist_contains(DSP_CMD_GAIN_BLK1) && cmd_hist_contains(DSP_CMD_FILTER_GAIN) &&
-           cmd_hist_contains(DSP_CMD_TONE_START) && cmd_hist_contains(DSP_CMD_PCM_CFG));
-    assert(!cmd_hist_contains(DSP_CMD_PATH_A) && !cmd_hist_contains(DSP_CMD_PATH_TONE));
-
-    for (uint32_t i = 0U; i < AUDIO_PCM_FRAME_SAMPLES; i++) {
-        g_dsp_ram[((DSP_PCM_RX_BUF - DSP_BASE) >> 1) + i] =
-            (uint16_t)(int16_t)((i & 1U) ? 8000 : -8000);
-    }
-    assert(audio_probe_start(AUDIO_PROBE_MIC) == AUDIO_OK);
-    assert(audio_probe_active() == 1U);
-    for (int i = 0; i < 5 * 200 + 20; i++) {
-        audio_poll_5ms();
-    }
-    assert(audio_probe_active() == 0U);
-    assert(cmd_hist_contains(DSP_CMD_PCM_CTRL) && cmd_hist_contains(DSP_CMD_MIX_68) &&
-           cmd_hist_contains(DSP_CMD_FILTER_GAIN));
-    assert(g_dsp_last_ramp == 22937U);
-    assert(g_log_cnt > 0U && g_log_mic_res_nz > 0U);
 
     uint16_t raw_arg[1] = { 1U };
     assert(audio_dsp_raw_cmd(DSP_CMD_PATH_TONE, raw_arg, 1U) == AUDIO_OK);
@@ -617,7 +598,6 @@ int main(void) {
     /* 5. Read-only OneNAND part_3 path & bounded fallback scan check */
     reset_hw_mocks();
     audio_host_reset();
-    audio_host_set_io(mock_rd32, mock_wr32, mock_rd16, mock_wr16);
     audio_host_set_nand_reader(mock_nand_read);
     place_nand_stream(AUDIO_DSP_V3_BLOCK, AUDIO_DSP_V3_PAGE, AUDIO_DSP_V3_OFFSET, fw, fw_len);
     uint8_t tbl_raw[DSP_FILTER_TBL_WORDS * 2U];
@@ -638,7 +618,6 @@ int main(void) {
 
     reset_hw_mocks();
     audio_host_reset();
-    audio_host_set_io(mock_rd32, mock_wr32, mock_rd16, mock_wr16);
     audio_host_set_nand_reader(mock_nand_read);
     place_nand_stream(15U, 2U, 2040U, fw, fw_len); /* Split across page 2 -> page 3! */
     assert(audio_init_nand() == AUDIO_OK);
@@ -647,12 +626,12 @@ int main(void) {
     /* 6. Stage-1 Boot ID timeout must capture shared-RAM R/W probe telemetry cleanly */
     reset_hw_mocks();
     audio_host_reset();
-    audio_host_set_io(mock_rd32, mock_wr32, mock_rd16, mock_wr16);
     g_dsp_suppress_boot_id = 1U;
     assert(audio_boot_dsp(fw, fw_len, NULL, 0U) == AUDIO_ERR_TIMEOUT);
     audio_get_state(&st);
     assert(st.fail_stage == 1U && st.dsp_id == 0U && st.fail_ram_probe == 0xA55AU);
 
+    audio_host_reset();
     printf("[PASS] test_audio (nand_reads=%u, max_blk=%u, cmds=%u)\n",
            (unsigned)g_nand_reads, (unsigned)g_nand_max_blk, (unsigned)g_dsp_cmd_cnt);
     return 0;

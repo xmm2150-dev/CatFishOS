@@ -157,6 +157,14 @@ int ipc_port_alloc(const char *name, ipc_port_t *out_port) {
     return IPC_ERR_NO_PORT;
 }
 
+static void ipc_cancel_port_timers_locked(ipc_port_t port) {
+    for (uint32_t i = 0U; i < IPC_MAX_TIMERS; i++) {
+        if (s_timers[i].active != 0U && s_timers[i].dst == port) {
+            mm_zero(&s_timers[i], sizeof(s_timers[i]));
+        }
+    }
+}
+
 int ipc_port_free(ipc_port_t port) {
     if (port < IPC_PORT_DYN_BASE || port >= IPC_MAX_PORTS) {
         return IPC_ERR_ARG;
@@ -170,6 +178,7 @@ int ipc_port_free(ipc_port_t port) {
         irq_restore(flags);
         return IPC_ERR_PERM;
     }
+    ipc_cancel_port_timers_locked(port);
     s_used_mask  &= ~(1U << port);
     s_bound_mask &= ~(1U << port);
     s_ready_mask &= ~(1U << port);
@@ -670,6 +679,7 @@ void ipc_ports_cleanup_tid(uint32_t tid) {
     uint32_t flags = irq_save();
     for (uint32_t p = IPC_PORT_DYN_BASE; p < IPC_MAX_PORTS; p++) {
         if (s_ports[p].in_use != 0U && s_ports[p].owner_tid == tid) {
+            ipc_cancel_port_timers_locked((ipc_port_t)p);
             s_used_mask &= ~(1U << p);
             s_bound_mask &= ~(1U << p);
             s_ready_mask &= ~(1U << p);

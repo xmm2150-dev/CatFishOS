@@ -12,10 +12,6 @@
 
 #include <string.h>
 
-#ifndef CATFISHOS_HOST_TEST
-#include "mmio.h"
-#endif
-
 #define ONENAND_BASE              0x40000000U
 #define ONENAND_PAGE_SIZE         2048U
 #define ONENAND_PAGES_PER_BLOCK   64U
@@ -47,19 +43,11 @@ void audio_host_set_nand_reader(audio_host_nand_read_t fn) {
 #endif
 
 static inline uint16_t nand_rd16(uint32_t addr) {
-#ifdef CATFISHOS_HOST_TEST
-    return audio_mmio_rd16(addr);
-#else
     return rd16(addr);
-#endif
 }
 
 static inline void nand_wr16(uint32_t addr, uint16_t val) {
-#ifdef CATFISHOS_HOST_TEST
-    audio_mmio_wr16(addr, val);
-#else
     wr16(addr, val);
-#endif
 }
 
 static inline uint16_t rd_le16(const uint8_t *p) {
@@ -184,12 +172,10 @@ static int find_sig_in_range(uint32_t blk_lo, uint32_t blk_hi,
 
     for (uint32_t b = blk_lo; b <= blk_hi; b++) {
         for (uint32_t p = 0U; p < ONENAND_PAGES_PER_BLOCK; p++) {
-            uint8_t page_buf[ONENAND_PAGE_SIZE];
-            int rc = nand_read_page(b, p, page_buf);
+            int rc = nand_read_page(b, p, win + overlap);
             if (rc != AUDIO_OK) {
                 return rc;
             }
-            memcpy(win + overlap, page_buf, ONENAND_PAGE_SIZE);
             uint32_t total = overlap + ONENAND_PAGE_SIZE;
             uint32_t limit = (total >= sig_bytes) ? (total - sig_bytes) : 0U;
             for (uint32_t i = 0U; i <= limit; i++) {
@@ -208,10 +194,11 @@ static int find_sig_in_range(uint32_t blk_lo, uint32_t blk_hi,
                     return AUDIO_OK;
                 }
             }
-            overlap = sig_bytes - 1U;
-            if (overlap > 0U) {
-                memcpy(win, page_buf + ONENAND_PAGE_SIZE - overlap, overlap);
+            uint32_t next_overlap = sig_bytes - 1U;
+            if (next_overlap > 0U) {
+                memmove(win, win + total - next_overlap, next_overlap);
             }
+            overlap = next_overlap;
         }
     }
     return AUDIO_ERR_NAND;

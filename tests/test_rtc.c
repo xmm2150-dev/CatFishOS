@@ -4,6 +4,7 @@
 
 #include "rtc.h"
 #include "build_info.h"
+#include "delay.h"
 #include "mmio.h"
 
 #include <assert.h>
@@ -136,8 +137,7 @@ int main(void) {
     assert(bi != NULL && bi->year >= 2026U && bi->month >= 1U && bi->month <= 12U);
     assert(bi->day >= 1U && bi->day <= 31U && bi->hh < 24U && bi->mm < 60U && bi->ss < 60U);
 
-    rtc_set_delay_hook(hook_delay_ms);
-    rtc_set_udelay_hook(hook_udelay);
+    platform_delay_set_hooks(hook_udelay, hook_delay_ms);
 
     /* 1. Cold boot starts RTC automatically at firmware build date & time */
     hw_reset(0);

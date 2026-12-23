@@ -5,9 +5,9 @@
 #define CATFISHOS_AUDIO_PRIV_H
 
 #include "audio.h"
+#include "mmio.h"
 
 /* SCU / CGU registers (0xE4900000) */
-#define SCU_BASE              0xE4900000U
 #define SCU_RST_CTRL          (SCU_BASE + 0x0018U)
 #define SCU_DSP_IRQ0          (SCU_BASE + 0x0030U)
 #define SCU_DSP_IRQ3          (SCU_BASE + 0x0034U)
@@ -28,13 +28,13 @@
  * CODE sub_400BB980 -> sub_40079784(0x2B, on) -> 0x634922BE[0x2B]={pin=0xA0, fn=9}
  * -> 0x6348C564[0xA0]={idx=9, mode0=0x0500} -> 0xE4800020 + 4*9 = 0xE4800044.
  * (0xE48000CC was reg=0x1F idx=43, an LCD DBI pin!) */
-#define PCL_EAR_AMP_EN        0xE4800044U
+#define PCL_EAR_AMP_EN        PCL_REG(9U)
 
 /* PMU Analog LDO sync + register (PMB8815 on-chip AFE power domains 3,4,5) */
 #define PMU_SYNC_CTRL         0xE03000E0U
 #define PMU_SYNC_STAT         0xE03000E4U
 #define PMU_SYNC_TRIG         0xE03000E8U
-#define PMU_ANALOG_LDO        0xE4A00220U
+#define PMU_ANALOG_LDO        (PMU_AFE_BASE + 0x220U)
 
 /* TeakLite DSP registers (32-bit AHB) & shared memory (16-bit, 0xE3301000..0xE3302FFF) */
 #define DSP_BASE              0xE3300000U
@@ -84,27 +84,17 @@ extern const uint16_t g_audio_dsp_v3_init_tbl[DSP_FILTER_TBL_WORDS];
 #define DSP_CMD_RATE_CTRL     26U
 #define DSP_CMD_MIX_27        27U
 #define DSP_CMD_MIX_DAC       28U
-#define DSP_CMD_MIX_29        29U
-#define DSP_CMD_MIX_30        30U
-#define DSP_CMD_MIX_31        31U
 #define DSP_CMD_MIX_PCM_RX    32U
 #define DSP_CMD_GAIN_BLK1     33U
 #define DSP_CMD_GAIN_BLK2     34U
 #define DSP_CMD_GAIN_BLK3     35U
 #define DSP_CMD_GAIN_RAMP     36U
-#define DSP_CMD_PATH_MASK     37U
 #define DSP_CMD_MIX_INIT      40U
 #define DSP_CMD_TONE_START    41U
 #define DSP_CMD_TONE_STOP     42U
-#define DSP_CMD_PATH_A        47U
-#define DSP_CMD_FILTER_GAIN   48U
 #define DSP_CMD_PATH_TONE     52U
-#define DSP_CMD_PATH_B        53U
-#define DSP_CMD_PATH_C        54U
 #define DSP_CMD_PCM_CFG       58U
 #define DSP_CMD_PCM_CTRL      59U
-#define DSP_CMD_MIX_68        68U
-#define DSP_CMD_MIX_75        75U
 #define DSP_CMD_MIX_DAC_R     76U
 
 #define DSP_ICU_BASE          34U
@@ -124,12 +114,5 @@ extern const uint16_t g_audio_dsp_v3_init_tbl[DSP_FILTER_TBL_WORDS];
 
 int audio_nand_load_dsp_assets(uint8_t *fw_buf, uint32_t fw_cap, uint32_t *out_fw_len,
                                uint16_t *init_tbl, uint32_t init_cap, uint32_t *out_init_words);
-
-#ifdef CATFISHOS_HOST_TEST
-uint32_t audio_mmio_rd32(uint32_t addr);
-void audio_mmio_wr32(uint32_t addr, uint32_t val);
-uint16_t audio_mmio_rd16(uint32_t addr);
-void audio_mmio_wr16(uint32_t addr, uint16_t val);
-#endif
 
 #endif

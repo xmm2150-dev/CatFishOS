@@ -14,6 +14,7 @@
 #include "mmio.h"
 
 #include <stddef.h>
+#include <string.h>
 
 #define DWC2_GOTGCTL        (DWC2_BASE + 0x000U)
 #define DWC2_GOTGINT        (DWC2_BASE + 0x004U)
@@ -84,24 +85,6 @@
 #define DWC2_STORM_THRESHOLD 32U
 #define SHELL_RX_RING_BYTES 512U
 
-#ifdef CATFISHOS_HOST_TEST
-extern uint32_t host_test_dwc2_rd32(uint32_t addr);
-extern void     host_test_dwc2_wr32(uint32_t addr, uint32_t val);
-static uint32_t dwc2_rd32(uint32_t addr) { return host_test_dwc2_rd32(addr); }
-static void     dwc2_wr32(uint32_t addr, uint32_t val) { host_test_dwc2_wr32(addr, val); }
-static void     dwc2_barrier(void) {}
-static void     dwc2_drain_wb(void) {}
-static void     dwc2_dcache_clean(const void *p, uint32_t n) { (void)p; (void)n; }
-static void     dwc2_dcache_inval(void *p, uint32_t n) { (void)p; (void)n; }
-#else
-static uint32_t dwc2_rd32(uint32_t addr) { return rd32(addr); }
-static void     dwc2_wr32(uint32_t addr, uint32_t val) { wr32(addr, val); }
-static void     dwc2_barrier(void) { mmio_barrier(); }
-static void     dwc2_drain_wb(void) { cp15_drain_write_buffer(); }
-static void     dwc2_dcache_clean(const void *p, uint32_t n) { dcache_clean_range(p, n); }
-static void     dwc2_dcache_inval(void *p, uint32_t n) { dcache_inval_range(p, n); }
-#endif
-
 static uint8_t ep0_setup_buf[32] __attribute__((aligned(32)));
 static uint8_t ep0_data_buf[256] __attribute__((aligned(32)));
 static uint8_t s_rx_dma_buf[512] __attribute__((aligned(32)));
@@ -167,51 +150,31 @@ static const uint8_t s_str2_desc[26] = {
     26, 0x03, 'X',0,'M',0,'M',0,'2',0,'1',0,'5',0,'0',0,' ',0,'L',0,'O',0,'G',0
 };
 
-static void safe_memcpy(void *dst, const void *src, uint32_t n) {
-    uint8_t *d = (uint8_t *)dst;
-    const uint8_t *s = (const uint8_t *)src;
-    if ((((uint32_t)(uintptr_t)dst | (uint32_t)(uintptr_t)src) & 3U) == 0U) {
-        uint32_t *d32 = (uint32_t *)dst;
-        const uint32_t *s32 = (const uint32_t *)src;
-        uint32_t words = n >> 2;
-        for (uint32_t i = 0U; i < words; i++) {
-            d32[i] = s32[i];
-        }
-        for (uint32_t i = words << 2; i < n; i++) {
-            d[i] = s[i];
-        }
-    } else {
-        for (uint32_t i = 0U; i < n; i++) {
-            d[i] = s[i];
-        }
-    }
-}
-
 static void dwc2_flush_rx_fifo(void) {
-    dwc2_wr32(DWC2_GRSTCTL, dwc2_rd32(DWC2_GRSTCTL) | GRSTCTL_RXFFLSH);
+    wr32(DWC2_GRSTCTL, rd32(DWC2_GRSTCTL) | GRSTCTL_RXFFLSH);
     uint32_t n = 1000000U;
-    while ((dwc2_rd32(DWC2_GRSTCTL) & GRSTCTL_RXFFLSH) != 0U && --n != 0U) {}
+    while ((rd32(DWC2_GRSTCTL) & GRSTCTL_RXFFLSH) != 0U && --n != 0U) {}
 }
 
 static void dwc2_flush_tx_fifo(uint32_t fifo_num) {
-    uint32_t r = dwc2_rd32(DWC2_GRSTCTL);
+    uint32_t r = rd32(DWC2_GRSTCTL);
     r = (r & ~(0x1FU << 6)) | ((fifo_num & 0x1FU) << 6) | GRSTCTL_TXFFLSH;
-    dwc2_wr32(DWC2_GRSTCTL, r);
+    wr32(DWC2_GRSTCTL, r);
     uint32_t n = 1000000U;
-    while ((dwc2_rd32(DWC2_GRSTCTL) & GRSTCTL_TXFFLSH) != 0U && --n != 0U) {}
+    while ((rd32(DWC2_GRSTCTL) & GRSTCTL_TXFFLSH) != 0U && --n != 0U) {}
 }
 
 static void dwc2_configure_fifos(void) {
-    uint32_t enumspd = (dwc2_rd32(DWC2_DSTS) & 7U) >> 1;
+    uint32_t enumspd = (rd32(DWC2_DSTS) & 7U) >> 1;
     uint32_t rx_sz = (enumspd == 0U) ? 0x125U : 0x45U;
     uint32_t tx_sz = (enumspd == 0U) ? 0x100U : 0x10U;
 
-    dwc2_wr32(DWC2_GRXFSIZ, rx_sz);
-    dwc2_wr32(DWC2_GNPTXFSIZ, (tx_sz << 16) | rx_sz);
+    wr32(DWC2_GRXFSIZ, rx_sz);
+    wr32(DWC2_GNPTXFSIZ, (tx_sz << 16) | rx_sz);
 
     uint32_t addr = rx_sz + tx_sz;
     for (uint32_t i = 1U; i <= 4U; i++) {
-        dwc2_wr32(DWC2_DIEPTXF(i), (tx_sz << 16) | addr);
+        wr32(DWC2_DIEPTXF(i), (tx_sz << 16) | addr);
         addr += tx_sz;
     }
 
@@ -223,45 +186,45 @@ static void dwc2_configure_fifos(void) {
 }
 
 static void dwc2_ep_disable(uint32_t ctl_reg, uint32_t int_reg, int is_in, uint32_t tx_fifo) {
-    uint32_t ctl = dwc2_rd32(ctl_reg);
+    uint32_t ctl = rd32(ctl_reg);
     if ((ctl & DEPCTL_EPENA) != 0U) {
-        dwc2_wr32(ctl_reg, ctl | DEPCTL_SNAK | DEPCTL_EPDIS);
+        wr32(ctl_reg, ctl | DEPCTL_SNAK | DEPCTL_EPDIS);
         for (uint32_t i = 0U; i < EP_DISABLE_TIMEOUT; i++) {
-            if ((dwc2_rd32(int_reg) & DEPINT_EPDISBLD) != 0U) {
+            if ((rd32(int_reg) & DEPINT_EPDISBLD) != 0U) {
                 break;
             }
         }
-        if (is_in && (dwc2_rd32(int_reg) & DEPINT_EPDISBLD) == 0U) {
+        if (is_in && (rd32(int_reg) & DEPINT_EPDISBLD) == 0U) {
             dwc2_flush_tx_fifo(tx_fifo);
             for (uint32_t i = 0U; i < EP_DISABLE_TIMEOUT; i++) {
-                if ((dwc2_rd32(int_reg) & DEPINT_EPDISBLD) != 0U) {
+                if ((rd32(int_reg) & DEPINT_EPDISBLD) != 0U) {
                     break;
                 }
             }
         }
     }
-    ctl = dwc2_rd32(ctl_reg);
+    ctl = rd32(ctl_reg);
     ctl &= ~(DEPCTL_EPENA | DEPCTL_EPDIS | DEPCTL_STALL | DEPCTL_SNAK);
-    dwc2_wr32(ctl_reg, ctl | DEPCTL_CNAK);
-    dwc2_wr32(int_reg, 0xFFFFFFFFU);
+    wr32(ctl_reg, ctl | DEPCTL_CNAK);
+    wr32(int_reg, 0xFFFFFFFFU);
 }
 
 static void dwc2_enable_log_ep(void) {
     uint32_t mps = g_bulk_mps & 0x7FFU;
-    uint32_t ctl = dwc2_rd32(DWC2_DIEPCTL(LOG_IN_EP));
+    uint32_t ctl = rd32(DWC2_DIEPCTL(LOG_IN_EP));
     ctl &= ~(0x7FFU | (0xFU << DEPCTL_TXFNUM_SHIFT));
     ctl |= mps | DEPCTL_USBAEP | EP_TYPE_BULK |
            (LOG_IN_EP << DEPCTL_TXFNUM_SHIFT) | DEPCTL_CNAK | DEPCTL_SETD0PID;
-    dwc2_wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl);
+    wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl);
 }
 
 static void dwc2_enable_rx_ep(void) {
     dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP), 0, 0U);
     uint32_t mps = g_bulk_mps & 0x7FFU;
-    uint32_t ctl = dwc2_rd32(DWC2_DOEPCTL(SHELL_OUT_EP));
+    uint32_t ctl = rd32(DWC2_DOEPCTL(SHELL_OUT_EP));
     ctl &= ~0x7FFU;
     ctl |= mps | DEPCTL_USBAEP | EP_TYPE_BULK | DEPCTL_CNAK | DEPCTL_SETD0PID;
-    dwc2_wr32(DWC2_DOEPCTL(SHELL_OUT_EP), ctl);
+    wr32(DWC2_DOEPCTL(SHELL_OUT_EP), ctl);
     s_rx_armed = 0;
 }
 
@@ -269,7 +232,7 @@ static void dwc2_rx_arm(void) {
     if (g_configured == 0U || s_rx_armed != 0) {
         return;
     }
-    if ((dwc2_rd32(DWC2_DOEPCTL(SHELL_OUT_EP)) & DEPCTL_EPENA) != 0U) {
+    if ((rd32(DWC2_DOEPCTL(SHELL_OUT_EP)) & DEPCTL_EPENA) != 0U) {
         dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP), 0, 0U);
     }
     uint32_t len = g_bulk_mps;
@@ -277,32 +240,32 @@ static void dwc2_rx_arm(void) {
         len = sizeof(s_rx_dma_buf);
     }
     s_rx_armed_len = len;
-    dwc2_dcache_inval(s_rx_dma_buf, sizeof(s_rx_dma_buf));
-    dwc2_wr32(DWC2_DOEPINT(SHELL_OUT_EP), 0xFFFFFFFFU);
-    dwc2_wr32(DWC2_DOEPTSIZ(SHELL_OUT_EP), (1U << 19) | (len & 0x7FFFFU));
-    dwc2_wr32(DWC2_DOEPDMA(SHELL_OUT_EP), (uint32_t)(uintptr_t)s_rx_dma_buf);
-    dwc2_drain_wb();
+    dcache_inval_range(s_rx_dma_buf, sizeof(s_rx_dma_buf));
+    wr32(DWC2_DOEPINT(SHELL_OUT_EP), 0xFFFFFFFFU);
+    wr32(DWC2_DOEPTSIZ(SHELL_OUT_EP), (1U << 19) | (len & 0x7FFFFU));
+    wr32(DWC2_DOEPDMA(SHELL_OUT_EP), (uint32_t)(uintptr_t)s_rx_dma_buf);
+    cp15_drain_write_buffer();
 
-    uint32_t ctl = dwc2_rd32(DWC2_DOEPCTL(SHELL_OUT_EP));
+    uint32_t ctl = rd32(DWC2_DOEPCTL(SHELL_OUT_EP));
     ctl &= ~(DEPCTL_STALL | DEPCTL_EPDIS | DEPCTL_SNAK);
-    dwc2_wr32(DWC2_DOEPCTL(SHELL_OUT_EP), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
+    wr32(DWC2_DOEPCTL(SHELL_OUT_EP), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
     s_rx_armed = 1;
 }
 
 static void ep0_arm_setup(void) {
-    dwc2_dcache_inval(ep0_setup_buf, sizeof(ep0_setup_buf));
-    dwc2_wr32(DWC2_DOEPTSIZ(0U), (1U << 29) | (1U << 19) | 8U);
-    dwc2_wr32(DWC2_DOEPDMA(0U), (uint32_t)(uintptr_t)ep0_setup_buf);
-    dwc2_drain_wb();
-    uint32_t ctl = dwc2_rd32(DWC2_DOEPCTL(0U)) & ~(DEPCTL_STALL | DEPCTL_SNAK | 0x3U);
-    dwc2_wr32(DWC2_DOEPCTL(0U), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
+    dcache_inval_range(ep0_setup_buf, sizeof(ep0_setup_buf));
+    wr32(DWC2_DOEPTSIZ(0U), (1U << 29) | (1U << 19) | 8U);
+    wr32(DWC2_DOEPDMA(0U), (uint32_t)(uintptr_t)ep0_setup_buf);
+    cp15_drain_write_buffer();
+    uint32_t ctl = rd32(DWC2_DOEPCTL(0U)) & ~(DEPCTL_STALL | DEPCTL_SNAK | 0x3U);
+    wr32(DWC2_DOEPCTL(0U), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
 }
 
 static int ep0_link_aborted(void) {
-    if ((dwc2_rd32(DWC2_GINTSTS) & (GINTSTS_USBRST | GINTSTS_USBSUSP)) != 0U) {
+    if ((rd32(DWC2_GINTSTS) & (GINTSTS_USBRST | GINTSTS_USBSUSP)) != 0U) {
         return 1;
     }
-    if ((dwc2_rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
+    if ((rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
         return 1;
     }
     return 0;
@@ -311,7 +274,7 @@ static int ep0_link_aborted(void) {
 static void ep0_wait_xact(uint32_t reg, uint32_t done_bit) {
     uint32_t t0_ms = (s_uptime_fn != NULL) ? s_uptime_fn() : 0U;
     volatile uint32_t t = EP0_POLL_TIMEOUT;
-    while (((dwc2_rd32(reg) & done_bit) == 0U) && --t) {
+    while (((rd32(reg) & done_bit) == 0U) && --t) {
         if (ep0_link_aborted()) {
             return;
         }
@@ -320,23 +283,23 @@ static void ep0_wait_xact(uint32_t reg, uint32_t done_bit) {
             break;
         }
     }
-    if ((dwc2_rd32(reg) & done_bit) == 0U) {
+    if ((rd32(reg) & done_bit) == 0U) {
         ep0_timeout();
     }
 }
 
 static void ep0_status_out(void) {
-    dwc2_dcache_inval(ep0_data_buf, 64U);
-    dwc2_wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
-    dwc2_wr32(DWC2_DOEPTSIZ(0U), (1U << 19) | 0U);
-    dwc2_wr32(DWC2_DOEPDMA(0U), (uint32_t)(uintptr_t)ep0_data_buf);
-    dwc2_drain_wb();
-    uint32_t ctl = dwc2_rd32(DWC2_DOEPCTL(0U)) & ~(DEPCTL_STALL | DEPCTL_SNAK | 0x3U);
-    dwc2_wr32(DWC2_DOEPCTL(0U), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
+    dcache_inval_range(ep0_data_buf, 64U);
+    wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
+    wr32(DWC2_DOEPTSIZ(0U), (1U << 19) | 0U);
+    wr32(DWC2_DOEPDMA(0U), (uint32_t)(uintptr_t)ep0_data_buf);
+    cp15_drain_write_buffer();
+    uint32_t ctl = rd32(DWC2_DOEPCTL(0U)) & ~(DEPCTL_STALL | DEPCTL_SNAK | 0x3U);
+    wr32(DWC2_DOEPCTL(0U), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
 
     ep0_wait_xact(DWC2_DOEPINT(0U), DOEPINT_XFERCOMPL);
-    dwc2_wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
-    dwc2_dcache_inval(ep0_data_buf, 64U);
+    wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
+    dcache_inval_range(ep0_data_buf, 64U);
 }
 
 static void ep0_send_data(const void *buf, uint32_t len) {
@@ -348,26 +311,26 @@ static void ep0_send_data(const void *buf, uint32_t len) {
         s_ep0_overruns++;
     }
     if (len > 0U && buf != (const void *)ep0_data_buf) {
-        safe_memcpy(ep0_data_buf, buf, len);
+        memcpy(ep0_data_buf, buf, len);
     }
     if (len > 0U) {
-        dwc2_dcache_clean(ep0_data_buf, len);
+        dcache_clean_range(ep0_data_buf, len);
     }
     uint32_t pktcnt = (len == 0U) ? 1U : ((len + EP0_MPS - 1U) / EP0_MPS);
-    dwc2_wr32(DWC2_DIEPINT(0U), 0xFFFFFFFFU);
-    dwc2_wr32(DWC2_DIEPTSIZ(0U), (pktcnt << 19) | (len & 0x7FFFFU));
-    dwc2_wr32(DWC2_DIEPDMA(0U), (uint32_t)(uintptr_t)ep0_data_buf);
-    dwc2_drain_wb();
-    uint32_t ctl = dwc2_rd32(DWC2_DIEPCTL(0U)) & ~(DEPCTL_STALL | DEPCTL_SNAK | DEPCTL_EPDIS | 0x3U);
-    dwc2_wr32(DWC2_DIEPCTL(0U), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
+    wr32(DWC2_DIEPINT(0U), 0xFFFFFFFFU);
+    wr32(DWC2_DIEPTSIZ(0U), (pktcnt << 19) | (len & 0x7FFFFU));
+    wr32(DWC2_DIEPDMA(0U), (uint32_t)(uintptr_t)ep0_data_buf);
+    cp15_drain_write_buffer();
+    uint32_t ctl = rd32(DWC2_DIEPCTL(0U)) & ~(DEPCTL_STALL | DEPCTL_SNAK | DEPCTL_EPDIS | 0x3U);
+    wr32(DWC2_DIEPCTL(0U), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
 
     ep0_wait_xact(DWC2_DIEPINT(0U), DIEPINT_XFERCOMPL);
-    dwc2_wr32(DWC2_DIEPINT(0U), 0xFFFFFFFFU);
+    wr32(DWC2_DIEPINT(0U), 0xFFFFFFFFU);
 }
 
 static void ep0_handle_setup(void) {
     s_usb_progress++;
-    dwc2_dcache_inval(ep0_setup_buf, sizeof(ep0_setup_buf));
+    dcache_inval_range(ep0_setup_buf, sizeof(ep0_setup_buf));
     const volatile uint8_t *s = (const volatile uint8_t *)ep0_setup_buf;
     uint8_t bm_req = s[0];
     uint8_t b_req = s[1];
@@ -377,7 +340,7 @@ static void ep0_handle_setup(void) {
 
     if ((bm_req & 0x60U) == 0U) { /* standard requests only */
         if (b_req == 0x05U) { /* SET_ADDRESS */
-            dwc2_wr32(DWC2_DCFG, (dwc2_rd32(DWC2_DCFG) & ~DCFG_DEVADDR_MASK) | (((uint32_t)w_val & 0x7FU) << 4));
+            wr32(DWC2_DCFG, (rd32(DWC2_DCFG) & ~DCFG_DEVADDR_MASK) | (((uint32_t)w_val & 0x7FU) << 4));
             ep0_send_data(0, 0U);
         } else if (b_req == 0x09U) { /* SET_CONFIGURATION */
             dwc2_configure_fifos();
@@ -410,7 +373,7 @@ static void ep0_handle_setup(void) {
                 ep0_send_data(ptr, dlen);
                 ep0_status_out();
             } else {
-                dwc2_wr32(DWC2_DIEPCTL(0U), dwc2_rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
+                wr32(DWC2_DIEPCTL(0U), rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
             }
         } else if (b_req == 0x00U) { /* GET_STATUS */
             ep0_data_buf[0] = 0U;
@@ -427,37 +390,37 @@ static void ep0_handle_setup(void) {
             if (w_val == 0U && w_idx == 0U) {
                 ep0_send_data(0, 0U);
             } else {
-                dwc2_wr32(DWC2_DIEPCTL(0U), dwc2_rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
+                wr32(DWC2_DIEPCTL(0U), rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
             }
         } else {
-            dwc2_wr32(DWC2_DIEPCTL(0U), dwc2_rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
+            wr32(DWC2_DIEPCTL(0U), rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
         }
     } else {
         /* No class/vendor requests in the log protocol. */
-        dwc2_wr32(DWC2_DIEPCTL(0U), dwc2_rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
+        wr32(DWC2_DIEPCTL(0U), rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
     }
 
     ep0_arm_setup();
 }
 
 static void dwc2_program_irq_masks(void) {
-    dwc2_wr32(DWC2_DIEPMSK, DIEPINT_XFERCOMPL);
-    dwc2_wr32(DWC2_DOEPMSK, DOEPINT_XFERCOMPL | DOEPINT_SETUP);
-    dwc2_wr32(DWC2_DAINTMSK,
+    wr32(DWC2_DIEPMSK, DIEPINT_XFERCOMPL);
+    wr32(DWC2_DOEPMSK, DOEPINT_XFERCOMPL | DOEPINT_SETUP);
+    wr32(DWC2_DAINTMSK,
               (1U << 0) | (1U << LOG_IN_EP) |
               (1U << 16) | (1U << (16U + SHELL_OUT_EP)));
-    dwc2_wr32(DWC2_GINTMSK,
+    wr32(DWC2_GINTMSK,
               GINTSTS_OTGINT | GINTSTS_USBSUSP |
               GINTSTS_USBRST | GINTSTS_ENUMDONE | GINTSTS_IEPINT | GINTSTS_OEPINT);
-    dwc2_barrier();
+    mmio_barrier();
 }
 
 static void dwc2_handle_disconnect(void) {
     g_configured = 0U;
     dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
     dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP), 0, 0U);
-    dwc2_wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
-    dwc2_wr32(DWC2_DOEPINT(SHELL_OUT_EP), 0xFFFFFFFFU);
+    wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
+    wr32(DWC2_DOEPINT(SHELL_OUT_EP), 0xFFFFFFFFU);
     s_rx_armed = 0;
     s_rx_head = 0U;
     s_rx_tail = 0U;
@@ -465,19 +428,19 @@ static void dwc2_handle_disconnect(void) {
 }
 
 void usb_poll_ep0(void) {
-    uint32_t gint = dwc2_rd32(DWC2_GINTSTS);
+    uint32_t gint = rd32(DWC2_GINTSTS);
 
     if (gint & GINTSTS_OTGINT) {
-        uint32_t gotg = dwc2_rd32(DWC2_GOTGINT);
-        dwc2_wr32(DWC2_GOTGINT, gotg);
+        uint32_t gotg = rd32(DWC2_GOTGINT);
+        wr32(DWC2_GOTGINT, gotg);
         if (gotg & GOTGINT_SESENDDET) {
             dwc2_handle_disconnect();
         }
     }
     if ((gint & GINTSTS_USBSUSP) != 0U ||
-        (g_configured != 0U && (dwc2_rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U)) {
+        (g_configured != 0U && (rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U)) {
         if ((gint & GINTSTS_USBSUSP) != 0U) {
-            dwc2_wr32(DWC2_GINTSTS, GINTSTS_USBSUSP);
+            wr32(DWC2_GINTSTS, GINTSTS_USBSUSP);
         }
         if (g_configured != 0U) {
             dwc2_handle_disconnect();
@@ -485,10 +448,10 @@ void usb_poll_ep0(void) {
     }
 
     if (gint & GINTSTS_USBRST) {
-        dwc2_wr32(DWC2_GINTSTS, GINTSTS_USBRST);
-        dwc2_wr32(DWC2_DCFG, dwc2_rd32(DWC2_DCFG) & ~DCFG_DEVADDR_MASK);
-        dwc2_wr32(DWC2_DIEPCTL(0U), dwc2_rd32(DWC2_DIEPCTL(0U)) & ~(DEPCTL_STALL | 0x3U));
-        dwc2_wr32(DWC2_DOEPCTL(0U), dwc2_rd32(DWC2_DOEPCTL(0U)) & ~(DEPCTL_STALL | 0x3U));
+        wr32(DWC2_GINTSTS, GINTSTS_USBRST);
+        wr32(DWC2_DCFG, rd32(DWC2_DCFG) & ~DCFG_DEVADDR_MASK);
+        wr32(DWC2_DIEPCTL(0U), rd32(DWC2_DIEPCTL(0U)) & ~(DEPCTL_STALL | 0x3U));
+        wr32(DWC2_DOEPCTL(0U), rd32(DWC2_DOEPCTL(0U)) & ~(DEPCTL_STALL | 0x3U));
         dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
         dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP), 0, 0U);
         g_configured = 0U;
@@ -501,58 +464,58 @@ void usb_poll_ep0(void) {
         ep0_arm_setup();
     }
     if (gint & GINTSTS_ENUMDONE) {
-        dwc2_wr32(DWC2_GINTSTS, GINTSTS_ENUMDONE);
+        wr32(DWC2_GINTSTS, GINTSTS_ENUMDONE);
         dwc2_configure_fifos();
         if (s_irq_enabled != 0U) {
             dwc2_program_irq_masks();
         }
         ep0_arm_setup();
     }
-    uint32_t doep0 = dwc2_rd32(DWC2_DOEPINT(0U));
+    uint32_t doep0 = rd32(DWC2_DOEPINT(0U));
     if (doep0 & DOEPINT_SETUP) {
-        dwc2_wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
+        wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
         ep0_handle_setup();
     } else if (doep0 != 0U) {
-        dwc2_wr32(DWC2_DOEPINT(0U), doep0);
+        wr32(DWC2_DOEPINT(0U), doep0);
     }
-    uint32_t diep0 = dwc2_rd32(DWC2_DIEPINT(0U));
+    uint32_t diep0 = rd32(DWC2_DIEPINT(0U));
     if (diep0 != 0U) {
-        dwc2_wr32(DWC2_DIEPINT(0U), diep0);
+        wr32(DWC2_DIEPINT(0U), diep0);
     }
 }
 
 /* PMU/AFE USB-PHY power/mux bring-up (open_psi usb_pmu_afe_phy_power):
  * reset 0xE4A00004 (0 -> 0x100), toggle mux bits 18..19 of 0xE4A00220. */
 static void usb_pmu_afe_phy_power(void) {
-    dwc2_wr32(PMU_AFE_BASE + 0x04U, 0U);
+    wr32(PMU_AFE_BASE + 0x04U, 0U);
     for (volatile uint32_t i = 0U; i < 1000U; i++) {}
 
-    dwc2_wr32(PMU_AFE_BASE + 0x04U, 0x100U);
-    for (uint32_t i = 0U; i < 150U && dwc2_rd32(PMU_AFE_BASE + 0x04U) != 0x100U; i++) {}
+    wr32(PMU_AFE_BASE + 0x04U, 0x100U);
+    for (uint32_t i = 0U; i < 150U && rd32(PMU_AFE_BASE + 0x04U) != 0x100U; i++) {}
 
     for (uint32_t i = 0U;
-         i < 150U && (dwc2_rd32(PMU_AFE_BASE + 0x220U) & 0x003C0000U) != 0U; i++) {
-        dwc2_wr32(PMU_AFE_BASE + 0x220U, dwc2_rd32(PMU_AFE_BASE + 0x220U) & ~0x003C0000U);
+         i < 150U && (rd32(PMU_AFE_BASE + 0x220U) & 0x003C0000U) != 0U; i++) {
+        (void)mmio_rmw32(PMU_AFE_BASE + 0x220U, 0x003C0000U, 0U);
     }
     for (uint32_t i = 0U;
-         i < 150U && (dwc2_rd32(PMU_AFE_BASE + 0x220U) & 0x003C0000U) != 0x003C0000U; i++) {
-        dwc2_wr32(PMU_AFE_BASE + 0x220U, dwc2_rd32(PMU_AFE_BASE + 0x220U) | 0x003C0000U);
+         i < 150U && (rd32(PMU_AFE_BASE + 0x220U) & 0x003C0000U) != 0x003C0000U; i++) {
+        (void)mmio_rmw32(PMU_AFE_BASE + 0x220U, 0U, 0x003C0000U);
     }
 }
 
 /* Infineon USB PHY / SCU+0x900 init (open_psi usb_phy_init). */
 static int usb_phy_init(void) {
-    uint32_t v = dwc2_rd32(SCU_BASE + 0x900U);
+    uint32_t v = rd32(SCU_BASE + 0x900U);
     v &= ~3U;
     v |= 0xCU;
     v &= ~0x300U;
-    dwc2_wr32(SCU_BASE + 0x900U, v);
+    wr32(SCU_BASE + 0x900U, v);
 
     v &= ~8U;
-    dwc2_wr32(SCU_BASE + 0x900U, v);
+    wr32(SCU_BASE + 0x900U, v);
     for (volatile uint32_t i = 0U; i < 100000U; i++) {}
 
-    dwc2_wr32(USB_PHY_BASE + 0x10U, 0x00000625U);
+    wr32(USB_PHY_BASE + 0x10U, 0x00000625U);
     /* Poll the PHY status bit instead of the single sample c4f17a9
      * used: A/B on hardware (same day, interleaved) shows the c4
      * binary connecting reliably while later builds with the
@@ -563,18 +526,18 @@ static int usb_phy_init(void) {
      * warm re-arm stays removed). */
     int rc = -1;
     for (uint32_t i = 0U; i < 1000000U; i++) {
-        if ((dwc2_rd32(USB_PHY_BASE + 0x144U) & 1U) == 0U) {
+        if ((rd32(USB_PHY_BASE + 0x144U) & 1U) == 0U) {
             rc = 0;
             break;
         }
     }
 
-    dwc2_wr32(SCU_BASE + 0x900U, v | 8U);
+    wr32(SCU_BASE + 0x900U, v | 8U);
     return rc;
 }
 
 int usb_log_init(void) {
-    if (dwc2_rd32(DWC2_GSNPSID) != DWC2_GSNPSID_EXPECTED) {
+    if (rd32(DWC2_GSNPSID) != DWC2_GSNPSID_EXPECTED) {
         return -1;
     }
     /* PHY pulse is best-effort in the ram-boot context: ROM+agent
@@ -585,39 +548,39 @@ int usb_log_init(void) {
     (void)usb_phy_init();
     usb_pmu_afe_phy_power();
 
-    dwc2_wr32(DWC2_GUSBCFG, dwc2_rd32(DWC2_GUSBCFG) | (1U << 6)); /* FS PHY before reset */
-    dwc2_wr32(DWC2_GRSTCTL, dwc2_rd32(DWC2_GRSTCTL) | GRSTCTL_CSFTRST);
+    wr32(DWC2_GUSBCFG, rd32(DWC2_GUSBCFG) | (1U << 6)); /* FS PHY before reset */
+    wr32(DWC2_GRSTCTL, rd32(DWC2_GRSTCTL) | GRSTCTL_CSFTRST);
     uint32_t dwait = 10000000U;
-    while ((dwc2_rd32(DWC2_GRSTCTL) & GRSTCTL_CSFTRST) != 0U && --dwait != 0U) {}
+    while ((rd32(DWC2_GRSTCTL) & GRSTCTL_CSFTRST) != 0U && --dwait != 0U) {}
     if (dwait == 0U) return -1;
-    dwc2_wr32(DWC2_GRSTCTL, dwc2_rd32(DWC2_GRSTCTL) | (1U << 1));
+    wr32(DWC2_GRSTCTL, rd32(DWC2_GRSTCTL) | (1U << 1));
     dwait = 10000000U;
-    while ((dwc2_rd32(DWC2_GRSTCTL) & (1U << 1)) != 0U && --dwait != 0U) {}
+    while ((rd32(DWC2_GRSTCTL) & (1U << 1)) != 0U && --dwait != 0U) {}
     if (dwait == 0U) return -1;
     dwait = 10000000U;
-    while ((dwc2_rd32(DWC2_GRSTCTL) & GRSTCTL_AHBIDLE) == 0U && --dwait != 0U) {}
+    while ((rd32(DWC2_GRSTCTL) & GRSTCTL_AHBIDLE) == 0U && --dwait != 0U) {}
     if (dwait == 0U) return -1;
 
-    dwc2_wr32(DWC2_GRSTCTL, dwc2_rd32(DWC2_GRSTCTL) | GRSTCTL_RXFFLSH);
+    wr32(DWC2_GRSTCTL, rd32(DWC2_GRSTCTL) | GRSTCTL_RXFFLSH);
     dwait = 10000000U;
-    while ((dwc2_rd32(DWC2_GRSTCTL) & GRSTCTL_RXFFLSH) != 0U && --dwait != 0U) {}
+    while ((rd32(DWC2_GRSTCTL) & GRSTCTL_RXFFLSH) != 0U && --dwait != 0U) {}
     if (dwait == 0U) return -1;
 
-    dwc2_wr32(DWC2_GINTMSK, 0U);
-    dwc2_wr32(DWC2_DAINTMSK, 0U);
-    dwc2_wr32(DWC2_GUSBCFG, dwc2_rd32(DWC2_GUSBCFG) | (1U << 30)); /* ForceDevMode */
-    dwc2_wr32(DWC2_DCTL, dwc2_rd32(DWC2_DCTL) | DCTL_SFTDISCON);
-    dwc2_wr32(DWC2_GAHBCFG, (dwc2_rd32(DWC2_GAHBCFG) & ~0x1FU) | 2U | GAHBCFG_DMAEN);
+    wr32(DWC2_GINTMSK, 0U);
+    wr32(DWC2_DAINTMSK, 0U);
+    wr32(DWC2_GUSBCFG, rd32(DWC2_GUSBCFG) | (1U << 30)); /* ForceDevMode */
+    wr32(DWC2_DCTL, rd32(DWC2_DCTL) | DCTL_SFTDISCON);
+    wr32(DWC2_GAHBCFG, (rd32(DWC2_GAHBCFG) & ~0x1FU) | 2U | GAHBCFG_DMAEN);
 
-    uint32_t gcfg = dwc2_rd32(DWC2_GUSBCFG);
+    uint32_t gcfg = rd32(DWC2_GUSBCFG);
     gcfg &= ~((1U << 17) | (1U << 7) | (1U << 5) | (1U << 4) | (1U << 3) | (0xFU << 10));
     gcfg |= (1U << 6) | 0x2400U | 7U;
-    dwc2_wr32(DWC2_GUSBCFG, gcfg);
+    wr32(DWC2_GUSBCFG, gcfg);
 
-    dwc2_wr32(DWC2_DCFG, (dwc2_rd32(DWC2_DCFG) & ~3U) | 7U); /* DevSpd=3 (FS) + NZStsOUTHShk, as open_psi usb.c */
+    wr32(DWC2_DCFG, (rd32(DWC2_DCFG) & ~3U) | 7U); /* DevSpd=3 (FS) + NZStsOUTHShk, as open_psi usb.c */
     dwc2_configure_fifos();
-    dwc2_wr32(DWC2_GINTSTS, 0xFFFFFFFFU);
-    dwc2_wr32(DWC2_DCTL, dwc2_rd32(DWC2_DCTL) & ~DCTL_SFTDISCON); /* Connect */
+    wr32(DWC2_GINTSTS, 0xFFFFFFFFU);
+    wr32(DWC2_DCTL, rd32(DWC2_DCTL) & ~DCTL_SFTDISCON); /* Connect */
 
     g_configured = 0U;
     s_usb_progress = 0U;
@@ -629,7 +592,7 @@ int usb_log_init(void) {
 int usb_is_configured(void) {
     /* Pure status check: never silently zero g_configured here before
      * usb_poll_ep0() runs dwc2_handle_disconnect() on SUSPSTS/USBSUSP. */
-    if (g_configured == 0U || (dwc2_rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
+    if (g_configured == 0U || (rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
         return 0;
     }
     return 1;
@@ -650,56 +613,34 @@ int dwc2_bulk_in_start(const void *buf, uint32_t len) {
     uint32_t pktcnt = (len == 0U) ? 1U : ((len + mps - 1U) >> g_bulk_mps_shift);
 
     if (len > 0U) {
-        dwc2_dcache_clean(buf, len);
+        dcache_clean_range(buf, len);
     }
     s_tx_armed = 1U;
-    dwc2_wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
-    dwc2_wr32(DWC2_DIEPTSIZ(LOG_IN_EP), (pktcnt << 19) | (len & 0x7FFFFU));
-    dwc2_wr32(DWC2_DIEPDMA(LOG_IN_EP), (uint32_t)(uintptr_t)buf);
-    dwc2_drain_wb();
+    wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
+    wr32(DWC2_DIEPTSIZ(LOG_IN_EP), (pktcnt << 19) | (len & 0x7FFFFU));
+    wr32(DWC2_DIEPDMA(LOG_IN_EP), (uint32_t)(uintptr_t)buf);
+    cp15_drain_write_buffer();
 
-    uint32_t ctl = dwc2_rd32(DWC2_DIEPCTL(LOG_IN_EP));
+    uint32_t ctl = rd32(DWC2_DIEPCTL(LOG_IN_EP));
     ctl &= ~(DEPCTL_STALL | DEPCTL_EPDIS | DEPCTL_SNAK);
-    dwc2_wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
+    wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
     return 0;
 }
 
 void dwc2_bulk_in_abort(void) {
     /* Force EP1 idle safely (open_psi B1/B10 pattern): SNAK + EPDIS, flush TX
-     * FIFO if EPDISBLD does not arrive, then clear flags without touching
-     * SETD0PID so host/device DATA0/DATA1 toggle stays synchronized. */
+     * FIFO if EPDISBLD does not arrive, without touching SETD0PID so toggle stays synced. */
     s_tx_armed = 0U;
-    uint32_t ctl = dwc2_rd32(DWC2_DIEPCTL(LOG_IN_EP));
-    if ((ctl & DEPCTL_EPENA) != 0U) {
-        dwc2_wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl | DEPCTL_SNAK | DEPCTL_EPDIS);
-        for (uint32_t i = 0U; i < 10000U; i++) {
-            if ((dwc2_rd32(DWC2_DIEPINT(LOG_IN_EP)) & DEPINT_EPDISBLD) != 0U) {
-                break;
-            }
-        }
-        if ((dwc2_rd32(DWC2_DIEPINT(LOG_IN_EP)) & DEPINT_EPDISBLD) == 0U) {
-            dwc2_flush_tx_fifo(LOG_IN_EP);
-            for (uint32_t i = 0U; i < 10000U; i++) {
-                if ((dwc2_rd32(DWC2_DIEPINT(LOG_IN_EP)) & DEPINT_EPDISBLD) != 0U) {
-                    break;
-                }
-            }
-        }
-    }
-    ctl = dwc2_rd32(DWC2_DIEPCTL(LOG_IN_EP));
-    ctl &= ~(DEPCTL_EPENA | DEPCTL_EPDIS | DEPCTL_STALL | DEPCTL_SNAK);
-    ctl |= DEPCTL_CNAK;
-    dwc2_wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl);
-    dwc2_wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
+    dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
 }
 
 int dwc2_bulk_in_done(void) {
     /* Check DIEPINT before usb_poll_ep0(), exactly like open_psi streaming:
      * polling EP0 first can disrupt a just-started transfer. */
-    if ((dwc2_rd32(DWC2_DIEPINT(LOG_IN_EP)) & DIEPINT_XFERCOMPL) != 0U) {
+    if ((rd32(DWC2_DIEPINT(LOG_IN_EP)) & DIEPINT_XFERCOMPL) != 0U) {
         s_tx_armed = 0U;
         s_usb_progress++;
-        dwc2_wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
+        wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
         return 1;
     }
     if (s_irq_enabled == 0U) {
@@ -713,10 +654,10 @@ void dwc2_set_rx_port(ipc_port_t dst) {
 }
 
 int dwc2_poll_rx(void) {
-    if (g_configured == 0U || (dwc2_rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
-        uint32_t stale = dwc2_rd32(DWC2_DOEPINT(SHELL_OUT_EP));
+    if (g_configured == 0U || (rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
+        uint32_t stale = rd32(DWC2_DOEPINT(SHELL_OUT_EP));
         if (stale != 0U) {
-            dwc2_wr32(DWC2_DOEPINT(SHELL_OUT_EP), stale);
+            wr32(DWC2_DOEPINT(SHELL_OUT_EP), stale);
         }
         return 0;
     }
@@ -724,22 +665,22 @@ int dwc2_poll_rx(void) {
         dwc2_rx_arm();
         return 0;
     }
-    uint32_t doep = dwc2_rd32(DWC2_DOEPINT(SHELL_OUT_EP));
+    uint32_t doep = rd32(DWC2_DOEPINT(SHELL_OUT_EP));
     if ((doep & DOEPINT_XFERCOMPL) == 0U) {
         if (doep != 0U) {
-            dwc2_wr32(DWC2_DOEPINT(SHELL_OUT_EP), doep);
+            wr32(DWC2_DOEPINT(SHELL_OUT_EP), doep);
         }
         return 0;
     }
-    dwc2_wr32(DWC2_DOEPINT(SHELL_OUT_EP), 0xFFFFFFFFU);
-    uint32_t rem = dwc2_rd32(DWC2_DOEPTSIZ(SHELL_OUT_EP)) & 0x7FFFFU;
+    wr32(DWC2_DOEPINT(SHELL_OUT_EP), 0xFFFFFFFFU);
+    uint32_t rem = rd32(DWC2_DOEPTSIZ(SHELL_OUT_EP)) & 0x7FFFFU;
     uint32_t got = (rem <= s_rx_armed_len) ? (s_rx_armed_len - rem) : 0U;
     s_rx_armed = 0;
     s_rx_packets++;
     s_usb_progress++;
 
     if (got > 0U) {
-        dwc2_dcache_inval(s_rx_dma_buf, got);
+        dcache_inval_range(s_rx_dma_buf, got);
     }
 
     uint32_t pushed = 0U;
@@ -801,30 +742,30 @@ void dwc2_irq_enable(int on) {
         s_irq_pending = 0U;
         s_storm_streak = 0U;
         s_usb_progress = 0U;
-        dwc2_wr32(DWC2_GINTSTS, GINTSTS_USBRST | GINTSTS_ENUMDONE | GINTSTS_USBSUSP);
+        wr32(DWC2_GINTSTS, GINTSTS_USBRST | GINTSTS_ENUMDONE | GINTSTS_USBSUSP);
         dwc2_program_irq_masks();
         s_irq_enabled = 1U;
-        dwc2_wr32(DWC2_GAHBCFG, dwc2_rd32(DWC2_GAHBCFG) | GAHBCFG_GLBLINTR);
-        dwc2_barrier();
+        wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) | GAHBCFG_GLBLINTR);
+        mmio_barrier();
     } else {
         s_irq_enabled = 0U;
         s_irq_pending = 0U;
-        dwc2_wr32(DWC2_GAHBCFG, dwc2_rd32(DWC2_GAHBCFG) & ~GAHBCFG_GLBLINTR);
-        dwc2_wr32(DWC2_GINTMSK, 0U);
-        dwc2_wr32(DWC2_DAINTMSK, 0U);
-        dwc2_barrier();
+        wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) & ~GAHBCFG_GLBLINTR);
+        wr32(DWC2_GINTMSK, 0U);
+        wr32(DWC2_DAINTMSK, 0U);
+        mmio_barrier();
     }
 }
 
 void usb_irq_handler(uint32_t src) {
     s_irq_hits++;
 
-    uint32_t gint = dwc2_rd32(DWC2_GINTSTS) & dwc2_rd32(DWC2_GINTMSK);
+    uint32_t gint = rd32(DWC2_GINTSTS) & rd32(DWC2_GINTMSK);
     /* IEPINT/OEPINT are level-triggered until the endpoint interrupt bits are
      * cleared by the service thread: mask GLBLINTR here and re-enable it in
      * dwc2_irq_service_complete() after draining EP0/EP1/EP2. */
-    dwc2_wr32(DWC2_GAHBCFG, dwc2_rd32(DWC2_GAHBCFG) & ~GAHBCFG_GLBLINTR);
-    dwc2_barrier();
+    wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) & ~GAHBCFG_GLBLINTR);
+    mmio_barrier();
 
     if (s_evt_port != IPC_PORT_NONE && s_irq_pending == 0U) {
         s_irq_pending = 1U;
@@ -841,54 +782,54 @@ void usb_irq_handler(uint32_t src) {
 }
 
 static void dwc2_clear_residual_irqs(int force_all) {
-    uint32_t diep0 = dwc2_rd32(DWC2_DIEPINT(0U));
+    uint32_t diep0 = rd32(DWC2_DIEPINT(0U));
     if (diep0 != 0U) {
-        dwc2_wr32(DWC2_DIEPINT(0U), diep0);
+        wr32(DWC2_DIEPINT(0U), diep0);
     }
-    uint32_t doep0 = dwc2_rd32(DWC2_DOEPINT(0U));
+    uint32_t doep0 = rd32(DWC2_DOEPINT(0U));
     uint32_t doep0_mask = force_all ? doep0 : (doep0 & ~DOEPINT_SETUP);
     if (doep0_mask != 0U) {
-        dwc2_wr32(DWC2_DOEPINT(0U), doep0_mask);
+        wr32(DWC2_DOEPINT(0U), doep0_mask);
     }
 
-    uint32_t diep1 = dwc2_rd32(DWC2_DIEPINT(LOG_IN_EP));
+    uint32_t diep1 = rd32(DWC2_DIEPINT(LOG_IN_EP));
     uint32_t diep1_clr = (force_all || g_configured == 0U || s_tx_armed == 0U)
                        ? diep1 : (diep1 & ~DIEPINT_XFERCOMPL);
     if (diep1_clr != 0U) {
-        dwc2_wr32(DWC2_DIEPINT(LOG_IN_EP), diep1_clr);
+        wr32(DWC2_DIEPINT(LOG_IN_EP), diep1_clr);
     }
 
-    uint32_t doep2 = dwc2_rd32(DWC2_DOEPINT(SHELL_OUT_EP));
+    uint32_t doep2 = rd32(DWC2_DOEPINT(SHELL_OUT_EP));
     uint32_t doep2_clr = (force_all || g_configured == 0U || s_rx_armed == 0)
                        ? doep2 : (doep2 & ~DOEPINT_XFERCOMPL);
     if (doep2_clr != 0U) {
-        dwc2_wr32(DWC2_DOEPINT(SHELL_OUT_EP), doep2_clr);
+        wr32(DWC2_DOEPINT(SHELL_OUT_EP), doep2_clr);
     }
 
-    uint32_t g = dwc2_rd32(DWC2_GINTSTS);
+    uint32_t g = rd32(DWC2_GINTSTS);
     if ((g & GINTSTS_OTGINT) != 0U) {
-        uint32_t gotg = dwc2_rd32(DWC2_GOTGINT);
+        uint32_t gotg = rd32(DWC2_GOTGINT);
         if (gotg != 0U) {
-            dwc2_wr32(DWC2_GOTGINT, gotg);
+            wr32(DWC2_GOTGINT, gotg);
         }
     }
     uint32_t g_w1c = g & (GINTSTS_USBSUSP | GINTSTS_USBRST | GINTSTS_ENUMDONE);
     if (g_w1c != 0U) {
-        dwc2_wr32(DWC2_GINTSTS, g_w1c);
+        wr32(DWC2_GINTSTS, g_w1c);
     }
 }
 
 void dwc2_irq_service_complete(void) {
     s_irq_pending = 0U;
 
-    if (g_configured != 0U && (dwc2_rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
+    if (g_configured != 0U && (rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
         s_tx_armed = 0U;
         dwc2_handle_disconnect();
     }
 
     dwc2_clear_residual_irqs(0);
 
-    uint32_t still = dwc2_rd32(DWC2_GINTSTS) & dwc2_rd32(DWC2_GINTMSK);
+    uint32_t still = rd32(DWC2_GINTSTS) & rd32(DWC2_GINTMSK);
     if (s_usb_progress != 0U) {
         s_usb_progress = 0U;
         s_storm_streak = 0U;
@@ -897,18 +838,18 @@ void dwc2_irq_service_complete(void) {
         if (s_storm_streak >= DWC2_STORM_THRESHOLD) {
             s_irq_storms++;
             s_storm_streak = 0U;
-            if (g_configured == 0U || (dwc2_rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
+            if (g_configured == 0U || (rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
                 s_tx_armed = 0U;
                 dwc2_handle_disconnect();
             }
             dwc2_clear_residual_irqs(1);
-            still = dwc2_rd32(DWC2_GINTSTS) & dwc2_rd32(DWC2_GINTMSK);
+            still = rd32(DWC2_GINTSTS) & rd32(DWC2_GINTMSK);
             if (still != 0U) {
                 uint32_t drop = still & ~(GINTSTS_USBRST | GINTSTS_ENUMDONE);
                 if (drop == 0U) {
                     drop = still;
                 }
-                dwc2_wr32(DWC2_GINTMSK, dwc2_rd32(DWC2_GINTMSK) & ~drop);
+                wr32(DWC2_GINTMSK, rd32(DWC2_GINTMSK) & ~drop);
             }
         }
     } else {
@@ -916,8 +857,8 @@ void dwc2_irq_service_complete(void) {
     }
 
     if (s_irq_enabled != 0U) {
-        dwc2_wr32(DWC2_GAHBCFG, dwc2_rd32(DWC2_GAHBCFG) | GAHBCFG_GLBLINTR);
-        dwc2_barrier();
+        wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) | GAHBCFG_GLBLINTR);
+        mmio_barrier();
     }
 }
 

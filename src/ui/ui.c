@@ -14,10 +14,7 @@
 #include "ui_shade.h"
 #include "ui_widgets.h"
 
-#include "audio.h"
-#include "build_info.h"
 #include "dwc2.h"
-#include "icu.h"
 #include "kpd.h"
 #include "lcd.h"
 #include "log.h"
@@ -25,7 +22,6 @@
 #include "pm.h"
 #include "pmu.h"
 #include "rtc.h"
-#include "thread.h"
 #include "time.h"
 #include "tsp.h"
 
@@ -80,15 +76,12 @@ static const struct ui_theme s_themes[UI_THEME_COUNT] = {
 };
 
 static struct gfx_ctx   s_ctx;
-static uint16_t        *s_wallpaper_fb;
 static uint16_t        *s_trans_fb;
-static uint8_t          s_wp_built_eff = 0xFFU;
 
 static int              s_ready;
 static int              s_active;
 static int              s_display_off;
 static enum ui_theme_id s_theme = UI_THEME_GINGERBREAD;
-static enum ui_wallpaper_id s_wallpaper = UI_WP_AUTO;
 
 /* Navigation back stack & MRU Recents (with live 80x106 thumbnails) */
 struct ui_recent_slot {
@@ -116,13 +109,6 @@ static uint32_t                     s_trans_eq;
 static int16_t                      s_trans_ox;
 static int16_t                      s_trans_oy;
 
-/* Real dynamic notification store */
-static struct ui_notification       s_notifs[UI_NOTIF_MAX];
-static uint8_t                      s_notif_count;
-static uint8_t                      s_low_bat_dismissed;
-static uint8_t                      s_usb_notif_dismissed;
-static uint8_t                      s_chg_notif_dismissed;
-
 /* Backlight live-throttling */
 static uint8_t          s_backlight = 100U;
 static uint8_t          s_hw_backlight = 100U;
@@ -145,673 +131,8 @@ static uint32_t         s_toast_until_ms;
 static uint8_t          s_render_pending;
 static uint8_t          s_anim_req;
 
-static void sync_anim_timer(void);
-static void ui_render_all(void);
-
-/* ---------- Wallpaper Cache & Registry ---------- */
-
-static enum ui_wallpaper_id effective_wallpaper(enum ui_wallpaper_id wp) {
-    if (wp == UI_WP_AUTO || (uint32_t)wp >= (uint32_t)UI_WP_COUNT) {
-        return (s_theme == UI_THEME_HOLO) ? UI_WP_HOLO : UI_WP_NEXUS;
-    }
-    return wp;
-}
-
-const char *ui_srv_wallpaper_name(enum ui_wallpaper_id wp) {
-    switch (wp) {
-    case UI_WP_AUTO:  return "Theme Default";
-    case UI_WP_NEXUS: return "Nexus Dark";
-    case UI_WP_HOLO:  return "Holo Blue";
-    case UI_WP_AMBER: return "Solar Amber";
-    case UI_WP_GRID:  return "Matrix Grid";
-    default:          return "Theme Default";
-    }
-}
-
-void ui_render_wallpaper_id_to(struct gfx_ctx *wp, enum ui_wallpaper_id req) {
-    if (wp == NULL || wp->fb == NULL) {
-        return;
-    }
-    enum ui_wallpaper_id eff = effective_wallpaper(req);
-
-    if (eff == UI_WP_HOLO) {
-        gfx_fill_grad_v(wp, 0, 0, UI_W, 180,
-                        GFX_RGB(0x0B, 0x21, 0x3E), GFX_RGB(0x1B, 0x11, 0x32));
-        gfx_fill_grad_v(wp, 0, 180, UI_W, 140,
-                        GFX_RGB(0x1B, 0x11, 0x32), GFX_RGB(0x07, 0x09, 0x12));
-        gfx_fill_circle_soft(wp, 38,  86,  62, GFX_RGB(0x1C, 0x8A, 0xE8), 7);
-        gfx_fill_circle_soft(wp, 196, 132, 54, GFX_RGB(0x74, 0x30, 0xCC), 7);
-        gfx_fill_circle_soft(wp, 118, 124, 48, GFX_RGB(0x28, 0x6C, 0xC8), 5);
-        gfx_fill_circle_soft(wp, 34,  214, 40, GFX_RGB(0x66, 0x2E, 0xCC), 6);
-        gfx_fill_circle_soft(wp, 204, 248, 36, GFX_RGB(0x22, 0x7A, 0xD4), 5);
-    } else if (eff == UI_WP_AMBER) {
-        gfx_fill_grad_v(wp, 0, 0, UI_W, 170,
-                        GFX_RGB(0x18, 0x0C, 0x10), GFX_RGB(0x36, 0x18, 0x0A));
-        gfx_fill_grad_v(wp, 0, 170, UI_W, 150,
-                        GFX_RGB(0x36, 0x18, 0x0A), GFX_RGB(0x0A, 0x06, 0x08));
-        gfx_fill_circle_soft(wp, 168, 108, 66, GFX_RGB(0xFF, 0x78, 0x18), 7);
-        gfx_fill_circle_soft(wp, 54,  188, 52, GFX_RGB(0xCC, 0x33, 0x22), 6);
-        gfx_fill_circle_soft(wp, 134, 224, 38, GFX_RGB(0xFF, 0xB8, 0x30), 5);
-        gfx_fill_rect_a4(wp, 0, 166, UI_W, 2, GFX_RGB(0xFF, 0xAA, 0x33), 6);
-    } else if (eff == UI_WP_GRID) {
-        gfx_fill_grad_v(wp, 0, 0, UI_W, 180,
-                        GFX_RGB(0x04, 0x12, 0x12), GFX_RGB(0x0A, 0x22, 0x1C));
-        gfx_fill_grad_v(wp, 0, 180, UI_W, 140,
-                        GFX_RGB(0x0A, 0x22, 0x1C), GFX_RGB(0x02, 0x08, 0x08));
-        gfx_fill_circle_soft(wp, 120, 150, 74, GFX_RGB(0x18, 0xAA, 0x66), 5);
-        for (int16_t y = 28; y < UI_H; y += 28) {
-            gfx_fill_rect_a4(wp, 0, y, UI_W, 1, GFX_RGB(0x33, 0xDD, 0x88), 3);
-        }
-        for (int16_t x = 24; x < UI_W; x += 28) {
-            gfx_fill_rect_a4(wp, x, 20, 1, UI_H - 20, GFX_RGB(0x33, 0xDD, 0x88), 3);
-        }
-    } else {
-        gfx_fill_grad_v(wp, 0, 0, UI_W, 160,
-                        GFX_RGB(0x15, 0x18, 0x1E), GFX_RGB(0x25, 0x2A, 0x32));
-        gfx_fill_grad_v(wp, 0, 160, UI_W, 160,
-                        GFX_RGB(0x25, 0x2A, 0x32), GFX_RGB(0x0E, 0x10, 0x14));
-        gfx_fill_circle_soft(wp, 120, 140, 72, GFX_RGB(0x3A, 0x46, 0x56), 4);
-        gfx_fill_rect_a4(wp, 0,   88,  108, 4, GFX_RGB(0xE0, 0x42, 0x38), 5);
-        gfx_fill_rect_a4(wp, 18,  114, 176, 4, GFX_RGB(0x7A, 0xCC, 0x18), 5);
-        gfx_fill_rect_a4(wp, 18,  114, 14,  4, GFX_RGB(0xCC, 0xFF, 0x88), 11);
-        gfx_fill_rect_a4(wp, 116, 120, 8,  144, GFX_RGB(0x33, 0x99, 0xFF), 5);
-        gfx_fill_rect_a4(wp, 116, 120, 8,  10, GFX_RGB(0xAA, 0xEE, 0xFF), 11);
-        gfx_fill_rect_a4(wp, 176, 172, 7,  96, GFX_RGB(0xE8, 0xB8, 0x30), 5);
-        gfx_fill_rect_a4(wp, 176, 172, 7,  8,  GFX_RGB(0xFF, 0xF0, 0xAA), 11);
-        gfx_fill_rect_a4(wp, 56,  234, 184, 5, GFX_RGB(0x66, 0xCC, 0x22), 5);
-    }
-}
-
-static void ensure_wallpaper(enum ui_wallpaper_id wp_req) {
-    enum ui_wallpaper_id eff = effective_wallpaper(wp_req);
-    if (s_wallpaper_fb == NULL || s_wp_built_eff == (uint8_t)eff) {
-        return;
-    }
-    struct gfx_ctx wp;
-    gfx_init(&wp, s_wallpaper_fb, LCD_WIDTH, LCD_HEIGHT, 0);
-    gfx_reset_clip(&wp);
-    ui_render_wallpaper_id_to(&wp, eff);
-    s_wp_built_eff = (uint8_t)eff;
-}
-
-/* ---------- System Service Facade (Apps & Shade) ---------- */
-
-#ifdef CATFISHOS_HOST_TEST
-static uint32_t s_host_auto_dim_ms = 20000U;
-static uint32_t s_host_auto_sleep_ms = 30000U;
-#endif
-
-void ui_srv_get_stats(struct ui_sys_stats *out) {
-    if (out == NULL) {
-        return;
-    }
-    struct tsp_state tst;
-    struct ipc_stats ist;
-    struct pmu_state pst;
-    struct thread_info th[THREAD_MAX];
-    tsp_get_state(&tst);
-    ipc_get_stats(&ist);
-    pmu_get_state(&pst);
-    uint32_t nth = thread_list(th, THREAD_MAX);
-    uint32_t total_sw = 0U;
-    for (uint32_t i = 0U; i < nth; i++) {
-        total_sw += th[i].switches;
-    }
-    int dma_on = 0;
-    lcd_get_dma_stats(&out->lcd_dma_irqs, &out->lcd_dma_wfis, &dma_on);
-    out->mm_free_bytes = (uint32_t)mm_free_bytes();
-    out->mm_total_bytes = (uint32_t)mm_total_bytes();
-    out->mm_used_bytes = (uint32_t)mm_used_bytes();
-    out->mm_allocs = mm_alloc_count();
-    out->dma_free_bytes = (uint32_t)mm_dma_free_bytes();
-    out->dma_total_bytes = (uint32_t)mm_dma_total_bytes();
-    out->dma_used_bytes = (uint32_t)mm_dma_used_bytes();
-    out->uptime_ms = uptime_ms();
-    out->ipc_sent = ist.sent;
-    out->ipc_dropped = ist.dropped;
-    out->ipc_timers = ist.timers_fired;
-    out->wfi_idle = ist.wfi_sleeps;
-    out->irq_total = icu_total_irqs();
-    out->ctx_switches = total_sw;
-    out->cpu_mhz = (uint16_t)((time_cpu_khz() + 500U) / 1000U);
-    out->cpu_load_pct = time_cpu_load_pct();
-    out->lcd_dma_on = dma_on ? 1U : 0U;
-    out->dwc2_irqs = dwc2_irq_count();
-    out->tsp_irq_hits = tst.irq_hits;
-    out->tsp_samples = tst.samples;
-    out->kpd_irq_hits = kpd_irq_count();
-    out->tsp_x = (int16_t)tst.x;
-    out->tsp_y = (int16_t)tst.y;
-    out->tsp_fw_ver = (uint8_t)tst.fw_ver;
-    out->tsp_present = tst.present ? 1U : 0U;
-    out->battery_ok = lcd_battery_present() ? 1U : 0U;
-    out->battery_mv = pst.vbat_mv;
-    out->battery_pct = pst.battery_pct;
-    out->battery_valid = pst.vbat_valid;
-    out->charging = pst.charging;
-    out->charge_full = pst.charge_full;
-    out->charger_type = pst.charger_type;
-    out->pmu_present = pst.present;
-    out->chg_user_off = pst.user_disabled;
-    out->usb_cfg = usb_is_configured() ? 1U : 0U;
-    out->dwc2_irq_on = dwc2_irq_is_enabled() ? 1U : 0U;
-#ifndef CATFISHOS_HOST_TEST
-    struct pm_stats pmst;
-    pm_get_stats(&pmst);
-    out->deep_idle = pmst.deep_idle;
-    out->auto_dim_ms = pmst.auto_dim_ms;
-    out->auto_sleep_ms = pmst.auto_sleep_ms;
-    out->sleep_count = pmst.sleep_count;
-    out->total_sleep_ms = pmst.total_sleep_ms;
-    out->dvfs_sched = (time_get_dvfs_mode() != CPU_DVFS_OFF) ? 1U : 0U;
-#else
-    out->deep_idle = 0U;
-    out->auto_dim_ms = s_host_auto_dim_ms;
-    out->auto_sleep_ms = s_host_auto_sleep_ms;
-    out->sleep_count = 0U;
-    out->total_sleep_ms = 0U;
-    out->dvfs_sched = (time_get_dvfs_mode() != CPU_DVFS_OFF) ? 1U : 0U;
-#endif
-}
-
-void ui_srv_set_dvfs_sched(int on) {
-    time_set_dvfs_mode(on ? CPU_DVFS_SCHED : CPU_DVFS_OFF);
-    ui_request_render();
-}
-
-enum ui_wallpaper_id ui_srv_get_wallpaper(void) {
-    return s_wallpaper;
-}
-
-void ui_srv_set_wallpaper(enum ui_wallpaper_id wp) {
-    if ((uint32_t)wp >= (uint32_t)UI_WP_COUNT) {
-        return;
-    }
-    s_wallpaper = wp;
-    s_wp_built_eff = 0xFFU;
-    if (s_active) {
-        ui_render_all();
-    }
-}
-
-void ui_srv_open_wallpaper_picker(void) {
-    ui_push_screen(UI_SCR_WALLPAPER);
-}
-
-void ui_srv_open_settings_page(int page_id) {
-    ui_settings_jump(page_id);
-}
-
-uint32_t ui_srv_get_bat_history(struct ui_bat_sample *out, uint32_t max,
-                                struct ui_bat_hist_meta *meta) {
-    struct pm_bat_hist_meta pmeta;
-    uint32_t n = 0U;
-    if (out != NULL && max > 0U) {
-        struct pm_bat_sample tmp[UI_BAT_HIST_MAX];
-        uint32_t cap = (max < UI_BAT_HIST_MAX) ? max : UI_BAT_HIST_MAX;
-        n = pm_get_battery_history(tmp, cap, &pmeta);
-        for (uint32_t i = 0U; i < n; i++) {
-            out[i].uptime_s = tmp[i].uptime_s;
-            out[i].pct = tmp[i].pct;
-            out[i].flags = tmp[i].flags;
-        }
-    } else {
-        n = pm_get_battery_history(NULL, 0U, &pmeta);
-    }
-    if (meta != NULL) {
-        meta->span_start_s = pmeta.span_start_s;
-        meta->span_end_s = pmeta.span_end_s;
-        meta->session_s = pmeta.session_s;
-        meta->count = pmeta.count;
-        meta->charging_now = pmeta.charging_now;
-    }
-    return n;
-}
-
-static int str_eq(const char *a, const char *b) {
-    if (a == NULL || b == NULL) {
-        return 0;
-    }
-    while (*a != '\0' && *b != '\0') {
-        if (*a++ != *b++) {
-            return 0;
-        }
-    }
-    return (*a == '\0' && *b == '\0') ? 1 : 0;
-}
-
-static void str_copy_safe(char *dst, size_t cap, const char *src) {
-    if (dst == NULL || cap == 0U) {
-        return;
-    }
-    size_t i = 0U;
-    if (src != NULL) {
-        while (src[i] != '\0' && i + 1U < cap) {
-            dst[i] = src[i];
-            i++;
-        }
-    }
-    dst[i] = '\0';
-}
-
-void ui_srv_notify_post(const struct ui_notification *n) {
-    if (n == NULL || n->id[0] == '\0') {
-        return;
-    }
-    int idx = -1;
-    for (uint8_t i = 0U; i < s_notif_count; i++) {
-        if (str_eq(s_notifs[i].id, n->id)) {
-            idx = (int)i;
-            break;
-        }
-    }
-    if (idx < 0) {
-        if (s_notif_count < UI_NOTIF_MAX) {
-            idx = (int)s_notif_count++;
-        } else {
-            /* Evict oldest non-ongoing notification, or last slot */
-            idx = (int)(UI_NOTIF_MAX - 1U);
-            for (int i = (int)UI_NOTIF_MAX - 1; i >= 0; i--) {
-                if ((s_notifs[i].flags & UI_NOTIF_ONGOING) == 0U) {
-                    idx = i;
-                    break;
-                }
-            }
-        }
-    }
-    s_notifs[idx] = *n;
-    if (s_notifs[idx].hh == 0U && s_notifs[idx].mm == 0U) {
-        uint32_t hh = 0U, mm = 0U, ss = 0U;
-        rtc_get_hms(&hh, &mm, &ss);
-        s_notifs[idx].hh = (uint8_t)hh;
-        s_notifs[idx].mm = (uint8_t)mm;
-    }
-    if (s_active) {
-        ui_request_render();
-    }
-}
-
-void ui_srv_notify_clear(const char *id) {
-    if (id == NULL || id[0] == '\0') {
-        return;
-    }
-    for (uint8_t i = 0U; i < s_notif_count; i++) {
-        if (str_eq(s_notifs[i].id, id)) {
-            for (uint8_t j = i; (uint32_t)j + 1U < s_notif_count; j++) {
-                s_notifs[j] = s_notifs[j + 1U];
-            }
-            s_notif_count--;
-            if (s_active) {
-                ui_request_render();
-            }
-            return;
-        }
-    }
-}
-
-static void ui_notify_sync_system(void) {
-    const struct ui_theme *t = &s_themes[s_theme];
-    uint8_t usb_cfg = usb_is_configured() ? 1U : 0U;
-    struct pmu_state pst;
-    pmu_get_state(&pst);
-
-    if (usb_cfg) {
-        if (!s_usb_notif_dismissed) {
-            struct ui_notification un = {0};
-            str_copy_safe(un.id, sizeof(un.id), "sys.usb");
-            str_copy_safe(un.app_id, sizeof(un.app_id), "org.catfishos.settings");
-            un.app_cmd = UI_CMD_SETTINGS_JUMP;
-            un.app_arg = 3; /* SET_USB */
-            un.icon = &g_ic_set_usb;
-            un.accent = t->accent;
-            str_copy_safe(un.title, sizeof(un.title), "USB connected");
-            str_copy_safe(un.sub, sizeof(un.sub), "Tap for USB settings");
-            un.flags = 0U;
-            ui_srv_notify_post(&un);
-        }
-    } else {
-        s_usb_notif_dismissed = 0U;
-        ui_srv_notify_clear("sys.usb");
-    }
-
-    if (pst.charging || pst.charge_full) {
-        s_low_bat_dismissed = 0U;
-        ui_srv_notify_clear("sys.batlow");
-        if (!s_chg_notif_dismissed) {
-            struct ui_notification bn = {0};
-            str_copy_safe(bn.id, sizeof(bn.id), "sys.chg");
-            str_copy_safe(bn.app_id, sizeof(bn.app_id), "org.catfishos.settings");
-            bn.app_cmd = UI_CMD_SETTINGS_JUMP;
-            bn.app_arg = 2; /* SET_BATTERY */
-            bn.icon = &g_ic_set_battery;
-            bn.accent = GFX_RGB(0x99, 0xCC, 0x00);
-            size_t pos = 0U;
-            if (pst.charge_full) {
-                ui_fmt_str(bn.title, sizeof(bn.title), &pos, "Battery full (100%)");
-            } else {
-                ui_fmt_str(bn.title, sizeof(bn.title), &pos, "Charging");
-                if (pst.vbat_valid) {
-                    ui_fmt_str(bn.title, sizeof(bn.title), &pos, " (");
-                    ui_fmt_u32(bn.title, sizeof(bn.title), &pos, pst.battery_pct);
-                    ui_fmt_str(bn.title, sizeof(bn.title), &pos, "%)");
-                }
-            }
-            pos = 0U;
-            if (pst.vbat_valid) {
-                ui_fmt_u32(bn.sub, sizeof(bn.sub), &pos, pst.vbat_mv);
-                ui_fmt_str(bn.sub, sizeof(bn.sub), &pos, " mV | ");
-            }
-            ui_fmt_str(bn.sub, sizeof(bn.sub), &pos,
-                       (pst.charger_type == PMU_CHG_TA) ? "AC Adapter" : "USB Charger");
-            bn.flags = 0U;
-            ui_srv_notify_post(&bn);
-        }
-    } else {
-        s_chg_notif_dismissed = 0U;
-        ui_srv_notify_clear("sys.chg");
-        if (pst.vbat_valid && pst.battery_pct <= 15U && !s_low_bat_dismissed) {
-            struct ui_notification ln = {0};
-            str_copy_safe(ln.id, sizeof(ln.id), "sys.batlow");
-            str_copy_safe(ln.app_id, sizeof(ln.app_id), "org.catfishos.settings");
-            ln.app_cmd = UI_CMD_SETTINGS_JUMP;
-            ln.app_arg = 2;
-            ln.icon = &g_ic_set_battery;
-            ln.accent = GFX_RGB(0xE0, 0x40, 0x30);
-            size_t pos = 0U;
-            ui_fmt_str(ln.title, sizeof(ln.title), &pos, "Battery low (");
-            ui_fmt_u32(ln.title, sizeof(ln.title), &pos, pst.battery_pct);
-            ui_fmt_str(ln.title, sizeof(ln.title), &pos, "%)");
-            pos = 0U;
-            ui_fmt_u32(ln.sub, sizeof(ln.sub), &pos, pst.vbat_mv);
-            ui_fmt_str(ln.sub, sizeof(ln.sub), &pos, " mV | Connect charger");
-            ln.flags = 0U;
-            ui_srv_notify_post(&ln);
-        } else if (!pst.vbat_valid || pst.battery_pct > 18U) {
-            s_low_bat_dismissed = 0U;
-            ui_srv_notify_clear("sys.batlow");
-        }
-    }
-}
-
-uint32_t ui_notify_list(struct ui_notification *out, uint32_t max) {
-    ui_notify_sync_system();
-    uint32_t n = (s_notif_count < max) ? (uint32_t)s_notif_count : max;
-    if (out != NULL) {
-        for (uint32_t i = 0U; i < n; i++) {
-            out[i] = s_notifs[i];
-        }
-    }
-    return n;
-}
-
-static void mark_notif_dismissed(const char *id) {
-    if (str_eq(id, "sys.batlow")) {
-        s_low_bat_dismissed = 1U;
-    } else if (str_eq(id, "sys.usb")) {
-        s_usb_notif_dismissed = 1U;
-    } else if (str_eq(id, "sys.chg")) {
-        s_chg_notif_dismissed = 1U;
-    }
-}
-
-void ui_notify_dismiss_idx(uint32_t idx) {
-    if (idx >= s_notif_count) {
-        return;
-    }
-    mark_notif_dismissed(s_notifs[idx].id);
-    for (uint32_t j = idx; j + 1U < s_notif_count; j++) {
-        s_notifs[j] = s_notifs[j + 1U];
-    }
-    s_notif_count--;
-    ui_request_render();
-}
-
-void ui_notify_clear_all(void) {
-    for (uint8_t i = 0U; i < s_notif_count; i++) {
-        mark_notif_dismissed(s_notifs[i].id);
-    }
-    s_notif_count = 0U;
-    ui_request_render();
-}
-
 int ui_is_locked(void) {
     return (s_screen == UI_SCR_LOCK) ? 1 : 0;
-}
-
-void ui_notify_activate(const struct ui_notification *n) {
-    if (n == NULL) {
-        return;
-    }
-    if (ui_is_locked()) {
-        ui_show_toast("Unlock device first");
-        return;
-    }
-    char id[28];
-    char app_id[28];
-    int cmd = n->app_cmd;
-    int arg = n->app_arg;
-    str_copy_safe(id, sizeof(id), n->id);
-    str_copy_safe(app_id, sizeof(app_id), n->app_id);
-
-    if ((n->flags & UI_NOTIF_ONGOING) == 0U) {
-        ui_srv_notify_clear(id);
-    }
-    if (app_id[0] != '\0') {
-        const struct ui_app_manifest *app = ui_app_find_by_id(app_id);
-        if (app != NULL) {
-            enum ui_screen scr = ui_app_screen(app);
-            if (cmd != 0) {
-                const struct ui_screen_ops *ops = ui_get_screen_ops(scr);
-                if (ops->on_command != NULL) {
-                    ops->on_command(cmd, arg);
-                }
-            }
-            if (scr == UI_SCR_SETTINGS && cmd == UI_CMD_SETTINGS_JUMP) {
-                ui_settings_jump(arg);
-            } else {
-                ui_push_screen(scr);
-            }
-            return;
-        }
-    }
-    ui_shade_close(1);
-    sync_anim_timer();
-}
-
-void ui_srv_set_auto_dim_ms(uint32_t ms) {
-#ifndef CATFISHOS_HOST_TEST
-    pm_set_auto_dim_ms(ms);
-#else
-    if (s_host_auto_sleep_ms > 0U && ms >= s_host_auto_sleep_ms) {
-        ms = 0U;
-    }
-    s_host_auto_dim_ms = ms;
-#endif
-}
-
-void ui_srv_set_auto_sleep_ms(uint32_t ms) {
-#ifndef CATFISHOS_HOST_TEST
-    pm_set_auto_sleep_ms(ms);
-#else
-    s_host_auto_sleep_ms = ms;
-    if (ms > 0U && s_host_auto_dim_ms >= ms) {
-        s_host_auto_dim_ms = (ms >= 10000U) ? (ms - 5000U) : (ms / 2U);
-    }
-#endif
-}
-
-void ui_srv_set_charging(int enable) {
-    (void)pmu_set_user_charge(enable);
-    ui_request_render();
-}
-
-void ui_srv_get_build_info(struct ui_build_info *out) {
-    if (out == NULL) {
-        return;
-    }
-    const struct catfish_build_info *bi = catfish_get_build_info();
-    out->build_type = bi->build_type;
-    out->build_datetime = bi->build_datetime;
-    out->compiler = bi->compiler;
-    out->opt_flags = bi->opt_flags;
-}
-
-uint32_t ui_srv_get_threads(struct ui_thread_snap *out, uint32_t max) {
-    if (out == NULL || max == 0U) {
-        return 0U;
-    }
-    struct thread_info th[THREAD_MAX];
-    uint32_t n = thread_list(th, THREAD_MAX);
-    if (n > max) {
-        n = max;
-    }
-    for (uint32_t i = 0U; i < n; i++) {
-        out[i].id = th[i].id;
-        out[i].switches = th[i].switches;
-        out[i].mode = th[i].is_user ? 0U : 1U;
-        out[i].state = (th[i].state == THREAD_RUNNING) ? 1U
-                     : ((th[i].state == THREAD_READY) ? 0U : 2U);
-        out[i].prio = th[i].prio;
-        for (size_t k = 0U; k < 15U; k++) {
-            out[i].name[k] = th[i].name[k];
-            if (th[i].name[k] == '\0') {
-                break;
-            }
-        }
-        out[i].name[15] = '\0';
-    }
-    return n;
-}
-
-void ui_srv_get_hms(uint32_t *hh, uint32_t *mm, uint32_t *ss, uint32_t *sub) {
-    uint32_t h = 0U, m = 0U, s = 0U;
-    rtc_get_hms(&h, &m, &s);
-    if (hh != NULL) {
-        *hh = h;
-    }
-    if (mm != NULL) {
-        *mm = m;
-    }
-    if (ss != NULL) {
-        *ss = s;
-    }
-    if (sub != NULL) {
-        *sub = rtc_subsec();
-    }
-}
-
-void ui_srv_get_datetime(uint16_t *year, uint8_t *month, uint8_t *day, uint8_t *wday,
-                         uint8_t *hh, uint8_t *mm, uint8_t *ss) {
-    rtc_get_datetime(year, month, day, wday, hh, mm, ss);
-}
-
-int ui_srv_set_datetime(uint16_t year, uint8_t month, uint8_t day,
-                        uint8_t hh, uint8_t mm, uint8_t ss) {
-    int rc = rtc_set_datetime(year, month, day, hh, mm, ss);
-    if (rc == 0) {
-        s_last_min = 0xFFFFFFFFU;
-        ui_request_render();
-    }
-    return rc;
-}
-
-uint8_t ui_srv_days_in_month(uint16_t year, uint8_t month) {
-    return rtc_days_in_month(year, month);
-}
-
-void ui_srv_fmt_date(char *dst, size_t cap, uint16_t year, uint8_t month,
-                     uint8_t day, uint8_t wday) {
-    static const char *const k_wday[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-    static const char *const k_mon[12] = {
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-    };
-    if (dst == NULL || cap == 0U) {
-        return;
-    }
-    size_t pos = 0U;
-    ui_fmt_str(dst, cap, &pos, k_wday[(wday < 7U) ? wday : 0U]);
-    ui_fmt_str(dst, cap, &pos, ", ");
-    ui_fmt_str(dst, cap, &pos, k_mon[(month >= 1U && month <= 12U) ? (month - 1U) : 0U]);
-    ui_fmt_ch(dst, cap, &pos, ' ');
-    ui_fmt_u32(dst, cap, &pos, day);
-    ui_fmt_str(dst, cap, &pos, ", ");
-    ui_fmt_u32(dst, cap, &pos, year);
-}
-
-uint32_t ui_srv_uptime_ms(void) {
-    return uptime_ms();
-}
-
-uint32_t ui_srv_log_seq(void) {
-    return log_write_seq();
-}
-
-size_t ui_srv_log_tail(char *dst, size_t cap, uint32_t *out_seq) {
-    uint32_t n = log_copy_tail(dst, (uint32_t)cap);
-    if (out_seq != NULL) {
-        *out_seq = log_write_seq();
-    }
-    return (size_t)n;
-}
-
-static uint8_t q15_to_pct(uint16_t v) {
-    uint32_t pct = ((uint32_t)v * 100U + 16384U) >> 15;
-    return (uint8_t)((pct > 100U) ? 100U : pct);
-}
-
-void ui_srv_audio_get(struct ui_audio_stats *out) {
-    if (out == NULL) {
-        return;
-    }
-    struct audio_state st;
-    audio_get_state(&st);
-    out->dsp_booted = st.dsp_booted;
-    out->fw_loaded = st.fw_loaded;
-    out->route = st.route;
-    out->mic = st.mic;
-    out->volume = st.volume;
-    out->mic_gain = st.mic_gain;
-    out->muted = st.muted;
-    out->tone_active = st.tone_active;
-    out->pcm_tx_active = st.pcm_tx_active;
-    out->pcm_rx_active = st.pcm_rx_active;
-    out->loopback = st.loopback;
-    out->mic_peak_pct = q15_to_pct(st.mic_peak_q15);
-    out->mic_rms_pct = q15_to_pct(st.mic_rms_q15);
-    out->dsp_ver = st.dsp_ver;
-    out->dsp_irqs = st.dsp_irqs;
-}
-
-int ui_srv_audio_set_route(uint8_t route) {
-    return audio_set_route((enum audio_route)route);
-}
-
-int ui_srv_audio_set_volume(uint8_t pct) {
-    return audio_set_volume(pct);
-}
-
-int ui_srv_audio_set_mute(int mute) {
-    return audio_set_mute(mute);
-}
-
-int ui_srv_audio_beep(void) {
-    int rc = audio_play_chime(AUDIO_CHIME_BEEP);
-    if (rc != AUDIO_OK) {
-        rc = audio_tone_start(880U, 0U, 200U, 80U);
-    }
-    return rc;
-}
-
-int ui_srv_audio_mic_toggle(uint8_t mic) {
-    if (mic == 0U) {
-        return audio_pcm_rx_stop();
-    }
-    return audio_pcm_rx_start((enum audio_mic)mic);
-}
-
-int ui_srv_audio_set_loopback(int enable) {
-    return audio_set_loopback(enable);
 }
 
 static void ui_sleep_display(void);
@@ -832,14 +153,10 @@ enum ui_theme_id ui_theme_id_cur(void) {
     return s_theme;
 }
 
-void ui_draw_wallpaper_band(int16_t y0, int16_t y1) {
-    ensure_wallpaper(s_wallpaper);
-    if (s_wallpaper_fb != NULL) {
-        gfx_copy_rows(&s_ctx, s_wallpaper_fb, y0, y1);
-    } else {
-        gfx_fill_rect(&s_ctx, 0, y0, UI_W, (int16_t)(y1 - y0), s_themes[s_theme].bg);
-    }
+void ui_invalidate_status_clock(void) {
+    s_last_min = 0xFFFFFFFFU;
 }
+
 
 void ui_request_render(void) {
     s_render_pending = 1U;
@@ -847,7 +164,7 @@ void ui_request_render(void) {
 
 void ui_request_anim(void) {
     s_anim_req = 1U;
-    sync_anim_timer();
+    ui_sync_anim_timer();
 }
 
 uint8_t ui_get_backlight(void) {
@@ -1081,7 +398,7 @@ static void start_transition(enum ui_screen bg, enum ui_screen fg, int closing) 
         s_trans_ox = closing ? 0 : UI_W;
         s_trans_oy = 0;
     }
-    sync_anim_timer();
+    ui_sync_anim_timer();
     ui_render_all();
 }
 
@@ -1173,7 +490,7 @@ void ui_go_back(void) {
     }
     if (ui_shade_is_open()) {
         ui_shade_close(1);
-        sync_anim_timer();
+        ui_sync_anim_timer();
         return;
     }
     if (s_screen == UI_SCR_LOCK) {
@@ -1286,7 +603,7 @@ void ui_open_lockscreen(void) {
     if (ops->on_enter != NULL) {
         ops->on_enter();
     }
-    sync_anim_timer();
+    ui_sync_anim_timer();
     ui_render_all();
 }
 
@@ -1321,7 +638,7 @@ static void render_statusbar(void) {
     uint8_t usb_cfg = usb_is_configured() ? 1U : 0U;
     struct pmu_state pst;
     pmu_get_state(&pst);
-    uint8_t bat_ok = lcd_battery_present() ? 1U : 0U;
+    uint8_t bat_ok = pmu_battery_present() ? 1U : 0U;
 
     s_last_min = hh * 60U + mm;
     s_last_usb = usb_cfg;
@@ -1334,11 +651,12 @@ static void render_statusbar(void) {
     if (usb_cfg) {
         gfx_blit_a4(&s_ctx, 6, 0, &g_ic_stat_usb, t->text_pri);
     }
-    if (s_notif_count > 0U) {
+    uint32_t ncnt = ui_notify_count();
+    if (ncnt > 0U) {
         int16_t nx = usb_cfg ? 26 : 6;
         gfx_fill_round_rect(&s_ctx, nx, 4, 12, 12, 3, t->accent, 14U);
         char nb[3];
-        nb[0] = (s_notif_count >= 10U) ? '+' : (char)('0' + s_notif_count);
+        nb[0] = (ncnt >= 10U) ? '+' : (char)('0' + ncnt);
         nb[1] = '\0';
         gfx_draw_text(&s_ctx, (int16_t)(nx + 3), 4, &g_font_ui_sm, nb, GFX_RGB(0x00, 0x00, 0x00));
     }
@@ -1488,7 +806,7 @@ static void render_zoom_transition(void) {
     gfx_reset_clip(&s_ctx);
 }
 
-static void ui_render_all(void) {
+void ui_render_all(void) {
     if (!s_active || s_display_off) {
         return;
     }
@@ -1541,7 +859,7 @@ static int anim_needed(void) {
     return 0;
 }
 
-static void sync_anim_timer(void) {
+void ui_sync_anim_timer(void) {
     if (s_timer_port == IPC_PORT_NONE) {
         return;
     }
@@ -1563,7 +881,7 @@ void ui_show_toast(const char *msg) {
     if (msg == NULL) {
         s_toast[0] = '\0';
         s_toast_until_ms = 0U;
-        sync_anim_timer();
+        ui_sync_anim_timer();
         return;
     }
     size_t i = 0U;
@@ -1580,7 +898,7 @@ void ui_show_toast(const char *msg) {
         (void)ipc_timer_add(s_timer_port, UI_TOAST_MS - UI_TOAST_FADE_MS, 0,
                             UI_TIMER_TOAST_FADE_CK, &s_toast_fade_timer_id);
     }
-    sync_anim_timer();
+    ui_sync_anim_timer();
     ui_render_all();
 }
 
@@ -1642,7 +960,7 @@ static void on_anim_tick(void) {
     if (need_render) {
         ui_render_all();
     }
-    sync_anim_timer();
+    ui_sync_anim_timer();
 }
 
 static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
@@ -1664,7 +982,7 @@ static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
     }
     if (msg->arg[1] == UI_TIMER_TOAST_FADE_CK) {
         s_toast_fade_timer_id = 0U;
-        sync_anim_timer();
+        ui_sync_anim_timer();
         return;
     }
     if (msg->arg[1] == UI_TIMER_ANIM_CK) {
@@ -1763,7 +1081,7 @@ void ui_on_pm_sleep(void) {
         (void)ipc_timer_cancel(s_sec_timer_id);
         s_sec_timer_id = 0U;
     }
-    sync_anim_timer();
+    ui_sync_anim_timer();
 }
 
 void ui_on_pm_wake(uint8_t *out_bl_pct) {
@@ -1852,7 +1170,7 @@ void ui_handle_input(const struct ipc_msg *msg) {
         if (s_home_key_down && !s_home_long_fired) {
             if (ui_shade_is_open()) {
                 ui_shade_close(1);
-                sync_anim_timer();
+                ui_sync_anim_timer();
             } else if (s_screen != UI_SCR_LOCK) {
                 ui_go_back();
             }
@@ -1866,7 +1184,7 @@ void ui_handle_input(const struct ipc_msg *msg) {
         if (msg->type == IPC_MSG_TOUCHKEY_DOWN) {
             if (msg->arg[0] == TSP_KEY_RIGHT) {
                 ui_shade_close(1);
-                sync_anim_timer();
+                ui_sync_anim_timer();
             } else if (msg->arg[0] == TSP_KEY_LEFT && s_screen != UI_SCR_LOCK) {
                 ui_set_theme((s_theme == UI_THEME_GINGERBREAD) ? UI_THEME_HOLO : UI_THEME_GINGERBREAD);
             }
@@ -1898,7 +1216,7 @@ void ui_handle_input(const struct ipc_msg *msg) {
     s_anim_req = 0U;
     if (ui_shade_handle_input(msg)) {
         if (s_anim_req) {
-            sync_anim_timer();
+            ui_sync_anim_timer();
         }
         if (s_render_pending) {
             ui_render_all();
@@ -1914,7 +1232,7 @@ void ui_handle_input(const struct ipc_msg *msg) {
             if (s_render_pending) {
                 ui_render_all();
             }
-            sync_anim_timer();
+            ui_sync_anim_timer();
         }
         return;
     }
@@ -1946,7 +1264,7 @@ void ui_handle_input(const struct ipc_msg *msg) {
     }
 
     if (s_anim_req) {
-        sync_anim_timer();
+        ui_sync_anim_timer();
     }
     if (s_render_pending) {
         ui_render_all();
@@ -1960,8 +1278,13 @@ int ui_init(void) {
     if (fb == NULL) {
         return -1;
     }
-    if (s_wallpaper_fb == NULL) {
-        s_wallpaper_fb = (uint16_t *)kmalloc_aligned(UI_FB_BYTES, 32U);
+    static uint8_t s_wp_inited;
+    if (!s_wp_inited) {
+        uint16_t *wp_fb = (uint16_t *)kmalloc_aligned(UI_FB_BYTES, 32U);
+        if (wp_fb != NULL) {
+            ui_wallpaper_init_fb(wp_fb);
+            s_wp_inited = 1U;
+        }
     }
     if (s_trans_fb == NULL) {
         s_trans_fb = (uint16_t *)kmalloc_aligned(UI_FB_BYTES, 32U);
@@ -1982,10 +1305,7 @@ int ui_init(void) {
     s_stack[0] = UI_SCR_HOME;
     s_stack_len = 1U;
     s_screen = UI_SCR_HOME;
-    s_notif_count = 0U;
-    s_low_bat_dismissed = 0U;
-    s_usb_notif_dismissed = 0U;
-    s_chg_notif_dismissed = 0U;
+    ui_notify_reset();
     ui_notify_sync_system();
     ui_shade_reset();
     s_hw_backlight = s_backlight;
@@ -2011,7 +1331,7 @@ void ui_set_enabled(int on) {
         ui_get_screen_ops(s_screen)->on_enter();
         ui_render_all();
     }
-    sync_anim_timer();
+    ui_sync_anim_timer();
 }
 
 int ui_is_active(void) {
@@ -2023,9 +1343,7 @@ void ui_set_theme(enum ui_theme_id theme) {
         return;
     }
     s_theme = theme;
-    if (s_wallpaper == UI_WP_AUTO) {
-        s_wp_built_eff = 0xFFU;
-    }
+    ui_wallpaper_on_theme_change();
     ui_notify_sync_system();
     if (s_active) {
         ui_render_all();

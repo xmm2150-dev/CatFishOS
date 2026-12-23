@@ -23,7 +23,11 @@
 
 #include <stddef.h>
 
+#ifndef CATFISHOS_HOST_TEST
+static uint32_t s_l1_table[MMU_L1_ENTRIES] __attribute__((aligned(16384), section(".mmu_l1")));
+#else
 static uint32_t s_l1_table[MMU_L1_ENTRIES] __attribute__((aligned(16384)));
+#endif
 static uint32_t s_l2_mb0[MMU_L2_ENTRIES]   __attribute__((aligned(1024)));
 static uint32_t s_l2_mb600[MMU_L2_ENTRIES] __attribute__((aligned(1024)));
 static uint32_t s_l2_kstack[MMU_L2_ENTRIES] __attribute__((aligned(1024)));

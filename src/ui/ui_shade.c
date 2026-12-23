@@ -285,6 +285,18 @@ static int16_t qs_tile_h(void) {
     return s_qs_edit ? 38 : 44;
 }
 
+static int qs_divmod_u16(int16_t val, int16_t stride, int16_t *out_rem) {
+    int q = 0;
+    while (val >= stride) {
+        val = (int16_t)(val - stride);
+        q++;
+    }
+    if (out_rem != NULL) {
+        *out_rem = val;
+    }
+    return q;
+}
+
 static int qs_active_slot_at(int16_t x, int16_t y, int16_t base_y, int *out_is_remove_x) {
     int16_t ry = (int16_t)(y - (base_y + SHADE_GRID_Y - s_qs_scroll));
     int16_t rx = (int16_t)(x - SHADE_TILE_X0);
@@ -292,13 +304,12 @@ static int qs_active_slot_at(int16_t x, int16_t y, int16_t base_y, int *out_is_r
     if (rx < 0 || ry < 0) {
         return -1;
     }
-    int col = (int)(rx / (SHADE_TILE_W + SHADE_TILE_GAP));
-    int row = (int)(ry / (th + SHADE_TILE_GAP));
+    int16_t lx = 0, ly = 0;
+    int col = qs_divmod_u16(rx, (int16_t)(SHADE_TILE_W + SHADE_TILE_GAP), &lx);
+    int row = qs_divmod_u16(ry, (int16_t)(th + SHADE_TILE_GAP), &ly);
     if (col < 0 || col >= SHADE_TILE_COLS || row < 0) {
         return -1;
     }
-    int16_t lx = (int16_t)(rx % (SHADE_TILE_W + SHADE_TILE_GAP));
-    int16_t ly = (int16_t)(ry % (th + SHADE_TILE_GAP));
     if (lx >= SHADE_TILE_W || ly >= th) {
         return -1;
     }
@@ -325,12 +336,13 @@ static int qs_avail_tile_at(int16_t x, int16_t y, int16_t base_y) {
     if (rx < 0 || ry < 0) {
         return -1;
     }
-    int col = (int)(rx / (SHADE_TILE_W + SHADE_TILE_GAP));
-    int row = (int)(ry / 36);
+    int16_t lx = 0, ly = 0;
+    int col = qs_divmod_u16(rx, (int16_t)(SHADE_TILE_W + SHADE_TILE_GAP), &lx);
+    int row = qs_divmod_u16(ry, 36, &ly);
     if (col < 0 || col >= SHADE_TILE_COLS || row < 0) {
         return -1;
     }
-    if ((rx % (SHADE_TILE_W + SHADE_TILE_GAP)) >= SHADE_TILE_W || (ry % 36) >= 32) {
+    if (lx >= SHADE_TILE_W || ly >= 32) {
         return -1;
     }
     int target_av = row * SHADE_TILE_COLS + col;

@@ -70,6 +70,40 @@ int main(void) {
     assert(mm_dma_used_bytes() == 0U);
     assert(mm_dma_free_bytes() == mm_dma_total_bytes());
 
+    /* Exhaustive aligned/unaligned mm_copy & mm_zero with guard sentinels */
+    static uint8_t src_buf[96] __attribute__((aligned(16)));
+    static uint8_t dst_buf[96] __attribute__((aligned(16)));
+    for (size_t i = 0U; i < sizeof(src_buf); i++) {
+        src_buf[i] = (uint8_t)(0x31U + i * 7U);
+    }
+    for (size_t d_off = 0U; d_off < 4U; d_off++) {
+        for (size_t s_off = 0U; s_off < 4U; s_off++) {
+            for (size_t len = 0U; len <= 67U; len++) {
+                memset(dst_buf, 0xCC, sizeof(dst_buf));
+                mm_copy(dst_buf + 8U + d_off, src_buf + 8U + s_off, len);
+                for (size_t i = 0U; i < 8U + d_off; i++) {
+                    assert(dst_buf[i] == 0xCCU);
+                }
+                for (size_t i = 0U; i < len; i++) {
+                    assert(dst_buf[8U + d_off + i] == src_buf[8U + s_off + i]);
+                }
+                for (size_t i = 8U + d_off + len; i < sizeof(dst_buf); i++) {
+                    assert(dst_buf[i] == 0xCCU);
+                }
+                mm_zero(dst_buf + 8U + d_off, len);
+                for (size_t i = 0U; i < 8U + d_off; i++) {
+                    assert(dst_buf[i] == 0xCCU);
+                }
+                for (size_t i = 0U; i < len; i++) {
+                    assert(dst_buf[8U + d_off + i] == 0U);
+                }
+                for (size_t i = 8U + d_off + len; i < sizeof(dst_buf); i++) {
+                    assert(dst_buf[i] == 0xCCU);
+                }
+            }
+        }
+    }
+
     printf("[PASS] test_mm (heap=%zuB, dma=%zuB)\n",
            mm_total_bytes(), mm_dma_total_bytes());
     return 0;

@@ -5,16 +5,20 @@ Build and run rules are in `../README.md`; the hardware and diagnostics log
 is `BRINGUP.md` in this directory. Repository-wide hardware constraints are
 in root `AGENTS.md` (sections 1 and 7 apply here without exceptions).
 
-**Cross-checked: 2026-12-15.** Status: the kernel/driver scaffold works, the
+**Cross-checked: 2026-12-23.** Status: the kernel/driver scaffold works, the
 `kmain` loop uses the **event-driven IPC model (`src/kernel/ipc.{c,h}`,
 `ipc_run()`)**, exception vectors and `icu_dispatcher` run from **ITCM
 `0xFFFF0000` (`SCTLR.V=1`)**, MMU + WB D-Cache + preemptive threads + `kfree`/DMA
 pool are active (`mmu=1, dc=1, sched=on`), and all brought-up peripherals are
 **hardware-verified on GT-S5222 (`ram-boot`)**: CAPCOM tick IRQ (`TIME_HZ = 250U`,
 `4 ms`), USB log + interactive shell, GRA RGB565 LCD DMA + `fbcon`, `RTC` / `OSC32K` (`32.768 kHz`),
-pure-IRQ 4-key `KPD` (`ICU 71`), and pure-IRQ `TSP` (`ICU 30`). The CAPCOM
+pure-IRQ 4-key `KPD` (`ICU 71`), pure-IRQ `TSP` (`ICU 30`), and TeakLite `AUDIO` DSP v3 + AFE. The CAPCOM
 period in absolute timer ticks is confirmed (`406.25 kHz`, `TIME_CAPCOM_DELTA = 1625`); the
-divider source is marked `TODO` in `timer.c`.
+divider source is marked `TODO` in `timer.c`. A 4-stage refactoring (`2026-12-23`)
+reclaimed `.bss` alignment holes, eliminated audio probe bloat and `src/drivers/` -> `time.h`
+coupling, fixed `sched_wake_thread()` / orphaned IPC timers, converted `shell.c` to table dispatch,
+split `ui.c`, removed `ui_shade.c` `__aeabi_idivmod` and the `4.6 KiB` battery-history stack chain,
+and kept the `512 KiB` SDRAM budget (`100.0 KiB` headroom) intact.
 
 ## Tree and layers
 
@@ -35,6 +39,9 @@ CatFishOS/
       exc_handlers.S  # 64-byte ITCM template (.vectors) and Und/SWI/PAbt/DAbt/FIQ handlers
       aeabi_div.S     # RTABI division __aeabi_uidivmod/__aeabi_uidiv/__aeabi_umod
     platform/
+      arch_irq.h      # CPSR.I critical sections (irq_save/irq_restore; host-test stubs)
+      delay.{c,h}     # shared busy-wait delay helpers for drivers & kernel
+      build_info.{c,h}# compile-time build type, timestamp, compiler & flags
       mmio.h          # rd32/wr32/rd16/wr16/rd8/wr8, cpu_wfi, CP15 helpers, SoC bases
     drivers/
       usb/  dwc2.{c,h}        # DWC2 device: PHY/core init, EP0, EP1 bulk-IN (log), EP2 bulk-OUT (shell RX), ICU 9 IRQ
@@ -48,7 +55,7 @@ CatFishOS/
       kpd/  kpd.{c,h}         # keypad matrix 0xE4200000 (HOME/POWER/VOL_UP/VOL_DN, ICU 71)
       i2c/  i2c.{c,h}         # GPIO bit-bang I2C master (TSP PCL 4/5, PMU PCL 8/44)
       tsp/  tsp.{c,h}         # capacitive touch (0x20), PMU VTOUCH_2.9V (0x25), EINT id=9 (ICU 30)
-      pmu/  pmu.{c,h}         # MAX8985 charger/PMIC (0x25) + PMB8815 ADC VBAT
+      pmu/  pmu.{c,h}         # MAX8985 charger/PMIC (0x25) + PMB8815 ADC VBAT, pmu_battery_present/pmu_chg_name
       audio/audio.{c,h}       # TeakLite DSP (0xE3300000) & AFE SPK/RCV/HS/MIC1/MIC2 + PCM
             audio_dsp_v3.c    # embedded TeakLite DSP v3 binary (12366 B) & 163-word filter table
             audio_nand.c      # optional read-only OneNAND part_3 DSP v3 & filter table loader
@@ -59,27 +66,37 @@ CatFishOS/
       thread.{c,h}    # preemptive SVC32/USR32 threads, guarded kstacks, TTBR0 switching
       syscall.{c,h}   # ARM EABI SWI trap dispatcher, copy_{from,to}_user, USR32 abort hook
       usrtest.{c,h}   # .user USR32 isolation, SWI IPC, and fault-containment self-test
-      shell.{c,h}     # interactive shell (help/info/ps/usrtest/mmu/ipc/icu/rtc/kpd/i2c/tsp/rd/wr/lcd/fb/ui)
+      shell.{c,h}     # table-driven interactive shell (help/info/ps/usrtest/mmu/ipc/icu/rtc/kpd/i2c/tsp/rd/wr/lcd/fb/ui/pmu/audio)
       log.{c,h}       # ring log + klog_{err,info,dbg} levels + USB/fbcon idle hook
       time.{c,h}      # 250 Hz system tick (+ IPC tick hook), uptime_ms, msleep, udelay
-      mm.{c,h}        # coalescing kfree allocator (60 MiB cached heap + 1 MiB uncached DMA pool)
+      mm.{c,h}        # coalescing kfree allocator (60 MiB cached heap + 1 MiB uncached DMA pool), aligned copy/zero
       mmu.{c,h}       # ARMv5 AP=01/10/11 MMU, guarded kstacks, per-task USR32 TTBR0, D-Cache + BP
-      irq.h           # critical sections CPSR.I (irq_save/irq_restore; CATFISHOS_HOST_TEST stubs)
-      panic.{c,h}     # panic() + KASSERT(): USB dump and CPU halt
+      irq.h           # thin compatibility alias including platform/arch_irq.h
+      panic.{c,h}     # panic(), KASSERT(), exc_report/exc_set_stage/icu_set_usr_fault_handler
     ui/
       gfx.{c,h}       # clipped RGB565 + A4 2D primitives, dirty_bands tracking
       ui_assets.{c,h} # generated AOSP Apache 2.0 Roboto A4 fonts (11..22px) + icons
-      ui_priv.h       # compositor/theme/screen vtable & ui_srv_* facade declarations
+      ui_priv.h       # compositor/theme/screen vtable & internal UI module declarations
       ui_widgets.{c,h}# ActionBar, TabBar, Switch/Radio/SeekBar, AnalogClock, kinetic ListView
       ui_kit.{c,h}    # unified App Toolkit (ui_page gesture/scroll controller, tiles, keys)
-      ui_shade.{c,h}  # AOSP 4.2 Quick Settings pull-down shade + live brightness SeekBar
+      ui_shade.{c,h}  # AOSP 4.2 Quick Settings pull-down shade + live brightness SeekBar (div-free)
       ui_apps.c       # launcher app & screen ops dispatch table
-      ui.{c,h}        # SVC32 compositor core, back stack, Toast timer, ui_srv_* facade, 0 FPS idle
-      apps/app_*.c    # modular screens (home, drawer, settings, clock, sysmon, console, calc, touch, recents, lock)
+      ui_wallpaper.c  # procedural wallpaper renderers & cached framebuffer
+      ui_notify.c     # dynamic notification store & system notification sync
+      ui_services.c   # ui_srv_* kernel/driver facade (zero-copy battery history)
+      ui.{c,h}        # SVC32 compositor core, back stack, transitions, Toast timer, 0 FPS idle
+      sys/sys_*.c     # SystemUI screens (home, drawer, recents, lock, wallpaper)
+      apps/app_*.c    # isolated modular apps (settings, clock, sysmon, console, calc, touch)
   tests/
     test_mm.c         # host ASan/UBSan coalescing allocator & DMA pool tests
     test_mmu.c        # host ASan/UBSan ARMv5 MMU descriptor & user-range tests
     test_audio.c      # host ASan/UBSan TeakLite DSP, OneNAND guard, tone & mic PCM tests
+    test_pm.c         # host ASan/UBSan power-management state & timeout tests
+    test_pmu.c        # host ASan/UBSan MAX8985 PMIC & OCV curve tests
+    test_rtc.c        # host ASan/UBSan RTC calendar, midnight & leap-year tests
+    test_irq_storm.c  # host ASan/UBSan DWC2/TSP IRQ-storm & I2C recovery tests
+    test_kernel_edge.c# host ASan/UBSan scheduler, timer & orphaned IPC timer tests
+    test_shell.c      # host ASan/UBSan table-driven shell parser & dispatch tests
     test_ui_host.c    # host UI compositor tests + PPM screenshot generator
 ```
 

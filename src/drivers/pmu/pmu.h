@@ -65,6 +65,10 @@ int  pmu_charger_enable(int enable);
 int  pmu_set_user_charge(int enable);
 void pmu_get_state(struct pmu_state *out);
 
+/* Battery presence via PCL 0x90 (0xE4800148 bit 9: 0=present, 1=absent). */
+int         pmu_battery_present(void);
+const char *pmu_chg_name(uint8_t charger_type);
+
 int  pmu_reg_read(uint8_t reg, uint8_t *val);
 int  pmu_reg_write(uint8_t reg, uint8_t val);
 

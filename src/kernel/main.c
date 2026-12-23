@@ -16,6 +16,7 @@
  */
 
 #include "audio.h"
+#include "delay.h"
 #include "dwc2.h"
 #include "fbcon.h"
 #include "i2c.h"
@@ -136,7 +137,7 @@ static void lcd_wait_dcc_irq(volatile const int *done_flag) {
     }
     uint32_t start_ms = uptime_ms();
     while (*done_flag == 0) {
-        if ((rd32(LCD_DBI_BASE + 0x38U) & 3U) == 0U && (uint32_t)(uptime_ms() - start_ms) > 0U) {
+        if (!lcd_is_busy() && (uint32_t)(uptime_ms() - start_ms) > 0U) {
             return;
         }
         if ((uint32_t)(uptime_ms() - start_ms) >= 100U) {
@@ -163,7 +164,7 @@ static const struct tsp_ops s_tsp_ops = {
 static const struct pmu_ops s_pmu_ops = {
     .i2c_write       = pmu_bus_write,
     .i2c_write_read  = pmu_bus_write_read,
-    .battery_present = lcd_battery_present,
+    .battery_present = pmu_battery_present,
     .delay_ms        = msleep
 };
 
@@ -171,7 +172,7 @@ static void audio_sync_timer(void) {
     struct audio_state st;
     audio_get_state(&st);
     int need_timer = (st.tone_active || st.pcm_tx_active || st.pcm_rx_active ||
-                      st.loopback || audio_probe_active());
+                      st.loopback);
     if (need_timer && s_audio_timer_id == 0U) {
         int trc = ipc_timer_add(IPC_PORT_AUDIO, TIME_TICK_MS, 1,
                                 KERNEL_TIMER_COOKIE_AUDIO, &s_audio_timer_id);
@@ -209,7 +210,9 @@ static const struct audio_ops s_audio_ops = {
     .msleep   = msleep,
     .udelay   = udelay,
     .on_event = on_audio_driver_evt,
-    .log      = audio_log_cb
+    .log      = audio_log_cb,
+    .alloc    = kmalloc,
+    .free     = kfree
 };
 
 static void on_audio_event(const struct ipc_msg *msg, void *ctx) {
@@ -222,18 +225,8 @@ static void on_audio_event(const struct ipc_msg *msg, void *ctx) {
         audio_sync_timer();
     } else if (msg->type == IPC_MSG_TIMER_ALARM &&
                msg->arg[1] == KERNEL_TIMER_COOKIE_AUDIO) {
-        audio_poll_5ms();
+        audio_tick(TIME_TICK_MS);
         audio_sync_timer();
-    }
-}
-
-static const char *pmu_chg_name(uint8_t t) {
-    switch (t) {
-    case PMU_CHG_USB: return "USB";
-    case PMU_CHG_TA:  return "TA";
-    case PMU_CHG_JIG: return "JIG";
-    case PMU_CHG_CAR: return "CAR";
-    default:          return "NONE";
     }
 }
 
@@ -298,40 +291,32 @@ static void on_kernel_event(const struct ipc_msg *msg, void *ctx) {
     }
 }
 
-void kmain(void) {
-    uint32_t cpsr_entry;
-    __asm__ volatile ("mrs %0, CPSR" : "=r" (cpsr_entry));
-    uint32_t sctlr_entry = cp15_read_c1();
-
-    mm_init();
-    log_init();
-    ipc_init();
-    sched_init();
-    ipc_set_idle_hook(log_ipc_idle_step, NULL);
-
+static void boot_usb_early(struct usb_svc_state *usb_state) {
     /* usb_log_init() hard-fails on an unexpected GSNPSID or a GRSTCTL
      * timeout.  Give a bounded window for host re-enumeration when tethered,
      * but never wedge boot if no USB host is attached (standalone/battery
      * boot must still bring up ICU, timer, LCD console and keypad). */
-    static struct usb_svc_state usb_state;
-    usb_state.ready = 0;
-    usb_state.irq_registered = 0;
-    usb_state.retry_timer_id = 0U;
+    usb_state->ready = 0;
+    usb_state->irq_registered = 0;
+    usb_state->retry_timer_id = 0U;
     for (uint32_t attempt = 0U; attempt < 3U; attempt++) {
         if (usb_log_init() == 0) {
-            usb_state.ready = 1;
+            usb_state->ready = 1;
             break;
         }
         for (volatile uint32_t i = 0U; i < 200000U; i++) {
         }
     }
-    if (usb_state.ready) {
+    if (usb_state->ready) {
         for (uint32_t wait = 0U; wait < 1500000U && !usb_is_configured(); wait++) {
             usb_poll_ep0();
             log_flush_poll();
         }
     }
+}
 
+static void boot_core_platform(struct usb_svc_state *usb_state,
+                               uint32_t cpsr_entry, uint32_t sctlr_entry) {
     if (icu_init() != 0) {
         panic("icu_init failed\n");
     }
@@ -341,16 +326,17 @@ void kmain(void) {
     if (time_init() != 0) {
         panic("time_init failed\n");
     }
+    platform_delay_set_hooks(udelay, msleep);
     dwc2_set_uptime_hook(uptime_ms);
     irq_enable();
     sched_start();
     syscall_init();
 
-    (void)ipc_port_bind(IPC_PORT_USB, on_usb_event, &usb_state);
+    (void)ipc_port_bind(IPC_PORT_USB, on_usb_event, usb_state);
     dwc2_set_event_port(IPC_PORT_USB);
     if (icu_register(ICU_SRC_USB, usb_irq_handler, 6U) == 0) {
-        usb_state.irq_registered = 1;
-        if (usb_state.ready) {
+        usb_state->irq_registered = 1;
+        if (usb_state->ready) {
             dwc2_irq_enable(1);
         }
     } else {
@@ -374,15 +360,11 @@ void kmain(void) {
              (unsigned)cp15_read_c1(), (unsigned)mm_total_bytes(),
              (unsigned)cpu_khz, (unsigned)scu_mhz);
     log_flush_sync(2000000U);
+}
 
-    /* LCD panel bring-up.  Stage 1 is a read-only probe (own log stage
-     * markers, no MMIO writes).  Then wire kernel delay + SDRAM framebuffer
-     * before calling lcd_init() (staged by LCD_BRINGUP_STEP in Makefile). */
-    if (lcd_bringup_probe() != LCD_OK) {
-        klog_err("[LCD] probe failed, continuing without panel\n");
-    }
-    lcd_set_delay_hook(msleep);
-    lcd_set_udelay_hook(udelay);
+static void boot_display(void) {
+    /* LCD panel bring-up: wire battery guard + SDRAM framebuffer before lcd_init(). */
+    lcd_set_battery_check_hook(pmu_battery_present);
     lcd_set_dma_wait_hook(lcd_wait_dcc_irq);
     uint16_t *lcd_fb = (uint16_t *)kmalloc_aligned(LCD_FRAMEBUFFER_BYTES, 32U);
     if (lcd_fb != NULL) {
@@ -402,15 +384,47 @@ void kmain(void) {
         klog_err("[LCD] panel bring-up incomplete (see step above)\n");
     }
     log_flush_sync(200000U);
+}
 
+static void boot_audio(void) {
+    int aud_bind_rc = ipc_port_bind(IPC_PORT_AUDIO, on_audio_event, NULL);
+    if (aud_bind_rc != IPC_OK) {
+        klogf("[AUDIO] ipc_port_bind failed rc=%d\n", aud_bind_rc);
+    }
+    audio_set_ops(&s_audio_ops);
+    int aud_rc = audio_init();
+    struct audio_state ast;
+    audio_get_state(&ast);
+    if (aud_rc == AUDIO_OK) {
+        static const uint32_t k_dsp_irqs[4] = {
+            ICU_SRC_DSP_INT2, ICU_SRC_DSP_INT3, ICU_SRC_DSP_INT6, ICU_SRC_DSP_INT7
+        };
+        for (uint32_t i = 0U; i < 4U; i++) {
+            if (icu_register(k_dsp_irqs[i], audio_dsp_irq_handler, 6U) == 0) {
+                (void)icu_enable(k_dsp_irqs[i]);
+            }
+        }
+        klog_info("[AUDIO] TeakLite DSP booted rev=%x id=%x ver=%x fw=%uB (%u secs)\n",
+                  (unsigned)ast.chip_rev, (unsigned)ast.dsp_id,
+                  (unsigned)ast.dsp_ver, (unsigned)ast.fw_bytes,
+                  (unsigned)ast.fw_sections);
+        (void)audio_play_chime(AUDIO_CHIME_BOOT);
+        audio_sync_timer();
+    } else {
+        klog_info("[AUDIO] DSP init failed (rc=%d stage=%u detail=%x id=%x stat=%x probe=%x; run 'audio dbg')\n",
+                  aud_rc, (unsigned)ast.fail_stage, (unsigned)ast.fail_detail,
+                  (unsigned)ast.dsp_id, (unsigned)ast.last_d2a_stat,
+                  (unsigned)ast.fail_ram_probe);
+    }
+}
+
+static void boot_peripherals(void) {
     (void)ipc_port_bind(IPC_PORT_INPUT, on_input_event, NULL);
     (void)ipc_port_bind(IPC_PORT_KERNEL, on_kernel_event, NULL);
     shell_init();
     klog_info("[SHELL] ipc port %u ready (type 'help' via usb -i)\n",
               (unsigned)IPC_PORT_SHELL);
 
-    rtc_set_delay_hook(msleep);
-    rtc_set_udelay_hook(udelay);
     (void)rtc_init();
     if (kpd_init() == KPD_OK) {
         if (icu_register(ICU_SRC_KPD, kpd_irq_handler, 6U) == 0) {
@@ -422,7 +436,7 @@ void kmain(void) {
         klog_err("[KPD] init failed\n");
     }
 
-    i2c_set_delay_hook(udelay);
+    i2c_set_lock_hooks(sched_preempt_disable, sched_preempt_enable);
     (void)i2c_init(I2C_BUS_TSP);
     (void)i2c_init(I2C_BUS_PMU);
     tsp_set_ops(&s_tsp_ops);
@@ -448,71 +462,25 @@ void kmain(void) {
     } else {
         klog_err("[PMU] init failed (%d)\n", pmu_rc);
     }
-    int aud_bind_rc = ipc_port_bind(IPC_PORT_AUDIO, on_audio_event, NULL);
-    if (aud_bind_rc != IPC_OK) {
-        klogf("[AUDIO] ipc_port_bind failed rc=%d\n", aud_bind_rc);
-    }
-    audio_set_ops(&s_audio_ops);
-    int aud_rc = audio_init();
-    if (aud_rc == AUDIO_OK) {
-        struct audio_state ast;
-        audio_get_state(&ast);
-        static const uint32_t k_dsp_irqs[4] = {
-            ICU_SRC_DSP_INT2, ICU_SRC_DSP_INT3, ICU_SRC_DSP_INT6, ICU_SRC_DSP_INT7
-        };
-        for (uint32_t i = 0U; i < 4U; i++) {
-            if (icu_register(k_dsp_irqs[i], audio_dsp_irq_handler, 6U) == 0) {
-                (void)icu_enable(k_dsp_irqs[i]);
-            }
-        }
-        klog_info("[AUDIO] TeakLite DSP booted rev=%x id=%x ver=%x fw=%uB (%u secs)\n",
-                  (unsigned)ast.chip_rev, (unsigned)ast.dsp_id,
-                  (unsigned)ast.dsp_ver, (unsigned)ast.fw_bytes,
-                  (unsigned)ast.fw_sections);
-        (void)audio_play_chime(AUDIO_CHIME_BOOT);
-        audio_sync_timer();
-    } else {
-        struct audio_state ast;
-        audio_get_state(&ast);
-        klog_info("[AUDIO] DSP init failed (rc=%d stage=%u detail=%x id=%x stat=%x)\n",
-                  aud_rc, (unsigned)ast.fail_stage, (unsigned)ast.fail_detail,
-                  (unsigned)ast.dsp_id, (unsigned)ast.last_d2a_stat);
-        if (ast.fail_stage == 1U) {
-            klog_info("[AUDIO] scu rst=%x 10a0=%x 10b0=%x 10b4=%x 10b8=%x 10c0=%x "
-                      "20a8=%x 20b0=%x 20b4=%x dsp0=%x probe=%x\n",
-                      (unsigned)rd32(SCU_BASE + 0x0018U),
-                      (unsigned)rd32(SCU_BASE + 0x10A0U),
-                      (unsigned)rd32(SCU_BASE + 0x10B0U),
-                      (unsigned)rd32(SCU_BASE + 0x10B4U),
-                      (unsigned)rd32(SCU_BASE + 0x10B8U),
-                      (unsigned)rd32(SCU_BASE + 0x10C0U),
-                      (unsigned)rd32(SCU_BASE + 0x20A8U),
-                      (unsigned)rd32(SCU_BASE + 0x20B0U),
-                      (unsigned)rd32(SCU_BASE + 0x20B4U),
-                      (unsigned)rd32(0xE3300000U),
-                      (unsigned)ast.fail_ram_probe);
-        }
-    }
-#if LCD_BRINGUP_STEP >= 5 && LCD_BRINGUP_STEP != 9
+    boot_audio();
     if (lcd_framebuffer() != NULL && ui_init() != 0) {
         if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
             klog_info("[FBCON] 30x40 console active\n");
         }
     }
-#endif
     log_flush_sync(200000U);
+}
 
-    if (!usb_state.ready) {
-        (void)ipc_timer_add(IPC_PORT_USB, 5000U, 1, 0U, &usb_state.retry_timer_id);
+static void boot_power_and_timers(struct usb_svc_state *usb_state) {
+    if (!usb_state->ready) {
+        (void)ipc_timer_add(IPC_PORT_USB, 5000U, 1, 0U, &usb_state->retry_timer_id);
     }
     (void)ipc_timer_add(IPC_PORT_KERNEL, PM_PMU_ACTIVE_MS, 1,
                         KERNEL_TIMER_COOKIE_PMU, &s_pmu_timer_id);
     pm_init();
-    {
-        struct pmu_state pst;
-        pmu_get_state(&pst);
-        pm_record_battery_sample(uptime_ms(), pst.battery_pct, pst.vbat_valid, pst.charging);
-    }
+    struct pmu_state pst;
+    pmu_get_state(&pst);
+    pm_record_battery_sample(uptime_ms(), pst.battery_pct, pst.vbat_valid, pst.charging);
     static const struct pm_hooks pm_hooks = {
         .on_display_dim   = ui_on_pm_dim,
         .on_display_undim = ui_on_pm_undim,
@@ -525,6 +493,25 @@ void kmain(void) {
         (void)ipc_timer_add(IPC_PORT_KERNEL, 5000U, 1,
                             KERNEL_TIMER_COOKIE_HEARTBEAT, NULL);
     }
+}
+
+void kmain(void) {
+    uint32_t cpsr_entry;
+    __asm__ volatile ("mrs %0, CPSR" : "=r" (cpsr_entry));
+    uint32_t sctlr_entry = cp15_read_c1();
+
+    mm_init();
+    log_init();
+    ipc_init();
+    sched_init();
+    ipc_set_idle_hook(log_ipc_idle_step, NULL);
+
+    static struct usb_svc_state usb_state;
+    boot_usb_early(&usb_state);
+    boot_core_platform(&usb_state, cpsr_entry, sctlr_entry);
+    boot_display();
+    boot_peripherals();
+    boot_power_and_timers(&usb_state);
 
     ipc_run();
 }

@@ -265,7 +265,17 @@ static void test_adc_and_ocv(void) {
     assert(st.vbat_valid == 0U);
 }
 
+static void test_chg_names(void) {
+    assert(strcmp(pmu_chg_name(PMU_CHG_NONE), "NONE") == 0);
+    assert(strcmp(pmu_chg_name(PMU_CHG_USB), "USB") == 0);
+    assert(strcmp(pmu_chg_name(PMU_CHG_TA), "TA") == 0);
+    assert(strcmp(pmu_chg_name(PMU_CHG_JIG), "JIG") == 0);
+    assert(strcmp(pmu_chg_name(PMU_CHG_CAR), "CAR") == 0);
+    assert(strcmp(pmu_chg_name(0xFFU), "NONE") == 0);
+}
+
 int main(void) {
+    test_chg_names();
     test_chip_variants();
     test_safety_and_state_machine();
     test_adc_and_ocv();

@@ -70,7 +70,7 @@ static void dwc2_recalc_gint(void) {
     }
 }
 
-uint32_t host_test_dwc2_rd32(uint32_t addr) {
+static uint32_t host_test_dwc2_rd32(uint32_t addr) {
     dwc2_recalc_gint();
     if (addr == DWC2_BASE + 0x040U) return 0x4F54270AU; /* GSNPSID */
     if (addr == DWC2_BASE + 0x004U) return g_d_gotgint;
@@ -101,7 +101,7 @@ uint32_t host_test_dwc2_rd32(uint32_t addr) {
     return 0U;
 }
 
-void host_test_dwc2_wr32(uint32_t addr, uint32_t val) {
+static void host_test_dwc2_wr32(uint32_t addr, uint32_t val) {
     if (addr == DWC2_BASE + 0x004U) { g_d_gotgint &= ~val; return; }
     if (addr == DWC2_BASE + 0x008U) { g_d_gahbcfg = val; return; }
     if (addr == DWC2_BASE + 0x00CU) { g_d_gusbcfg = val; return; }
@@ -183,7 +183,7 @@ static uint32_t g_i2c_clks_to_release;
 static uint32_t g_i2c_tx_clks;
 static int      g_i2c_sda_stuck;
 
-uint32_t host_test_i2c_rd32(uint32_t addr) {
+static uint32_t host_test_i2c_rd32(uint32_t addr) {
     if (addr == 0xE4800030U) return g_i2c_scl;
     if (addr == 0xE4800034U) {
         if (g_i2c_sda_stuck) return g_i2c_sda_reg & ~0x0200U;
@@ -195,7 +195,7 @@ uint32_t host_test_i2c_rd32(uint32_t addr) {
     return 0x1300U | 0x0200U;
 }
 
-void host_test_i2c_wr32(uint32_t addr, uint32_t val) {
+static void host_test_i2c_wr32(uint32_t addr, uint32_t val) {
     if (addr == 0xE4800030U) {
         uint32_t prev = g_i2c_scl & 0x0200U;
         g_i2c_scl = val;
@@ -231,7 +231,7 @@ static int      g_tsp_pin_stuck_low;
 static int      g_tsp_keep_pin_low_on_ack;
 static int      g_tsp_fail_io;
 
-uint32_t host_test_tsp_rd32(uint32_t addr) {
+static uint32_t host_test_tsp_rd32(uint32_t addr) {
     if (addr == SCU_BASE + 0x2100U) return g_tsp_eint_mask;
     if (addr == SCU_BASE + 0x2104U) return g_tsp_pin_stuck_low ? (g_tsp_eint_stat | (1U << 5)) : g_tsp_eint_stat;
     if (addr == SCU_BASE + 0x500U)  return g_tsp_trig_level;
@@ -241,7 +241,7 @@ uint32_t host_test_tsp_rd32(uint32_t addr) {
     return 0U;
 }
 
-void host_test_tsp_wr32(uint32_t addr, uint32_t val) {
+static void host_test_tsp_wr32(uint32_t addr, uint32_t val) {
     if (addr == SCU_BASE + 0x2100U) { g_tsp_eint_mask = val; return; }
     if (addr == SCU_BASE + 0x210CU) {
         g_tsp_eint_stat &= ~val;
@@ -370,13 +370,61 @@ static void test_dwc2_suspend_and_storm_guard(void) {
     assert((g_d_gintmsk & ((1U << 12) | (1U << 13))) == ((1U << 12) | (1U << 13)));
 }
 
+static int is_i2c_pcl(uint32_t addr) {
+    return (addr == PCL_REG(4U) || addr == PCL_REG(5U) ||
+            addr == PCL_REG(8U) || addr == PCL_REG(44U));
+}
+
+static int is_tsp_mmio(uint32_t addr) {
+    return (addr == PCL_REG(10U) ||
+            addr == SCU_BASE + 0x038U || addr == SCU_BASE + 0x03CU ||
+            addr == SCU_BASE + 0x500U || addr == SCU_BASE + 0x2100U ||
+            addr == SCU_BASE + 0x2104U || addr == SCU_BASE + 0x210CU);
+}
+
+uint32_t host_mmio_rd32(uint32_t addr) {
+    if (is_i2c_pcl(addr))  return host_test_i2c_rd32(addr);
+    if (is_tsp_mmio(addr)) return host_test_tsp_rd32(addr);
+    return host_test_dwc2_rd32(addr);
+}
+
+void host_mmio_wr32(uint32_t addr, uint32_t val) {
+    if (is_i2c_pcl(addr))  { host_test_i2c_wr32(addr, val); return; }
+    if (is_tsp_mmio(addr)) { host_test_tsp_wr32(addr, val); return; }
+    host_test_dwc2_wr32(addr, val);
+}
+
+static uint32_t g_i2c_locks;
+static uint32_t g_i2c_unlocks;
+static void mock_i2c_lock(void) { g_i2c_locks++; }
+static void mock_i2c_unlock(void) { g_i2c_unlocks++; }
+
 static void test_i2c_and_tsp_storm_backoff(void) {
-    /* Verify i2c_ensure_idle recovers slave holding SDA low within 9 SCL clocks. */
+    /* Verify i2c_ensure_idle recovers slave holding SDA low within 9 SCL clocks,
+     * and lock/unlock hooks remain balanced across ACK, NACK, and stuck-bus paths. */
+    g_i2c_locks = 0U;
+    g_i2c_unlocks = 0U;
+    i2c_set_lock_hooks(mock_i2c_lock, mock_i2c_unlock);
     assert(i2c_init(I2C_BUS_TSP) == I2C_OK);
     g_i2c_sda_stuck = 1;
     g_i2c_clks_to_release = 4U;
     assert(i2c_probe(I2C_BUS_TSP, TSP_I2C_ADDR7) == I2C_OK);
     assert(g_i2c_sda_stuck == 0);
+
+    uint8_t tx_b[1] = { 0x01U };
+    uint8_t rx_b[1] = { 0U };
+    assert(i2c_write(I2C_BUS_TSP, TSP_I2C_ADDR7, tx_b, 1U) == I2C_OK);
+    assert(i2c_read(I2C_BUS_TSP, TSP_I2C_ADDR7, rx_b, 1U) == I2C_OK);
+    assert(i2c_write_read(I2C_BUS_TSP, TSP_I2C_ADDR7, tx_b, 1U, rx_b, 1U) == I2C_OK);
+
+    /* Unreleasable stuck SDA -> I2C_ERR_BUS_BUSY with lock still released */
+    g_i2c_sda_stuck = 1;
+    g_i2c_clks_to_release = 99U;
+    assert(i2c_probe(I2C_BUS_TSP, TSP_I2C_ADDR7) == I2C_ERR_BUS_BUSY);
+    g_i2c_sda_stuck = 0;
+    g_i2c_clks_to_release = 0U;
+    assert(g_i2c_locks == 6U && g_i2c_unlocks == 6U);
+    i2c_set_lock_hooks(NULL, NULL);
 
     ipc_init();
     static const struct tsp_ops ops = {

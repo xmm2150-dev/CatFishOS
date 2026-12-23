@@ -51,7 +51,7 @@ static uint32_t         g_next_tid = 1U;
 uint16_t *lcd_framebuffer(void) { return g_fb; }
 void lcd_mark_dirty(uint16_t y0, uint16_t y1) { (void)y0; (void)y1; }
 int lcd_present(void) { g_present_calls++; return 0; }
-int lcd_battery_present(void) { return 1; }
+int pmu_battery_present(void) { return 1; }
 int lcd_set_backlight(uint8_t pct) { g_bl_hw = pct; g_bl_calls++; return 0; }
 int lcd_sleep(int enter) { g_lcd_sleeping = enter; return 0; }
 int lcd_display_on(int on) { g_lcd_on = on; return 0; }

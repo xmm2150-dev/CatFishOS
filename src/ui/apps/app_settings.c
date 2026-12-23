@@ -584,9 +584,10 @@ static void settings_render_battery_chart(struct gfx_ctx *ctx, int16_t ox,
     }
     gfx_rect_outline(ctx, gx, gy, gw, gh, GFX_RGB(0x28, 0x2A, 0x30));
 
-    struct ui_bat_sample hist[UI_BAT_HIST_MAX];
+    /* Single UI thread, non-reentrant: keep 2.25 KiB history buffer off SVC stack */
+    static struct ui_bat_sample s_bat_hist[UI_BAT_HIST_MAX];
     struct ui_bat_hist_meta meta;
-    uint32_t n = ui_srv_get_bat_history(hist, UI_BAT_HIST_MAX, &meta);
+    uint32_t n = ui_srv_get_bat_history(s_bat_hist, UI_BAT_HIST_MAX, &meta);
 
     int16_t inner_x = (int16_t)(gx + 1);
     int16_t inner_w = (int16_t)(gw - 2);
@@ -608,7 +609,7 @@ static void settings_render_battery_chart(struct gfx_ctx *ctx, int16_t ox,
     uint32_t seg_inv_q20 = 0U;
     uint32_t seg_dt = 0U;
     if (n >= 2U) {
-        seg_dt = (hist[1].uptime_s > hist[0].uptime_s) ? (hist[1].uptime_s - hist[0].uptime_s) : 0U;
+        seg_dt = (s_bat_hist[1].uptime_s > s_bat_hist[0].uptime_s) ? (s_bat_hist[1].uptime_s - s_bat_hist[0].uptime_s) : 0U;
         seg_inv_q20 = (seg_dt > 0U) ? ((1U << 20) / seg_dt) : 0U;
     }
 
@@ -625,27 +626,27 @@ static void settings_render_battery_chart(struct gfx_ctx *ctx, int16_t ox,
         uint8_t fl = st->charging ? UI_BAT_F_CHARGING : 0U;
 
         if (n == 1U) {
-            pct = hist[0].pct;
-            fl = hist[0].flags;
+            pct = s_bat_hist[0].pct;
+            fl = s_bat_hist[0].flags;
         } else if (n >= 2U) {
-            while (si + 1U < n - 1U && hist[si + 1U].uptime_s <= ts_s) {
+            while (si + 1U < n - 1U && s_bat_hist[si + 1U].uptime_s <= ts_s) {
                 si++;
-                seg_dt = (hist[si + 1U].uptime_s > hist[si].uptime_s)
-                       ? (hist[si + 1U].uptime_s - hist[si].uptime_s) : 0U;
+                seg_dt = (s_bat_hist[si + 1U].uptime_s > s_bat_hist[si].uptime_s)
+                       ? (s_bat_hist[si + 1U].uptime_s - s_bat_hist[si].uptime_s) : 0U;
                 seg_inv_q20 = (seg_dt > 0U) ? ((1U << 20) / seg_dt) : 0U;
             }
-            if (ts_s <= hist[0].uptime_s) {
-                pct = hist[0].pct;
-                fl = hist[0].flags;
-            } else if (ts_s >= hist[n - 1U].uptime_s) {
-                pct = hist[n - 1U].pct;
-                fl = hist[n - 1U].flags;
+            if (ts_s <= s_bat_hist[0].uptime_s) {
+                pct = s_bat_hist[0].pct;
+                fl = s_bat_hist[0].flags;
+            } else if (ts_s >= s_bat_hist[n - 1U].uptime_s) {
+                pct = s_bat_hist[n - 1U].pct;
+                fl = s_bat_hist[n - 1U].flags;
             } else {
-                fl = hist[si].flags;
-                int32_t p0 = (int32_t)hist[si].pct;
-                int32_t p1 = (int32_t)hist[si + 1U].pct;
+                fl = s_bat_hist[si].flags;
+                int32_t p0 = (int32_t)s_bat_hist[si].pct;
+                int32_t p1 = (int32_t)s_bat_hist[si + 1U].pct;
                 if (seg_dt > 0U && p0 != p1) {
-                    uint32_t off_s = ts_s - hist[si].uptime_s;
+                    uint32_t off_s = ts_s - s_bat_hist[si].uptime_s;
                     uint32_t frac_q12 = (off_s * seg_inv_q20) >> 8;
                     if (frac_q12 > 4096U) {
                         frac_q12 = 4096U;
@@ -719,6 +720,276 @@ static void settings_render_battery_chart(struct gfx_ctx *ctx, int16_t ox,
                           olbl, GFX_RGB(0xFF, 0xFF, 0xFF), GFX_RGB(0x00, 0x00, 0x00));
 }
 
+static void settings_render_display(struct gfx_ctx *ctx, int16_t ox,
+                                    const struct ui_sys_stats *st) {
+    char r0[16];
+    size_t pos;
+    uint8_t bl = ui_get_backlight();
+    enum ui_theme_id tid = ui_theme_id_cur();
+
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Gingerbread",
+                     "Android 2.3 green accent", NULL,
+                     tid == UI_THEME_GINGERBREAD, UI_ROW_RADIO, tid == UI_THEME_GINGERBREAD);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Holo Dark",
+                     "Android 4.x cyan accent", NULL,
+                     tid == UI_THEME_HOLO, UI_ROW_RADIO, tid == UI_THEME_HOLO);
+    pos = 0U;
+    ui_fmt_u32(r0, sizeof(r0), &pos, bl);
+    ui_fmt_ch(r0, sizeof(r0), &pos, '%');
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Brightness", NULL, r0, 0, UI_ROW_SLIDER, bl);
+
+    pos = 0U;
+    if (st->auto_dim_ms == 0U) {
+        ui_fmt_str(r0, sizeof(r0), &pos, "OFF");
+    } else {
+        ui_fmt_u32(r0, sizeof(r0), &pos, st->auto_dim_ms / 1000U);
+        ui_fmt_ch(r0, sizeof(r0), &pos, 's');
+    }
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Screen Dim Timeout",
+                     "Dim backlight before sleep", r0, st->auto_dim_ms > 0U, UI_ROW_PLAIN, 0);
+
+    pos = 0U;
+    if (st->auto_sleep_ms == 0U) {
+        ui_fmt_str(r0, sizeof(r0), &pos, "OFF");
+    } else {
+        ui_fmt_u32(r0, sizeof(r0), &pos, st->auto_sleep_ms / 1000U);
+        ui_fmt_ch(r0, sizeof(r0), &pos, 's');
+    }
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Screen Sleep Timeout",
+                     "Auto-sleep on inactivity", r0, st->auto_sleep_ms > 0U, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Wallpaper",
+                     ui_srv_wallpaper_name(ui_srv_get_wallpaper()),
+                     ">", 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "CPU Frequency Scaling",
+                     st->dvfs_sched ? "Auto 26-208 MHz (Sched)" : "Fixed 208 MHz",
+                     st->dvfs_sched ? "AUTO" : "MAX", st->dvfs_sched, UI_ROW_TOGGLE, st->dvfs_sched);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 7U, "Display Panel",
+                     "240x320 QVGA LCD", NULL, 0, UI_ROW_PLAIN, 0);
+}
+
+static void settings_render_sound(struct gfx_ctx *ctx, int16_t ox) {
+    struct ui_audio_stats aud;
+    char l0[48], r0[16];
+    size_t pos;
+
+    ui_srv_audio_get(&aud);
+    pos = 0U;
+    ui_fmt_u32(r0, sizeof(r0), &pos, aud.volume);
+    ui_fmt_ch(r0, sizeof(r0), &pos, '%');
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Master Volume", NULL, r0,
+                     0, UI_ROW_SLIDER, aud.volume);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Mute Audio",
+                     aud.muted ? "Output silenced" : "Audio active", NULL,
+                     aud.muted, UI_ROW_TOGGLE, aud.muted);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Output Path",
+                     "Tap to switch SPK / RCV / HS",
+                     settings_audio_route_lbl(aud.route), 1, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Test Sound",
+                     "Play 8 kHz Q15 PCM chime",
+                     aud.pcm_tx_active ? "PLAY" : "BEEP",
+                     aud.pcm_tx_active || aud.tone_active, UI_ROW_PLAIN, 0);
+
+    const char *mic_lbl = aud.pcm_rx_active
+                        ? ((aud.mic == 2U) ? "Headset MIC2" : "Main MIC1")
+                        : "Mic off (tap to capture)";
+    pos = 0U;
+    if (aud.pcm_rx_active) {
+        ui_fmt_str(l0, sizeof(l0), &pos, mic_lbl);
+        ui_fmt_str(l0, sizeof(l0), &pos, " | RMS ");
+        ui_fmt_u32(l0, sizeof(l0), &pos, aud.mic_rms_pct);
+        ui_fmt_str(l0, sizeof(l0), &pos, "% PK ");
+        ui_fmt_u32(l0, sizeof(l0), &pos, aud.mic_peak_pct);
+        ui_fmt_ch(l0, sizeof(l0), &pos, '%');
+        pos = 0U;
+        ui_fmt_u32(r0, sizeof(r0), &pos, aud.mic_rms_pct);
+        ui_fmt_ch(r0, sizeof(r0), &pos, '%');
+    } else {
+        ui_fmt_str(l0, sizeof(l0), &pos, mic_lbl);
+        pos = 0U;
+        ui_fmt_str(r0, sizeof(r0), &pos, "OFF");
+    }
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Microphone Capture", l0, r0,
+                     aud.pcm_rx_active, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Mic Loopback",
+                     "Route mic live to output", NULL,
+                     aud.loopback, UI_ROW_TOGGLE, aud.loopback);
+    pos = 0U;
+    ui_fmt_str(l0, sizeof(l0), &pos,
+               aud.dsp_booted ? "TeakLite DSP online" : "Waiting for part_3 FW");
+    ui_fmt_str(l0, sizeof(l0), &pos, " (irqs ");
+    ui_fmt_u32(l0, sizeof(l0), &pos, aud.dsp_irqs);
+    ui_fmt_ch(l0, sizeof(l0), &pos, ')');
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "Audio DSP", l0,
+                     aud.dsp_booted ? "ON" : "OFF", aud.dsp_booted, UI_ROW_PLAIN, 0);
+}
+
+static void settings_render_battery(struct gfx_ctx *ctx, int16_t ox,
+                                    const struct ui_sys_stats *st) {
+    static const char *const k_chg_src[5] = {
+        "Not connected", "USB", "AC Adapter", "Accessory", "Car Kit"
+    };
+    const char *chg_src = (st->charger_type < 5U) ? k_chg_src[st->charger_type] : "Not connected";
+    const char *chg_badge = st->charge_full ? "FULL" : (st->charging ? "CHG" : "OFF");
+
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Charger Status",
+                     chg_src, chg_badge,
+                     (st->charging || st->charge_full) ? 1 : 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "USB Charging",
+                     st->chg_user_off ? "Paused by user" : "Charging enabled",
+                     NULL, st->charging, UI_ROW_TOGGLE, st->chg_user_off ? 0 : 1);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Battery Health",
+                     st->battery_ok ? "Good (Li-Ion)" : "No battery detected",
+                     st->battery_ok ? "GOOD" : "NONE",
+                     st->battery_ok, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Power Management",
+                     st->pmu_present ? "MAX8985 PMIC" : "Not detected",
+                     st->pmu_present ? "ON" : "OFF",
+                     st->pmu_present, UI_ROW_PLAIN, 0);
+
+    struct ui_bat_hist_meta bmeta;
+    (void)ui_srv_get_bat_history(NULL, 0U, &bmeta);
+    char l0[48];
+    size_t pos = 0U;
+    ui_fmt_u32(l0, sizeof(l0), &pos, bmeta.count);
+    ui_fmt_str(l0, sizeof(l0), &pos, " samples (24h window)");
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "History Log", l0, "24H", 0, UI_ROW_PLAIN, 0);
+
+    settings_render_battery_chart(ctx, ox, st);
+}
+
+static void settings_render_usb(struct gfx_ctx *ctx, int16_t ox,
+                                const struct ui_sys_stats *st) {
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "USB Connection",
+                     st->usb_cfg ? "USB cable connected" : "Disconnected",
+                     st->usb_cfg ? "ON" : "OFF", st->usb_cfg, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "USB Role",
+                     st->usb_cfg ? "Data & Charging" : "Standby",
+                     st->usb_cfg ? "ACTIVE" : "IDLE", st->usb_cfg, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "USB Controller",
+                     "USB 2.0 OTG",
+                     st->dwc2_irq_on ? "ON" : "OFF", st->dwc2_irq_on, UI_ROW_PLAIN, 0);
+}
+
+static void settings_render_input(struct gfx_ctx *ctx, int16_t ox,
+                                  const struct ui_sys_stats *st) {
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Touchscreen",
+                     st->tsp_present ? "Capacitive multi-touch" : "Unavailable",
+                     st->tsp_present ? "ON" : "OFF", st->tsp_present, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Hardware Keys",
+                     "Home, Power, Volume Up/Down", "ON", 1, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Touch Keys",
+                     "Menu (Left), Back (Right)", "ON", 1, UI_ROW_PLAIN, 0);
+}
+
+static void settings_render_memory(struct gfx_ctx *ctx, int16_t ox,
+                                   const struct ui_sys_stats *st) {
+    char l0[48], r0[16];
+    size_t pos;
+
+    uint32_t tot_k = st->mm_total_bytes >> 10;
+    int ram_pct = (tot_k > 0U)
+                ? (int)(((st->mm_used_bytes >> 10) * 100U) / tot_k) : 0;
+    pos = 0U;
+    ui_fmt_u32(r0, sizeof(r0), &pos, st->mm_free_bytes >> 20);
+    ui_fmt_str(r0, sizeof(r0), &pos, " MiB");
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Heap RAM Free", NULL, r0, 0,
+                     UI_ROW_PROGRESS, ram_pct);
+
+    int dma_pct = (st->dma_total_bytes > 0U)
+                ? (int)((st->dma_used_bytes * 100U) / st->dma_total_bytes) : 0;
+    pos = 0U;
+    ui_fmt_u32(r0, sizeof(r0), &pos, st->dma_free_bytes >> 10);
+    ui_fmt_str(r0, sizeof(r0), &pos, " KiB");
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "DMA Pool Free", NULL, r0, 0,
+                     UI_ROW_PROGRESS, dma_pct);
+
+    pos = 0U;
+    ui_fmt_u32(l0, sizeof(l0), &pos, st->mm_allocs);
+    ui_fmt_str(l0, sizeof(l0), &pos, " live allocations");
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Kernel Memory",
+                     l0, "OK", 1, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "NVRAM Protection",
+                     "Calibration & IMEI locked", "LOCKED", 1, UI_ROW_PLAIN, 0);
+}
+
+static void settings_render_datetime(struct gfx_ctx *ctx, int16_t ox,
+                                     const struct ui_sys_stats *st) {
+    if (s_dt_edit != 0U) {
+        settings_render_dt_editor(ctx, ox);
+        return;
+    }
+    uint16_t yr = 2026U;
+    uint8_t mo = 12U, dy = 16U, wd = 3U, bh = 0U, bm = 0U, bs = 0U;
+    char l0[48];
+    size_t pos = 0U;
+
+    ui_srv_get_datetime(&yr, &mo, &dy, &wd, &bh, &bm, &bs);
+    ui_fmt_2d(l0, sizeof(l0), &pos, bh);
+    ui_fmt_ch(l0, sizeof(l0), &pos, ':');
+    ui_fmt_2d(l0, sizeof(l0), &pos, bm);
+    ui_fmt_ch(l0, sizeof(l0), &pos, ':');
+    ui_fmt_2d(l0, sizeof(l0), &pos, bs);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Set Time", l0, "EDIT", 1, UI_ROW_PLAIN, 0);
+
+    ui_srv_fmt_date(l0, sizeof(l0), yr, mo, dy, wd);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Set Date", l0, "EDIT", 1, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Clock Source", "32.768 kHz RTC",
+                     NULL, 0, UI_ROW_PLAIN, 0);
+    pos = 0U;
+    ui_fmt_u32(l0, sizeof(l0), &pos, st->uptime_ms / 1000U);
+    ui_fmt_str(l0, sizeof(l0), &pos, " s");
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "System Uptime", l0, NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "System Tick", "250 Hz (4 ms)",
+                     NULL, 0, UI_ROW_PLAIN, 0);
+}
+
+static void settings_render_about(struct gfx_ctx *ctx, int16_t ox,
+                                  const struct ui_sys_stats *st) {
+    struct ui_thread_snap th[UI_THREAD_MAX_SNAP];
+    uint32_t nth = ui_srv_get_threads(th, UI_THREAD_MAX_SNAP);
+    struct ui_build_info bi;
+    char l0[48], cpu_line[40];
+    size_t pos = 0U;
+
+    ui_srv_get_build_info(&bi);
+    ui_fmt_str(cpu_line, sizeof(cpu_line), &pos, "ARM1176JZF-S (");
+    ui_fmt_u32(cpu_line, sizeof(cpu_line), &pos, st->cpu_mhz);
+    ui_fmt_str(cpu_line, sizeof(cpu_line), &pos, " MHz)");
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "OS Version",
+                     "CatFishOS 0.2", NULL, 1, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Model",
+                     "Samsung GT-S5222", NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Processor",
+                     cpu_line, NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Memory Protection",
+                     "MMU SVC32 / USR32", NULL, 0, UI_ROW_PLAIN, 0);
+    pos = 0U;
+    ui_fmt_u32(l0, sizeof(l0), &pos, nth);
+    ui_fmt_str(l0, sizeof(l0), &pos, " active threads");
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Kernel Scheduler", l0, NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Open Source Licenses",
+                     "GPLv3 & Apache 2.0", ">", 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "Build Type",
+                     bi.build_type, NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 7U, "Build Timestamp",
+                     bi.build_datetime, NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 8U, "Compiler",
+                     bi.compiler, NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 9U, "Optimization Flags",
+                     bi.opt_flags, NULL, 0, UI_ROW_PLAIN, 0);
+}
+
+static void settings_render_licenses(struct gfx_ctx *ctx, int16_t ox) {
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "CatFishOS Kernel & Drivers",
+                     "GNU GPLv3", NULL, 1, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "System Apps & UI Toolkit",
+                     "GNU GPLv3", NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "AOSP Icons & Drawables",
+                     "Apache License 2.0 (AOSP)", NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Roboto Font Family",
+                     "Apache License 2.0 (AOSP)", NULL, 0, UI_ROW_PLAIN, 0);
+}
+
 static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, int16_t ox) {
     const struct ui_theme *t = ui_theme_cur();
     gfx_set_clip(ctx, ox, UI_STATUSBAR_H, UI_W, UI_H);
@@ -732,251 +1003,22 @@ static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, i
 
     struct ui_sys_stats st;
     ui_srv_get_stats(&st);
-    char l0[48], r0[16];
-    size_t pos;
-    uint8_t bl = ui_get_backlight();
-    enum ui_theme_id tid = ui_theme_id_cur();
 
-    if (page == SET_MAIN) {
+    switch (page) {
+    case SET_MAIN: {
         int16_t sy = (s_set_page == SET_MAIN) ? s_set_pg.list.scroll_y : s_set_main_scroll;
         settings_render_main(ctx, ox, sy);
-    } else if (page == SET_DISPLAY) {
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Gingerbread",
-                         "Android 2.3 green accent", NULL,
-                         tid == UI_THEME_GINGERBREAD, UI_ROW_RADIO, tid == UI_THEME_GINGERBREAD);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Holo Dark",
-                         "Android 4.x cyan accent", NULL,
-                         tid == UI_THEME_HOLO, UI_ROW_RADIO, tid == UI_THEME_HOLO);
-        pos = 0U;
-        ui_fmt_u32(r0, sizeof(r0), &pos, bl);
-        ui_fmt_ch(r0, sizeof(r0), &pos, '%');
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Brightness", NULL, r0, 0, UI_ROW_SLIDER, bl);
-
-        pos = 0U;
-        if (st.auto_dim_ms == 0U) {
-            ui_fmt_str(r0, sizeof(r0), &pos, "OFF");
-        } else {
-            ui_fmt_u32(r0, sizeof(r0), &pos, st.auto_dim_ms / 1000U);
-            ui_fmt_ch(r0, sizeof(r0), &pos, 's');
-        }
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Screen Dim Timeout",
-                         "Dim backlight before sleep", r0, st.auto_dim_ms > 0U, UI_ROW_PLAIN, 0);
-
-        pos = 0U;
-        if (st.auto_sleep_ms == 0U) {
-            ui_fmt_str(r0, sizeof(r0), &pos, "OFF");
-        } else {
-            ui_fmt_u32(r0, sizeof(r0), &pos, st.auto_sleep_ms / 1000U);
-            ui_fmt_ch(r0, sizeof(r0), &pos, 's');
-        }
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Screen Sleep Timeout",
-                         "Auto-sleep on inactivity", r0, st.auto_sleep_ms > 0U, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Wallpaper",
-                         ui_srv_wallpaper_name(ui_srv_get_wallpaper()),
-                         ">", 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "CPU Frequency Scaling",
-                         st.dvfs_sched ? "Auto 26-208 MHz (Sched)" : "Fixed 208 MHz",
-                         st.dvfs_sched ? "AUTO" : "MAX", st.dvfs_sched, UI_ROW_TOGGLE, st.dvfs_sched);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 7U, "Display Panel",
-                         "240x320 QVGA LCD", NULL, 0, UI_ROW_PLAIN, 0);
-    } else if (page == SET_SOUND) {
-        struct ui_audio_stats aud;
-        ui_srv_audio_get(&aud);
-        pos = 0U;
-        ui_fmt_u32(r0, sizeof(r0), &pos, aud.volume);
-        ui_fmt_ch(r0, sizeof(r0), &pos, '%');
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Master Volume", NULL, r0,
-                         0, UI_ROW_SLIDER, aud.volume);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Mute Audio",
-                         aud.muted ? "Output silenced" : "Audio active", NULL,
-                         aud.muted, UI_ROW_TOGGLE, aud.muted);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Output Path",
-                         "Tap to switch SPK / RCV / HS",
-                         settings_audio_route_lbl(aud.route), 1, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Test Sound",
-                         "Play 8 kHz Q15 PCM chime",
-                         aud.pcm_tx_active ? "PLAY" : "BEEP",
-                         aud.pcm_tx_active || aud.tone_active, UI_ROW_PLAIN, 0);
-
-        const char *mic_lbl = aud.pcm_rx_active
-                            ? ((aud.mic == 2U) ? "Headset MIC2" : "Main MIC1")
-                            : "Mic off (tap to capture)";
-        pos = 0U;
-        if (aud.pcm_rx_active) {
-            ui_fmt_str(l0, sizeof(l0), &pos, mic_lbl);
-            ui_fmt_str(l0, sizeof(l0), &pos, " | RMS ");
-            ui_fmt_u32(l0, sizeof(l0), &pos, aud.mic_rms_pct);
-            ui_fmt_str(l0, sizeof(l0), &pos, "% PK ");
-            ui_fmt_u32(l0, sizeof(l0), &pos, aud.mic_peak_pct);
-            ui_fmt_ch(l0, sizeof(l0), &pos, '%');
-            pos = 0U;
-            ui_fmt_u32(r0, sizeof(r0), &pos, aud.mic_rms_pct);
-            ui_fmt_ch(r0, sizeof(r0), &pos, '%');
-        } else {
-            ui_fmt_str(l0, sizeof(l0), &pos, mic_lbl);
-            pos = 0U;
-            ui_fmt_str(r0, sizeof(r0), &pos, "OFF");
-        }
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Microphone Capture", l0, r0,
-                         aud.pcm_rx_active, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Mic Loopback",
-                         "Route mic live to output", NULL,
-                         aud.loopback, UI_ROW_TOGGLE, aud.loopback);
-        pos = 0U;
-        ui_fmt_str(l0, sizeof(l0), &pos,
-                   aud.dsp_booted ? "TeakLite DSP online" : "Waiting for part_3 FW");
-        ui_fmt_str(l0, sizeof(l0), &pos, " (irqs ");
-        ui_fmt_u32(l0, sizeof(l0), &pos, aud.dsp_irqs);
-        ui_fmt_ch(l0, sizeof(l0), &pos, ')');
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "Audio DSP", l0,
-                         aud.dsp_booted ? "ON" : "OFF", aud.dsp_booted, UI_ROW_PLAIN, 0);
-    } else if (page == SET_BATTERY) {
-        const char *chg_src = "Not connected";
-        if (st.charger_type == 1U) {
-            chg_src = "USB";
-        } else if (st.charger_type == 2U) {
-            chg_src = "AC Adapter";
-        } else if (st.charger_type == 3U) {
-            chg_src = "Accessory";
-        } else if (st.charger_type == 4U) {
-            chg_src = "Car Kit";
-        }
-        const char *chg_badge = st.charge_full ? "FULL" : (st.charging ? "CHG" : "OFF");
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Charger Status",
-                         chg_src, chg_badge,
-                         (st.charging || st.charge_full) ? 1 : 0, UI_ROW_PLAIN, 0);
-
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "USB Charging",
-                         st.chg_user_off ? "Paused by user" : "Charging enabled",
-                         NULL, st.charging, UI_ROW_TOGGLE, st.chg_user_off ? 0 : 1);
-
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Battery Health",
-                         st.battery_ok ? "Good (Li-Ion)" : "No battery detected",
-                         st.battery_ok ? "GOOD" : "NONE",
-                         st.battery_ok, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Power Management",
-                         st.pmu_present ? "MAX8985 PMIC" : "Not detected",
-                         st.pmu_present ? "ON" : "OFF",
-                         st.pmu_present, UI_ROW_PLAIN, 0);
-
-        struct ui_bat_hist_meta bmeta;
-        (void)ui_srv_get_bat_history(NULL, 0U, &bmeta);
-        pos = 0U;
-        ui_fmt_u32(l0, sizeof(l0), &pos, bmeta.count);
-        ui_fmt_str(l0, sizeof(l0), &pos, " samples (24h window)");
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "History Log", l0, "24H", 0, UI_ROW_PLAIN, 0);
-
-        settings_render_battery_chart(ctx, ox, &st);
-    } else if (page == SET_USB) {
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "USB Connection",
-                         st.usb_cfg ? "USB cable connected" : "Disconnected",
-                         st.usb_cfg ? "ON" : "OFF", st.usb_cfg, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "USB Role",
-                         st.usb_cfg ? "Data & Charging" : "Standby",
-                         st.usb_cfg ? "ACTIVE" : "IDLE", st.usb_cfg, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "USB Controller",
-                         "USB 2.0 OTG",
-                         st.dwc2_irq_on ? "ON" : "OFF", st.dwc2_irq_on, UI_ROW_PLAIN, 0);
-    } else if (page == SET_INPUT) {
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Touchscreen",
-                         st.tsp_present ? "Capacitive multi-touch" : "Unavailable",
-                         st.tsp_present ? "ON" : "OFF", st.tsp_present, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Hardware Keys",
-                         "Home, Power, Volume Up/Down", "ON", 1, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Touch Keys",
-                         "Menu (Left), Back (Right)", "ON", 1, UI_ROW_PLAIN, 0);
-    } else if (page == SET_MEMORY) {
-        uint32_t tot_k = st.mm_total_bytes >> 10;
-        int ram_pct = (tot_k > 0U)
-                    ? (int)(((st.mm_used_bytes >> 10) * 100U) / tot_k) : 0;
-        pos = 0U;
-        ui_fmt_u32(r0, sizeof(r0), &pos, st.mm_free_bytes >> 20);
-        ui_fmt_str(r0, sizeof(r0), &pos, " MiB");
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Heap RAM Free", NULL, r0, 0,
-                         UI_ROW_PROGRESS, ram_pct);
-
-        int dma_pct = (st.dma_total_bytes > 0U)
-                    ? (int)((st.dma_used_bytes * 100U) / st.dma_total_bytes) : 0;
-        pos = 0U;
-        ui_fmt_u32(r0, sizeof(r0), &pos, st.dma_free_bytes >> 10);
-        ui_fmt_str(r0, sizeof(r0), &pos, " KiB");
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "DMA Pool Free", NULL, r0, 0,
-                         UI_ROW_PROGRESS, dma_pct);
-
-        pos = 0U;
-        ui_fmt_u32(l0, sizeof(l0), &pos, st.mm_allocs);
-        ui_fmt_str(l0, sizeof(l0), &pos, " live allocations");
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Kernel Memory",
-                         l0, "OK", 1, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "NVRAM Protection",
-                         "Calibration & IMEI locked", "LOCKED", 1, UI_ROW_PLAIN, 0);
-    } else if (page == SET_DATETIME) {
-        if (s_dt_edit != 0U) {
-            settings_render_dt_editor(ctx, ox);
-        } else {
-            uint16_t yr = 2026U;
-            uint8_t mo = 12U, dy = 16U, wd = 3U, bh = 0U, bm = 0U, bs = 0U;
-            ui_srv_get_datetime(&yr, &mo, &dy, &wd, &bh, &bm, &bs);
-            pos = 0U;
-            ui_fmt_2d(l0, sizeof(l0), &pos, bh);
-            ui_fmt_ch(l0, sizeof(l0), &pos, ':');
-            ui_fmt_2d(l0, sizeof(l0), &pos, bm);
-            ui_fmt_ch(l0, sizeof(l0), &pos, ':');
-            ui_fmt_2d(l0, sizeof(l0), &pos, bs);
-            ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Set Time", l0, "EDIT", 1, UI_ROW_PLAIN, 0);
-
-            ui_srv_fmt_date(l0, sizeof(l0), yr, mo, dy, wd);
-            ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Set Date", l0, "EDIT", 1, UI_ROW_PLAIN, 0);
-            ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Clock Source", "32.768 kHz RTC",
-                             NULL, 0, UI_ROW_PLAIN, 0);
-            pos = 0U;
-            ui_fmt_u32(l0, sizeof(l0), &pos, st.uptime_ms / 1000U);
-            ui_fmt_str(l0, sizeof(l0), &pos, " s");
-            ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "System Uptime", l0, NULL, 0, UI_ROW_PLAIN, 0);
-            ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "System Tick", "250 Hz (4 ms)",
-                             NULL, 0, UI_ROW_PLAIN, 0);
-        }
-    } else if (page == SET_ABOUT) {
-        struct ui_thread_snap th[UI_THREAD_MAX_SNAP];
-        uint32_t nth = ui_srv_get_threads(th, UI_THREAD_MAX_SNAP);
-        struct ui_build_info bi;
-        ui_srv_get_build_info(&bi);
-        char cpu_line[40];
-        pos = 0U;
-        ui_fmt_str(cpu_line, sizeof(cpu_line), &pos, "ARM1176JZF-S (");
-        ui_fmt_u32(cpu_line, sizeof(cpu_line), &pos, st.cpu_mhz);
-        ui_fmt_str(cpu_line, sizeof(cpu_line), &pos, " MHz)");
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "OS Version",
-                         "CatFishOS 0.2", NULL, 1, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Model",
-                         "Samsung GT-S5222", NULL, 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Processor",
-                         cpu_line, NULL, 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Memory Protection",
-                         "MMU SVC32 / USR32", NULL, 0, UI_ROW_PLAIN, 0);
-        pos = 0U;
-        ui_fmt_u32(l0, sizeof(l0), &pos, nth);
-        ui_fmt_str(l0, sizeof(l0), &pos, " active threads");
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Kernel Scheduler", l0, NULL, 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Open Source Licenses",
-                         "GPLv3 & Apache 2.0", ">", 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "Build Type",
-                         bi.build_type, NULL, 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 7U, "Build Timestamp",
-                         bi.build_datetime, NULL, 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 8U, "Compiler",
-                         bi.compiler, NULL, 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 9U, "Optimization Flags",
-                         bi.opt_flags, NULL, 0, UI_ROW_PLAIN, 0);
-    } else {
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "CatFishOS Kernel & Drivers",
-                         "GNU GPLv3", NULL, 1, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "System Apps & UI Toolkit",
-                         "GNU GPLv3", NULL, 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "AOSP Icons & Drawables",
-                         "Apache License 2.0 (AOSP)", NULL, 0, UI_ROW_PLAIN, 0);
-        ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Roboto Font Family",
-                         "Apache License 2.0 (AOSP)", NULL, 0, UI_ROW_PLAIN, 0);
+        break;
+    }
+    case SET_DISPLAY:  settings_render_display(ctx, ox, &st);  break;
+    case SET_SOUND:    settings_render_sound(ctx, ox);         break;
+    case SET_BATTERY:  settings_render_battery(ctx, ox, &st);  break;
+    case SET_USB:      settings_render_usb(ctx, ox, &st);      break;
+    case SET_INPUT:    settings_render_input(ctx, ox, &st);    break;
+    case SET_MEMORY:   settings_render_memory(ctx, ox, &st);   break;
+    case SET_DATETIME: settings_render_datetime(ctx, ox, &st); break;
+    case SET_ABOUT:    settings_render_about(ctx, ox, &st);    break;
+    default:           settings_render_licenses(ctx, ox);      break;
     }
 
     if (page == s_set_page && !(page == SET_DATETIME && s_dt_edit != 0U)) {

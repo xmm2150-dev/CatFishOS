@@ -55,7 +55,8 @@ void sched_wake_thread(thread_id_t id) { (void)id; }
 void sched_commit_block_ipc_locked(uint16_t port, uint32_t wait_ticks, uint32_t saved_flags) {
     (void)port; (void)wait_ticks; (void)saved_flags;
 }
-thread_id_t thread_current_id(void) { return THREAD_MAIN_ID; }
+static uint32_t g_cur_tid = THREAD_MAIN_ID;
+thread_id_t thread_current_id(void) { return g_cur_tid; }
 void thread_sleep_ms(uint32_t ms) { (void)ms; }
 uint32_t thread_reap(void) { return 0U; }
 const struct cred *thread_current_cred(void) { return NULL; }
@@ -95,6 +96,35 @@ int main(void) {
     assert(ipc_pump() >= 1U);
     assert(g_audio_alarms == 1U);
     assert(ipc_timer_cancel(aud_tid) == IPC_OK);
+
+    /* 2c. Freeing a port must cancel all timers targeting that port */
+    ipc_port_t tp = IPC_PORT_NONE;
+    assert(ipc_port_alloc("tmr_free", &tp) == IPC_OK);
+    uint32_t orphan_id = 0U;
+    assert(ipc_timer_add(tp, TIME_TICK_MS, 1, 0xDEADU, &orphan_id) == IPC_OK);
+    assert(ipc_port_free(tp) == IPC_OK);
+    assert(ipc_timer_cancel(orphan_id) == IPC_ERR_ARG); /* already cancelled */
+    ipc_port_t tp2 = IPC_PORT_NONE;
+    assert(ipc_port_alloc("tmr_reused", &tp2) == IPC_OK);
+    assert(tp2 == tp);
+    g_ticks += 5U;
+    ipc_on_tick_from_isr(g_ticks);
+    assert(ipc_pump() == 0U);
+    assert(ipc_try_recv(tp2, &rx) == IPC_ERR_EMPTY);
+    assert(ipc_port_free(tp2) == IPC_OK);
+
+    /* 2d. Thread cleanup must also cancel timers owned by freed ports */
+    g_cur_tid = 7U;
+    ipc_port_t wp = IPC_PORT_NONE;
+    assert(ipc_port_alloc("wkr_port", &wp) == IPC_OK);
+    uint32_t wkr_tmr = 0U;
+    assert(ipc_timer_add(wp, TIME_TICK_MS, 1, 0xBEEFU, &wkr_tmr) == IPC_OK);
+    ipc_ports_cleanup_tid(7U);
+    g_cur_tid = THREAD_MAIN_ID;
+    assert(ipc_timer_cancel(wkr_tmr) == IPC_ERR_ARG); /* already cancelled */
+    g_ticks += 5U;
+    ipc_on_tick_from_isr(g_ticks);
+    assert(ipc_pump() == 0U);
 
     /* 3. klog circular overwrite must stay alive without USB (>32 KiB logged) */
     log_init();

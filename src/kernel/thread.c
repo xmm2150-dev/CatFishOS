@@ -660,6 +660,14 @@ int sched_has_runnable_other(void) {
     return found;
 }
 
+static inline void sched_request_resched_locked(void) {
+    if (s_preempt_lock != 0U) {
+        s_deferred_resched = 1;
+    } else {
+        sched_need_resched = 1U;
+    }
+}
+
 void sched_wake_thread(thread_id_t id) {
     if (!s_running || id == THREAD_INVALID_ID) {
         return;
@@ -671,7 +679,7 @@ void sched_wake_thread(thread_id_t id) {
         t->state = THREAD_READY;
         t->has_timeout = 0U;
         if (s_current != NULL && t->prio < s_current->prio) {
-            sched_need_resched = 1U;
+            sched_request_resched_locked();
         }
     }
     irq_restore(flags);
@@ -702,11 +710,7 @@ void sched_wake_ipc_port(uint16_t port) {
             t->wait_port = 0U;
             t->has_timeout = 0U;
             if (s_current != NULL && t->prio < s_current->prio) {
-                if (s_preempt_lock != 0U) {
-                    s_deferred_resched = 1;
-                } else {
-                    sched_need_resched = 1U;
-                }
+                sched_request_resched_locked();
             }
         }
     }
@@ -746,11 +750,7 @@ void sched_on_tick_from_isr(uint32_t ticks) {
         s_current->ticks_left = 0U;
     }
     if (wake_resched || s_current->ticks_left == 0U) {
-        if (s_preempt_lock != 0U) {
-            s_deferred_resched = 1;
-        } else {
-            sched_need_resched = 1U;
-        }
+        sched_request_resched_locked();
     }
 }
 

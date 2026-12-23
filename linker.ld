@@ -106,6 +106,11 @@ SECTIONS
         *(.bss*)
         *(COMMON)
         . = ALIGN(4);
+    } > SDRAM
+
+    .mmu_l1 (NOLOAD) : ALIGN(16384) {
+        *(.mmu_l1)
+        . = ALIGN(4);
         __bss_end__ = .;
     } > SDRAM
     ASSERT(__bss_start__ >= __itcm_load_start__ + SIZEOF(.itcm), ".bss overlaps .itcm load image")

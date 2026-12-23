@@ -12,17 +12,11 @@
 #define TIMER_SYNC_STEPS   10000000U
 
 int timer_poll_start(void) {
-    uint32_t wait = TIMER_SYNC_STEPS;
-    wr32(TIMER_POLL_CTRL, 0x100U);
-    while ((rd32(TIMER_POLL_CTRL) & 2U) != 0U && --wait != 0U) {}
-    return (wait == 0U) ? -1 : 0;
+    return soc_clc_enable(TIMER_POLL_CTRL, SOC_CLC_RMC1, TIMER_SYNC_STEPS);
 }
 
 int timer_poll_stop(void) {
-    uint32_t wait = TIMER_SYNC_STEPS;
-    wr32(TIMER_POLL_CTRL, 3U);
-    while ((rd32(TIMER_POLL_CTRL) & 2U) == 0U && --wait != 0U) {}
-    return (wait == 0U) ? -1 : 0;
+    return soc_clc_disable(TIMER_POLL_CTRL, TIMER_SYNC_STEPS);
 }
 
 int timer_poll_sync(void) {
@@ -99,7 +93,7 @@ int capcom_clc_enable(void) {
     /* CODE sub_40130414(0xE4000000, 0) -> sub_40209288:
      * write 0x100 to CAPCOM_CLC (+0x00), poll bits [15:8] != 0
      * up to 0x2710 iterations. */
-    wr32(CAPCOM_BASE + 0x00U, 0x100U);
+    wr32(CAPCOM_BASE + 0x00U, SOC_CLC_RMC1);
     for (uint32_t i = 0U; i < 0x2710U; i++) {
         if (((rd32(CAPCOM_BASE + 0x00U) >> 8) & 0xFFU) != 0U) {
             return 0;

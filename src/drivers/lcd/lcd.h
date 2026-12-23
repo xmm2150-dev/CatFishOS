@@ -47,77 +47,13 @@
 /* Number of CGU resources the DBI bring-up path enables (docs/LCD.md §8). */
 #define LCD_CGU_RES_COUNT   14U
 
-/* Board-level pin/clock/power state around the panel. */
-struct lcd_board_state {
-    uint32_t scu_id;      /* SCU+0x00 : boot/module id word */
-    uint32_t scu_pin0;    /* 0xE49020A8 */
-    uint32_t scu_pin1;    /* 0xE49020AC */
-    uint32_t scu_pin2;    /* 0xE49020B0 */
-    uint32_t scu_pin3;    /* 0xE49020B4 */
-    uint32_t pmu_pad0;    /* 0xE4A00220 : pin14 = LCD_RST function+level */
-    uint32_t pmu_pad1;    /* 0xE4A00224 */
-    uint32_t bat_pcl;     /* 0xE4800148 : PCL 0x90 (BMBATDRV battery presence) */
-    uint32_t pmu_200;     /* 0xE4A00200 : PMU/charger status 0 */
-    uint32_t pmu_208;     /* 0xE4A00208 : PMU/charger status 2 */
-    uint32_t panel_word;  /* SYSRAM 0x9F638 */
-    uint32_t board_a;     /* SYSRAM 0x9F604 : camera/panel mode word */
-    uint32_t board_b;     /* SYSRAM 0x9F608 */
-};
+/* Battery-presence guard hook (injected by kernel/main.c from pmu_battery_present()).
+ * Fail-safe: NULL blocks backlight so boost IC cannot trigger brown-out resets. */
+typedef int (*lcd_battery_fn_t)(void);
+void lcd_set_battery_check_hook(lcd_battery_fn_t fn);
 
-/* DBI controller registers (offsets from LCD_DBI_BASE, docs/LCD.md §4).
- * The two data ports (+0x8000 / +0xC000) are intentionally NOT sampled:
- * reading the RX port consumes FIFO data and would perturb the block. */
-struct lcd_dbi_state {
-    uint32_t clc;          /* +0x00 : module clock control (0x00000003 reset, 0x100 active) */
-    uint32_t id;           /* +0x08 : module id (0xF7034301) */
-    uint32_t ctrl;         /* +0x10 */
-    uint32_t mode;         /* +0x20 */
-    uint32_t timing;       /* +0x24 */
-    uint32_t ctrl2;        /* +0x28 */
-    uint32_t preload0;     /* +0x2C */
-    uint32_t preload1;     /* +0x30 */
-    uint32_t len;          /* +0x34 */
-    uint32_t status;       /* +0x38 : bit31 = busy */
-    uint32_t b828[6];      /* +0x50..+0x64 : 6-word pattern, purpose open */
-    uint32_t flags;        /* +0x78 */
-    uint32_t dim;          /* +0x7C */
-    uint32_t fifo_rx_cfg;  /* +0x90 */
-    uint32_t rx_status;    /* +0x9C */
-    uint32_t fifo_tx_cfg;  /* +0xA0 */
-    uint32_t tx_level;     /* +0xA8 */
-    uint32_t irq_status;   /* +0xB4 */
-    uint32_t irq_status2;  /* +0xB8 */
-};
-
-/* CGU clock words for the resources the DBI path uses. */
-struct lcd_clock_state {
-    uint32_t cgu[LCD_CGU_RES_COUNT]; /* 0xE4800020 + 4*idx, idx in lcd.c */
-};
-
-/* Individual snapshots.  Split so a hang is localised to one log stage. */
-int lcd_probe_board(struct lcd_board_state *out);
-int lcd_probe_dbi(struct lcd_dbi_state *out);
-int lcd_probe_clocks(struct lcd_clock_state *out);
-
-/* Orchestrated read-only probe: three stages, each preceded by a flushed
- * log marker, so the last printed line identifies the block that hung. */
-int lcd_bringup_probe(void);
-
-/* Delay hook.  docs/ARCHITECTURE.md keeps drivers dependent on
- * platform/ and kernel/log.h only, and lets kernel/ wire cross-module
- * concerns: the panel needs millisecond delays around the reset pulse,
- * but this driver must not include kernel/time.h.  kernel/main.c installs
- * msleep() here before calling lcd_init().  With no hook installed the
- * driver falls back to a bounded busy-wait (documented approximation,
- * sufficient for a reset pulse in D-cache-off ram-boot). */
-typedef void (*lcd_delay_fn_t)(uint32_t ms);
-typedef void (*lcd_udelay_fn_t)(uint32_t us);
-void lcd_set_delay_hook(lcd_delay_fn_t fn);
-void lcd_set_udelay_hook(lcd_udelay_fn_t fn);
-
-/* Full panel bring-up (CGU + DBI_CLC -> DBI init -> RST -> seq A -> window
- * + test pattern).  Staged via LCD_BRINGUP_STEP (Makefile) so individual steps
- * can still be isolated if needed. */
+/* Full panel bring-up (CGU + DBI_CLC -> DBI init -> RST -> seq A -> clear
+ * -> backlight -> 78 MHz PLL5). */
 #define LCD_OK                   0
 #define LCD_ERR_ARG             (-1)
 #define LCD_ERR_NOT_IMPLEMENTED (-2)
@@ -158,9 +94,6 @@ int lcd_blit_rgb565(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                     const uint16_t *pixels);
 int lcd_display_on(int on);
 int lcd_sleep(int sleep);
-/* Battery presence via PCL 0x90 (0xE4800148 bit 9: 0=present, 1=absent). */
-int lcd_battery_present(void);
-
 /* 1-wire pulse-dimming backlight control (PCL 0x84 -> CGU idx 62 / 0xE4800118).
  * percent=0 turns backlight off; 1..100 sets brightness via 7..31 pulses,
  * refusing to fire the boost IC (returns LCD_ERR_NO_BATTERY) when no battery
@@ -181,10 +114,7 @@ void lcd_set_dma_wait_hook(lcd_dma_wait_fn_t fn);
 void lcd_irq_enable(int on);
 void lcd_dcc_frm_irq_handler(uint32_t src);
 void lcd_get_dma_stats(uint32_t *irq_cnt, uint32_t *wfi_cnt, int *irq_enabled);
-
-/* Diagnostic probe: enables DBI_CLC, dumps +0x00..+0x0C, and write-scans
- * 7 DBI control registers (LCD_BRINGUP_STEP=9). */
-int lcd_probe_timing_writable(void);
+int  lcd_is_busy(void);
 
 /* Expected ESD/status check: vendor {reg=0x09, expected=0x84}
  * after seq A + DISPON (docs/LCD.md §5.4, sub_4015CAC4). */

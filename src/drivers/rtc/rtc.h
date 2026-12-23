@@ -14,16 +14,9 @@
 #define RTC_ERR_TIMEOUT (-1)
 
 /* Initialize OSC32K (32.768 kHz) and start the hardware RTC counter.
- * Fast-paths when OSC32K is already running (warm reboot with battery). */
+ * Fast-paths when OSC32K is already running (warm reboot with battery).
+ * Uses shared platform/delay.h hooks for crystal startup & sync polling. */
 int rtc_init(void);
-
-/* Register an IPC-yielding ms delay hook (e.g. msleep) before rtc_init() so
- * the 1 s cold crystal startup delay keeps IPC/USB/IRQs serviced. */
-void rtc_set_delay_hook(void (*delay_ms_fn)(uint32_t ms));
-
-/* Register a microsecond busy-wait hook (e.g. udelay) so rtc.c stays
- * decoupled from kernel/time.h. */
-void rtc_set_udelay_hook(void (*udelay_fn)(uint32_t us));
 
 /* Read current subsecond (32768 Hz) counter and decoded elapsed seconds. */
 void rtc_read_counters(uint32_t *subsec, uint32_t *sec);

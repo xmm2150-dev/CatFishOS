@@ -121,18 +121,36 @@ static int       s_ready;
 static int       s_enabled = 1;
 
 static void fbcon_fill_band(uint16_t y0, uint16_t h, uint16_t rgb565) {
-    uint32_t off = (uint32_t)y0 * LCD_WIDTH;
+    uint16_t *dst = s_fb + ((uint32_t)y0 * LCD_WIDTH);
     uint32_t cnt = (uint32_t)h * LCD_WIDTH;
+    if ((((uintptr_t)dst) & 3U) == 0U && (cnt & 1U) == 0U) {
+        uint32_t *d32 = (uint32_t *)(void *)dst;
+        uint32_t px2 = ((uint32_t)rgb565 << 16) | rgb565;
+        uint32_t words = cnt >> 1;
+        for (uint32_t i = 0U; i < words; i++) {
+            d32[i] = px2;
+        }
+        return;
+    }
     for (uint32_t i = 0U; i < cnt; i++) {
-        s_fb[off + i] = rgb565;
+        dst[i] = rgb565;
     }
 }
 
 static void fbcon_scroll_up(void) {
     uint32_t row_px = (uint32_t)FBCON_FONT_H * LCD_WIDTH;
     uint32_t keep_px = (uint32_t)(LCD_HEIGHT - FBCON_FONT_H) * LCD_WIDTH;
-    for (uint32_t i = 0U; i < keep_px; i++) {
-        s_fb[i] = s_fb[i + row_px];
+    if ((((uintptr_t)s_fb) & 3U) == 0U && (row_px & 1U) == 0U && (keep_px & 1U) == 0U) {
+        uint32_t *d32 = (uint32_t *)(void *)s_fb;
+        const uint32_t *s32 = (const uint32_t *)(const void *)(s_fb + row_px);
+        uint32_t words = keep_px >> 1;
+        for (uint32_t i = 0U; i < words; i++) {
+            d32[i] = s32[i];
+        }
+    } else {
+        for (uint32_t i = 0U; i < keep_px; i++) {
+            s_fb[i] = s_fb[i + row_px];
+        }
     }
     fbcon_fill_band(LCD_HEIGHT - FBCON_FONT_H, FBCON_FONT_H, s_bg);
     lcd_mark_dirty(0U, LCD_HEIGHT);
@@ -190,7 +208,7 @@ void fbcon_set_enabled(int on) {
 }
 
 void fbcon_clear(void) {
-    if (!s_ready) {
+    if (!s_ready || !s_enabled) {
         return;
     }
     fbcon_fill_band(0U, LCD_HEIGHT, s_bg);
@@ -200,7 +218,7 @@ void fbcon_clear(void) {
 }
 
 void fbcon_putc(char c) {
-    if (!s_ready) {
+    if (!s_ready || !s_enabled) {
         return;
     }
     if (c == '\r') {
@@ -231,7 +249,7 @@ void fbcon_putc(char c) {
 }
 
 void fbcon_puts(const char *s) {
-    if (!s_ready || s == NULL) {
+    if (!s_ready || !s_enabled || s == NULL) {
         return;
     }
     while (*s != '\0') {
@@ -241,7 +259,7 @@ void fbcon_puts(const char *s) {
 }
 
 void fbcon_flush(void) {
-    if (!s_ready) {
+    if (!s_ready || !s_enabled) {
         return;
     }
     (void)lcd_present();

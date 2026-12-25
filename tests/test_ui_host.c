@@ -6,6 +6,7 @@
 #include "ui_shade.h"
 #include "audio.h"
 #include "dwc2.h"
+#include "fmr.h"
 #include "ipc.h"
 #include "kpd.h"
 #include "lcd.h"
@@ -239,6 +240,25 @@ int audio_pcm_rx_start(enum audio_mic m) {
     return AUDIO_OK;
 }
 int audio_pcm_rx_stop(void) { g_aud.pcm_rx_active = 0U; g_aud.loopback = 0U; return AUDIO_OK; }
+static uint32_t g_aud_rx_reads;
+uint32_t audio_pcm_rx_read(int16_t *out, uint32_t max_samples) {
+    if (out == NULL || !g_aud.pcm_rx_active || g_aud_rx_reads >= 6U) {
+        return 0U;
+    }
+    uint32_t n = (max_samples < 160U) ? max_samples : 160U;
+    for (uint32_t i = 0U; i < n; i++) {
+        out[i] = (int16_t)((i & 1U) ? 4096 : -4096);
+    }
+    g_aud_rx_reads++;
+    return n;
+}
+int audio_pcm_tx_start(void) { g_aud.pcm_tx_active = 1U; return AUDIO_OK; }
+int audio_pcm_tx_stop(void) { g_aud.pcm_tx_active = 0U; g_aud.tx_buffered = 0U; return AUDIO_OK; }
+uint32_t audio_pcm_tx_write(const int16_t *samples, uint32_t count) {
+    (void)samples;
+    g_aud.tx_buffered += count;
+    return count;
+}
 int audio_set_loopback(int en) {
     g_aud.loopback = en ? 1U : 0U;
     if (en) g_aud.pcm_rx_active = 1U;
@@ -422,8 +442,8 @@ int main(void) {
     step_time(220U);
     save_ppm("build/ui_settings.ppm");
 
-    /* Open Display sub-screen (row 0 below DEVICE header: y=58+22+20=100) */
-    tap(100, 100);
+    /* Open Display sub-screen (row 1 below Wi-Fi: y=58+22+44+22=146) */
+    tap(100, 146);
     step_time(220U);
     save_ppm("build/ui_settings_display.ppm");
 
@@ -521,7 +541,7 @@ int main(void) {
     /* Enter Settings -> Display so we verify RAM state survives Recents */
     ui_push_screen(UI_SCR_SETTINGS);
     step_time(220U);
-    tap(100, 100); /* Display */
+    tap(100, 146); /* Display (row 1 below Wi-Fi) */
     step_time(220U);
 
     /* Open Recents via long-press HOME while Display sub-page is active */
@@ -637,16 +657,34 @@ int main(void) {
     send_touch(IPC_MSG_TOUCH_MOVE, 120, 260);
     send_touch(IPC_MSG_TOUCH_UP, 120, 260);
     step_time(40U);
-    tap(120, 308); /* Row 5: Open Source Licenses */
+    /* Verify About -> Licenses preserves scroll position across open & Back */
+    send_touch(IPC_MSG_TOUCH_DOWN, 120, 260);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 160);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 160); /* settle velocity to 0 before release */
+    send_touch(IPC_MSG_TOUCH_UP, 120, 160); /* scroll down 100 px */
+    step_time(40U);
+    uint16_t about_mid_snap[LCD_WIDTH * LCD_HEIGHT];
+    memcpy(about_mid_snap, g_fb, sizeof(about_mid_snap));
+    /* Row 5 (Open Source Licenses) shifted up by 100 px (y~188..234) */
+    tap(120, 219);
     step_time(220U);
     save_ppm("build/ui_licenses.ppm");
+    tap(120, 260); /* Row 4: Photos -> Photo Licenses */
+    step_time(220U);
+    save_ppm("build/ui_photo_licenses.ppm");
 
+    send_key(IPC_MSG_KEY_DOWN, KPD_KEY_HOME); /* Short HOME: Back to SET_LICENSES */
+    step_time(40U);
+    send_key(IPC_MSG_KEY_UP, KPD_KEY_HOME);
+    step_time(220U);
     send_key(IPC_MSG_KEY_DOWN, KPD_KEY_HOME); /* Short HOME: Back to SET_ABOUT */
     step_time(40U);
     send_key(IPC_MSG_KEY_UP, KPD_KEY_HOME);
     step_time(220U);
 
-    tap(120, 308); /* Re-enter SET_LICENSES */
+    /* Confirm SET_ABOUT stayed scrolled at the exact same position */
+    assert(memcmp(about_mid_snap, g_fb, sizeof(about_mid_snap)) == 0);
+    tap(120, 219); /* Re-enter SET_LICENSES from preserved scrolled position */
     step_time(220U);
     send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT); /* End Call -> full close to Home */
     step_time(240U);
@@ -767,7 +805,7 @@ int main(void) {
     ui_shade_close(0);
 
     /* (k) Manifest-driven app registry & bundled widgets */
-    assert(ui_app_count() == 6U);
+    assert(ui_app_count() == 8U);
     const struct ui_app_manifest *m_calc = ui_app_find_by_id("org.catfishos.calc");
     const struct ui_app_manifest *m_clk  = ui_app_find_by_id("org.catfishos.clock");
     assert(m_calc != NULL && m_calc->widget_count == 1U);
@@ -812,16 +850,17 @@ int main(void) {
     ui_go_home();
     step_time(260U);
 
-    /* (m) Wallpaper Picker live preview & commit */
+    /* (m) Photo Wallpaper Picker live preview & commit */
+    assert(ui_srv_wallpaper_count() >= 2U);
     ui_srv_open_wallpaper_picker();
     step_time(220U);
-    tap(165, 285); /* Solar Amber swatch (i=3: 6 + 3*46 + 21 = 165) */
+    tap(73, 285); /* Second photo thumbnail (i=1: 6 + 46 + 21 = 73, Dusk Field) */
     step_time(40U);
     save_ppm("build/ui_wallpaper.ppm");
     tap(194, 240); /* SET button */
     step_time(240U);
-    assert(ui_srv_get_wallpaper() == UI_WP_AMBER);
-    ui_srv_set_wallpaper(UI_WP_AUTO);
+    assert(ui_srv_get_wallpaper() == 1U);
+    ui_srv_set_wallpaper(0U);
 
     /* (n) Real Notification Center: ongoing + alert + swipe dismiss */
     struct ui_notification test_n;
@@ -875,7 +914,7 @@ int main(void) {
     step_time(480U);
     send_touch(IPC_MSG_TOUCH_UP, 24, 296); /* Enters HMODE_PICK_DOCK for slot 0 */
     step_time(40U);
-    tap(64, 118); /* Row 1 = Clock (y = 70 + 1*33 + 15) */
+    tap(64, 107); /* Row 1 = Clock (y = 70 + 1*25 + 12) */
     step_time(40U);
     assert(ui_dock_manifest_at(0U) == ui_app_find_by_id("org.catfishos.clock"));
 
@@ -883,13 +922,13 @@ int main(void) {
     step_time(480U);
     send_touch(IPC_MSG_TOUCH_UP, 24, 296);
     step_time(40U);
-    tap(64, 284); /* Row 6 = Empty (y = 70 + 6*33 + 16 = 284) */
+    tap(64, 282); /* Row 8 = Empty (y = 70 + 8*25 + 12 = 282) */
     step_time(40U);
     assert(ui_dock_manifest_at(0U) == NULL);
 
     tap(24, 296); /* Tapping empty outer dock slot opens HMODE_PICK_DOCK */
     step_time(40U);
-    tap(64, 152); /* Row 2 = SysMon (y = 70 + 2*33 + 16 = 152) */
+    tap(64, 132); /* Row 2 = SysMon (y = 70 + 2*25 + 12 = 132) */
     step_time(40U);
     assert(ui_dock_manifest_at(0U) == ui_app_find_by_id("org.catfishos.sysmon"));
 
@@ -1025,6 +1064,134 @@ int main(void) {
     struct ui_audio_stats aud_st;
     ui_srv_audio_get(&aud_st);
     assert(aud_st.mic_rms_pct == 20U && aud_st.mic_peak_pct == 50U);
+    (void)audio_pcm_rx_stop();
+
+    /* (w) Voice Recorder (RAM-backed) */
+    g_aud_rx_reads = 0U;
+    ui_push_screen(UI_SCR_RECORDER);
+    step_time(220U);
+    tap(43, 168); /* REC */
+    step_time(240U);
+    struct ui_rec_state rs;
+    ui_srv_rec_get_state(&rs);
+    assert(rs.recording == 1U && rs.cur_samples > 0U);
+    tap(43, 168); /* STOP */
+    step_time(40U);
+    save_ppm("build/ui_recorder.ppm");
+    ui_srv_rec_get_state(&rs);
+    assert(rs.recording == 0U && rs.clip_count == 1U && rs.total_bytes > 0U);
+    tap(120, 168); /* PLAY */
+    step_time(40U);
+    ui_srv_rec_get_state(&rs);
+    assert(rs.playing == 1U);
+    tap(120, 168); /* STOP play */
+    tap(197, 168); /* DEL */
+    ui_srv_rec_get_state(&rs);
+    assert(rs.clip_count == 0U && rs.total_bytes == 0U);
+
+    /* (x) FM Radio (full driver math + UI controls) */
+    {
+        uint32_t div = 0U, n23 = 0U;
+        fmr_calc_lo_div(98500000U + 525000U, &div, &n23);
+        assert(div == 8U && n23 == 7987326U); /* exact 99.025/26*16*2^17 */
+        assert(fmr_vol_pct_to_reg(0U) == 0U);
+        assert(fmr_vol_pct_to_reg(100U) == 32767U);
+        assert(fmr_vol_pct_to_reg(50U) == 1843U);
+        assert(fmr_f9f0_lookup(10240U) == 163U);
+        assert(fmr_f9f0_lookup(10620U) == 131U);
+        assert(fmr_f9f0_lookup(10780U) == 145U);
+        assert(fmr_noise_metric(15U, 15U, 1U) == 0);
+        assert(fmr_noise_metric(10U, 12U, 0U) == 28);
+        uint8_t c1 = 0U, c2 = 0U;
+        fmr_vco_split_caps(0U, &c1, &c2);
+        assert(c1 == 0U && c2 == 0U);
+        fmr_vco_split_caps(31U, &c1, &c2);
+        assert(c1 == 0U && c2 == 31U);
+        fmr_vco_split_caps(32U, &c1, &c2);
+        assert(c1 == 1U && c2 == 0U);
+        fmr_vco_split_caps(367U, &c1, &c2);
+        assert(c1 == 11U && c2 == 15U);
+        fmr_vco_split_caps(511U, &c1, &c2);
+        assert(c1 == 15U && c2 == 31U);
+        for (uint32_t v = 0U; v < 512U; v++) {
+            fmr_vco_split_caps(v, &c1, &c2);
+            assert(c1 <= 15U && c2 <= 31U && (((uint32_t)c1 << 5) | c2) == v);
+        }
+        assert(fmr_combine_rssi_img(80, 120) == 80);
+        assert(fmr_combine_rssi_img(80, 100) == 80);
+        assert(fmr_combine_rssi_img(80, 200) == 86);
+        assert(fmr_combine_rssi_img(60, 200) == 81);
+        assert(fmr_combine_rssi_img(50, 200) == 80);
+    }
+    (void)fmr_init();
+    ui_push_screen(UI_SCR_FMRADIO);
+    step_time(220U);
+    save_ppm("build/ui_fmradio.ppm");
+    struct ui_fmr_stats fst0, fst1;
+    ui_srv_fmr_get(&fst0);
+    tap(197, 188); /* +0.1 > */
+    step_time(40U);
+    ui_srv_fmr_get(&fst1);
+    assert(fst1.freq_10khz == fst0.freq_10khz + 10U);
+    tap(43, 226);  /* EU -> JP */
+    ui_srv_fmr_get(&fst1);
+    assert(fst1.band == 1U);
+    tap(120, 226); /* MUTE */
+    ui_srv_fmr_get(&fst1);
+    assert(fst1.muted == 1U);
+    tap(197, 255); /* SAVE preset */
+    tap(43, 226);  /* JP -> EU */
+    tap(34, 290);  /* preset 0 */
+    ui_srv_fmr_get(&fst1);
+    assert(fst1.band == 0U);
+
+    /* (y) Settings -> Wi-Fi (first item in SET_MAIN), connected-on-top, Advanced & Saved */
+    ui_settings_jump(0);
+    step_time(240U);
+    tap(120, 102); /* Row 0 in SET_MAIN is now Wi-Fi */
+    step_time(240U);
+    tap(120, 81);  /* Row 0: Wi-Fi toggle ON (auto-scans) */
+    step_time(80U);
+    struct ui_wifi_stats wst;
+    ui_srv_wifi_get(&wst);
+    assert(wst.link_state == 4U && wst.bss_count == 2U);
+    /* Connect to OpenLab (weaker RSSI -72 dBm, initially row 2) -> moves to row 1 (top!) */
+    tap(120, 173); /* Row 2: OpenLab */
+    step_time(80U);
+    ui_srv_wifi_get(&wst);
+    assert(wst.link_state == 7U && strcmp(wst.ssid, "OpenLab") == 0);
+    /* Now TP-Link_Guest_1A60 (WPA2/3) moved to row 2 -> opens password keyboard */
+    tap(120, 173);
+    step_time(40U);
+    for (int k = 0; k < 8; k++) {
+        tap(12, 166); /* key 'q' x8 */
+    }
+    tap(208, 293); /* JOIN */
+    step_time(80U);
+    ui_srv_wifi_get(&wst);
+    assert(wst.link_state == 7U && strcmp(wst.ssid, "TP-Link_Guest_1A60") == 0 &&
+           wst.ip == 0xC0A80064U);
+    save_ppm("build/ui_settings_wifi.ppm");
+
+    /* Open Advanced (row 3: 58 + 3*46 + 23 = 219) */
+    tap(120, 219);
+    step_time(240U);
+    tap(120, 219); /* Row 3: Ping Gateway */
+    step_time(40U);
+    ui_srv_wifi_get(&wst);
+    assert(wst.ping_ok == 1U && wst.ping_rtt_ms == 12U);
+    save_ppm("build/ui_settings_wifi_adv.ppm");
+
+    /* Open Saved Networks (row 0 of Advanced: y=81) and forget first saved entry */
+    struct ui_wifi_saved sv[4];
+    uint32_t sv0 = ui_srv_wifi_get_saved(sv, 4U);
+    assert(sv0 == 2U);
+    tap(120, 81);
+    step_time(240U);
+    save_ppm("build/ui_settings_wifi_saved.ppm");
+    tap(120, 81); /* Forget first saved network */
+    step_time(40U);
+    assert(ui_srv_wifi_get_saved(sv, 4U) == sv0 - 1U);
 
     printf("[PASS] test_ui_host (presents=%u, sw_500ms_presents=%u, bl_hw_updates=%u, recents=%u)\n",
            (unsigned)g_present_calls, (unsigned)sw_pres_delta,

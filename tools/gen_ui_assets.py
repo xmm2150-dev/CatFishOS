@@ -169,6 +169,36 @@ def draw_rounded_tile(w: int, h: int, r: int, top_rgb, bot_rgb, border_rgb) -> I
     return im
 
 
+def gen_wifi_a4_icon(size: int, level: int, is_settings: bool, c_name: str):
+    """Generate 8x-supersampled Android 4.0 ICS / Holo Wi-Fi fan A4 icon."""
+    s = size * 8
+    im = Image.new("L", (s, s), 0)
+    d = ImageDraw.Draw(im)
+    cx = s / 2.0
+    cy = s * (0.80 if is_settings else 0.81)
+    ang0, ang1 = 225, 315
+    if is_settings:
+        dot_r = s * 0.105
+        arc_specs = [(s * 0.255, s * 0.088), (s * 0.445, s * 0.088), (s * 0.635, s * 0.088)]
+        d.ellipse((cx - dot_r, cy - dot_r, cx + dot_r, cy + dot_r), fill=255)
+        for i, (rad, thick) in enumerate(arc_specs):
+            if i < level:
+                d.arc((cx - rad, cy - rad, cx + rad, cy + rad),
+                      start=ang0, end=ang1, fill=255, width=max(1, int(round(thick))))
+    else:
+        dot_r = s * (0.115 if level >= 1 else 0.085)
+        arc_specs = [(s * 0.275, s * 0.095), (s * 0.470, s * 0.095), (s * 0.665, s * 0.095)]
+        d.ellipse((cx - dot_r, cy - dot_r, cx + dot_r, cy + dot_r), fill=255)
+        for i, (rad, thick) in enumerate(arc_specs):
+            if i < (level - 1):
+                d.arc((cx - rad, cy - rad, cx + rad, cy + rad),
+                      start=ang0, end=ang1, fill=255, width=max(1, int(round(thick))))
+    small = im.resize((size, size), Image.Resampling.LANCZOS)
+    px = small.load()
+    vals = [quant_a4(px[x, y]) for y in range(size) for x in range(size)]
+    return {"name": c_name, "w": size, "h": size, "a4": pack_nibbles(vals)}
+
+
 def gen_sysmon_icon(c_name: str):
     s = 144
     im = draw_rounded_tile(s, s, 20, (34, 44, 58), (16, 21, 29), (86, 108, 134))
@@ -277,7 +307,12 @@ def main():
     fw_mdpi = os.path.join(fw_ics, "core/res/res/drawable-mdpi")
     a4_icons = [
         build_a4_icon(os.path.join(fw_ics, "core/res/res/drawable-ldpi/stat_sys_battery_100.png"), 0, 0, "g_ic_stat_bat"),
-        build_a4_icon(os.path.join(fw_ics, "core/res/res/drawable-ldpi/stat_sys_signal_4_cdma.png"), 0, 0, "g_ic_stat_sig"),
+        gen_wifi_a4_icon(18, 0, False, "g_ic_stat_wifi_0"),
+        gen_wifi_a4_icon(18, 1, False, "g_ic_stat_wifi_1"),
+        gen_wifi_a4_icon(18, 2, False, "g_ic_stat_wifi_2"),
+        gen_wifi_a4_icon(18, 3, False, "g_ic_stat_wifi_3"),
+        gen_wifi_a4_icon(18, 4, False, "g_ic_stat_wifi_4"),
+        gen_wifi_a4_icon(24, 3, True, "g_ic_set_wifi"),
         build_a4_icon(os.path.join(fw_ics, "core/res/res/drawable-ldpi/stat_sys_data_usb.png"), 0, 0, "g_ic_stat_usb"),
         build_a4_icon(os.path.join(fw_mdpi, "ic_menu_search_holo_dark.png"), 20, 20, "g_ic_menu_search"),
         build_a4_icon(os.path.join(fw_mdpi, "ic_menu_refresh.png"), 20, 20, "g_ic_menu_refresh"),

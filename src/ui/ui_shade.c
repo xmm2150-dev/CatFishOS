@@ -44,11 +44,12 @@ enum qs_tile_id {
     QS_CLOCK,
     QS_LOCK,
     QS_SLEEP,
+    QS_WIFI,
     QS_TILE_COUNT
 };
 
 static const enum qs_tile_id s_qs_defaults[8] = {
-    QS_BATTERY, QS_BRIGHT, QS_USB, QS_CHG,
+    QS_BATTERY, QS_BRIGHT, QS_USB, QS_WIFI,
     QS_THEME,   QS_DVFS,   QS_LOCK, QS_SLEEP
 };
 
@@ -211,6 +212,25 @@ static void qs_describe_tile(enum qs_tile_id id, const struct ui_sys_stats *st,
         *out_ic = &g_ic_qs_lock;
         ui_fmt_str(lbl, cap, &pos, "LOCK");
         break;
+    case QS_WIFI: {
+        struct ui_wifi_stats wst;
+        ui_srv_wifi_get(&wst);
+        *out_ic = &g_ic_set_wifi;
+        if (wst.link_state == 7U) {
+            ui_fmt_str(lbl, cap, &pos, "WIFI ON");
+            *out_active = 1U;
+        } else if (wst.busy || wst.link_state == 5U || wst.link_state == 6U) {
+            ui_fmt_str(lbl, cap, &pos, "WIFI...");
+            *out_active = 1U;
+        } else if (wst.link_state >= 4U) {
+            ui_fmt_str(lbl, cap, &pos, "WIFI RDY");
+            *out_active = 1U;
+        } else {
+            ui_fmt_str(lbl, cap, &pos, "WIFI OFF");
+            *out_active = 0U;
+        }
+        break;
+    }
     case QS_SLEEP:
     default:
         *out_ic = &g_ic_qs_power;
@@ -272,6 +292,18 @@ static void qs_exec_tile(enum qs_tile_id id) {
     case QS_LOCK:
         ui_open_lockscreen();
         break;
+    case QS_WIFI: {
+        struct ui_wifi_stats wst;
+        ui_srv_wifi_get(&wst);
+        if (wst.link_state < 4U) {
+            int rc = ui_srv_wifi_set_power(1);
+            ui_show_toast((rc == 0) ? "Starting Wi-Fi..." : "Wi-Fi busy");
+            ui_request_render();
+        } else {
+            ui_srv_open_settings_page(11); /* SET_WIFI */
+        }
+        break;
+    }
     case QS_SLEEP:
         ui_shade_reset();
         ui_srv_sleep_display();

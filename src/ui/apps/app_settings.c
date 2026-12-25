@@ -19,7 +19,12 @@ enum settings_page {
     SET_DATETIME,
     SET_ABOUT,
     SET_LICENSES,
-    SET_SOUND
+    SET_SOUND,
+    SET_PHOTO_LICENSES,
+    SET_WIFI,
+    SET_WIFI_ADV,
+    SET_WIFI_SAVED,
+    SET_PAGE_COUNT
 };
 
 struct settings_cat {
@@ -28,10 +33,14 @@ struct settings_cat {
     const struct gfx_icon_a4 *icon;
 };
 
-#define SET_MAIN_CAT_CNT 8
-#define SET_DEV_CAT_CNT  5
+#define SET_MAIN_CAT_CNT 9
+#define SET_DEV_CAT_CNT  6
+#define WIFI_AUTO_SCAN_MS 15000U
+#define WIFI_BSS_SNAP_MAX 12U
+#define WIFI_SAVED_MAX    4U
 
 static const struct settings_cat s_set_cats[SET_MAIN_CAT_CNT] = {
+    { SET_WIFI,     "Wi-Fi",              &g_ic_set_wifi },
     { SET_DISPLAY,  "Display",            &g_ic_set_display },
     { SET_SOUND,    "Sound & Mic",        &g_ic_lock_sound },
     { SET_BATTERY,  "Battery",            &g_ic_set_battery },
@@ -50,7 +59,7 @@ static const struct settings_cat s_set_cats[SET_MAIN_CAT_CNT] = {
 static struct ui_page      s_set_pg;
 static uint8_t             s_set_init;
 static enum settings_page  s_set_page = SET_MAIN;
-static int16_t             s_set_main_scroll;
+static int16_t             s_set_scroll[SET_PAGE_COUNT];
 static uint8_t             s_set_trans_active;
 static uint8_t             s_set_trans_closing;
 static enum settings_page  s_set_trans_bg = SET_MAIN;
@@ -68,6 +77,144 @@ static uint8_t             s_ed_hh = 12U;
 static uint8_t             s_ed_mm = 0U;
 static uint8_t             s_ed_ss = 0U;
 
+/* Wi-Fi state, sorted AP cache, saved networks & touch password keyboard */
+static uint8_t             s_wifi_pw_mode;
+static uint8_t             s_wifi_kb_sym;
+static uint8_t             s_wifi_kb_shift;
+static int8_t              s_wifi_kb_hot = -1;
+static uint8_t             s_wifi_want_scan;
+static uint32_t            s_wifi_auto_scan_ms;
+static char                s_wifi_target_ssid[33];
+static char                s_wifi_pw_buf[64];
+static uint8_t             s_wifi_pw_len;
+static struct ui_wifi_bss   s_wifi_bss_snap[WIFI_BSS_SNAP_MAX];
+static uint32_t             s_wifi_bss_cnt;
+static struct ui_wifi_saved s_wifi_saved_snap[WIFI_SAVED_MAX];
+static uint32_t             s_wifi_saved_cnt;
+
+static int set_str_eq(const char *a, const char *b) {
+    size_t i = 0U;
+    while (a[i] != '\0' && b[i] != '\0') {
+        if (a[i] != b[i]) {
+            return 0;
+        }
+        i++;
+    }
+    return (a[i] == b[i]) ? 1 : 0;
+}
+
+static void set_copy_ssid(char dst[33], const char *src) {
+    size_t i = 0U;
+    while (src[i] != '\0' && i < 32U) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static enum settings_page settings_parent_page(enum settings_page p) {
+    switch (p) {
+    case SET_PHOTO_LICENSES: return SET_LICENSES;
+    case SET_LICENSES:       return SET_ABOUT;
+    case SET_WIFI_SAVED:     return SET_WIFI_ADV;
+    case SET_WIFI_ADV:       return SET_WIFI;
+    default:                 return SET_MAIN;
+    }
+}
+
+static void settings_sync_list_rows(uint16_t count) {
+    s_set_pg.list.row_count = count;
+    int16_t max_s = (int16_t)((int32_t)count * s_set_pg.list.row_h - s_set_pg.list.view_h);
+    ui_list_set_max_scroll(&s_set_pg.list, (max_s > 0) ? max_s : 0);
+}
+
+static void wifi_refresh_snap(void) {
+    struct ui_wifi_stats wst;
+    ui_srv_wifi_get(&wst);
+    if (wst.link_state < 4U) {
+        s_wifi_bss_cnt = 0U;
+    } else {
+        struct ui_wifi_bss raw[WIFI_BSS_SNAP_MAX];
+        uint32_t n = ui_srv_wifi_get_bss(raw, WIFI_BSS_SNAP_MAX);
+        uint8_t used[WIFI_BSS_SNAP_MAX];
+        for (uint32_t i = 0U; i < WIFI_BSS_SNAP_MAX; i++) {
+            used[i] = 0U;
+        }
+        uint32_t out_n = 0U;
+        /* Always pin the connected AP at index 0. */
+        if (wst.link_state == 7U && wst.ssid[0] != '\0') {
+            int found = -1;
+            for (uint32_t i = 0U; i < n; i++) {
+                if (raw[i].ssid[0] != '\0' && set_str_eq(raw[i].ssid, wst.ssid)) {
+                    found = (int)i;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                s_wifi_bss_snap[out_n++] = raw[found];
+                used[found] = 1U;
+            } else {
+                struct ui_wifi_bss syn;
+                set_copy_ssid(syn.ssid, wst.ssid);
+                for (uint32_t k = 0U; k < 6U; k++) {
+                    syn.bssid[k] = 0U;
+                }
+                syn.freq_mhz = wst.freq_mhz;
+                syn.rssi_dbm = wst.rssi_dbm;
+                syn.sec_flags = 0U;
+                syn.saved = 0U;
+                s_wifi_bss_snap[out_n++] = syn;
+            }
+        }
+        /* Append remaining APs sorted by RSSI descending. */
+        while (out_n < WIFI_BSS_SNAP_MAX) {
+            int best = -1;
+            for (uint32_t i = 0U; i < n; i++) {
+                if (used[i]) {
+                    continue;
+                }
+                if (best < 0 || raw[i].rssi_dbm > raw[best].rssi_dbm) {
+                    best = (int)i;
+                }
+            }
+            if (best < 0) {
+                break;
+            }
+            used[best] = 1U;
+            s_wifi_bss_snap[out_n++] = raw[best];
+        }
+        s_wifi_bss_cnt = out_n;
+    }
+    if (s_set_page == SET_WIFI) {
+        settings_sync_list_rows((uint16_t)(2U + s_wifi_bss_cnt));
+    }
+}
+
+static void wifi_refresh_saved(void) {
+    s_wifi_saved_cnt = ui_srv_wifi_get_saved(s_wifi_saved_snap, WIFI_SAVED_MAX);
+    if (s_set_page == SET_WIFI_SAVED) {
+        settings_sync_list_rows((uint16_t)((s_wifi_saved_cnt > 0U) ? s_wifi_saved_cnt : 1U));
+    }
+}
+
+static void wifi_maybe_autoscan(int force) {
+    if (s_set_page != SET_WIFI || s_wifi_pw_mode != 0U) {
+        return;
+    }
+    struct ui_wifi_stats wst;
+    ui_srv_wifi_get(&wst);
+    if (wst.link_state < 4U || wst.busy || wst.scanning || wst.link_state == 6U) {
+        return;
+    }
+    uint32_t now = ui_srv_uptime_ms();
+    if (force || s_wifi_want_scan || (uint32_t)(now - s_wifi_auto_scan_ms) >= WIFI_AUTO_SCAN_MS) {
+        if (ui_srv_wifi_scan() == 0) {
+            s_wifi_want_scan = 0U;
+            s_wifi_auto_scan_ms = now;
+        }
+    }
+}
+
 static int16_t set_cat_rel_y(int idx) {
     if (idx < SET_DEV_CAT_CNT) {
         return (int16_t)(SET_HDR_H + idx * SET_CAT_H);
@@ -78,16 +225,20 @@ static int16_t set_cat_rel_y(int idx) {
 
 static uint16_t settings_sub_rows(enum settings_page p) {
     switch (p) {
-    case SET_DISPLAY:  return 8U;
-    case SET_SOUND:    return 7U;
-    case SET_BATTERY:  return 5U;
-    case SET_USB:      return 3U;
-    case SET_INPUT:    return 3U;
-    case SET_MEMORY:   return 4U;
-    case SET_DATETIME: return 5U;
-    case SET_ABOUT:    return 10U;
-    case SET_LICENSES: return 4U;
-    default:           return (uint16_t)SET_MAIN_CAT_CNT;
+    case SET_DISPLAY:        return 8U;
+    case SET_SOUND:          return 7U;
+    case SET_BATTERY:        return 5U;
+    case SET_WIFI:           return (uint16_t)(2U + s_wifi_bss_cnt);
+    case SET_WIFI_ADV:       return 7U;
+    case SET_WIFI_SAVED:     return (uint16_t)((s_wifi_saved_cnt > 0U) ? s_wifi_saved_cnt : 1U);
+    case SET_USB:            return 3U;
+    case SET_INPUT:          return 3U;
+    case SET_MEMORY:         return 4U;
+    case SET_DATETIME:       return 5U;
+    case SET_ABOUT:          return 10U;
+    case SET_LICENSES:       return 5U;
+    case SET_PHOTO_LICENSES: return (uint16_t)ui_srv_wallpaper_count();
+    default:                 return (uint16_t)SET_MAIN_CAT_CNT;
     }
 }
 
@@ -97,6 +248,15 @@ static const char *settings_page_title(enum settings_page p) {
     }
     if (p == SET_LICENSES) {
         return "Open Source Licenses";
+    }
+    if (p == SET_PHOTO_LICENSES) {
+        return "Photo Licenses";
+    }
+    if (p == SET_WIFI_ADV) {
+        return "Advanced Wi-Fi";
+    }
+    if (p == SET_WIFI_SAVED) {
+        return "Saved Networks";
     }
     for (size_t i = 0U; i < (size_t)SET_MAIN_CAT_CNT; i++) {
         if (s_set_cats[i].page == p) {
@@ -127,6 +287,27 @@ static int settings_row_at(void *user, int16_t y) {
 #define SET_BAT_LIST_Y0 172
 #define SET_BAT_ROW_H   42
 
+static void settings_list_for_page(enum settings_page p, struct ui_list_state *out,
+                                   int16_t scroll_y) {
+    int16_t vh = (int16_t)(UI_H - UI_CONTENT_Y0);
+    if (p == SET_MAIN) {
+        ui_list_init(out, UI_CONTENT_Y0, vh, SET_CAT_H, (uint16_t)SET_MAIN_CAT_CNT);
+        ui_list_set_max_scroll(out, (int16_t)(SET_MAIN_TOT_H - vh));
+    } else if (p == SET_BATTERY) {
+        ui_list_init(out, SET_BAT_LIST_Y0, (int16_t)(UI_H - SET_BAT_LIST_Y0),
+                     SET_BAT_ROW_H, settings_sub_rows(p));
+    } else {
+        ui_list_init(out, UI_CONTENT_Y0, vh, UI_ROW_H, settings_sub_rows(p));
+    }
+    if (scroll_y > out->max_scroll) {
+        scroll_y = out->max_scroll;
+    }
+    if (scroll_y < 0) {
+        scroll_y = 0;
+    }
+    out->scroll_y = scroll_y;
+}
+
 static void settings_init_list(enum settings_page p, int16_t restore_scroll) {
     int16_t vh = (int16_t)(UI_H - UI_CONTENT_Y0);
     if (p == SET_MAIN) {
@@ -154,17 +335,28 @@ static void settings_init_list(enum settings_page p, int16_t restore_scroll) {
 
 static void settings_open_page(enum settings_page p, int animate) {
     enum settings_page prev = s_set_page;
-    if (prev == SET_MAIN && p != SET_MAIN) {
-        s_set_main_scroll = s_set_pg.list.scroll_y;
-    }
+    s_set_scroll[prev] = s_set_pg.list.scroll_y;
+    int closing = (settings_parent_page(prev) == p) ? 1 : 0;
+    int16_t target_scroll = (closing || p == prev) ? s_set_scroll[p] : 0;
+
     s_set_page = p;
     s_dt_edit = 0U;
+    s_wifi_pw_mode = 0U;
+    s_wifi_kb_hot = -1;
+    if (p == SET_WIFI) {
+        wifi_refresh_snap();
+        s_wifi_want_scan = 1U;
+    } else if (p == SET_WIFI_ADV || p == SET_WIFI_SAVED) {
+        wifi_refresh_saved();
+    }
     s_set_pg.title = settings_page_title(p);
     ui_page_reset_hot(&s_set_pg);
-    settings_init_list(p, (p == SET_MAIN) ? s_set_main_scroll : 0);
+    settings_init_list(p, target_scroll);
+    if (p == SET_WIFI) {
+        wifi_maybe_autoscan(1);
+    }
 
     if (animate && prev != p) {
-        int closing = (p == SET_MAIN || (prev == SET_LICENSES && p == SET_ABOUT)) ? 1 : 0;
         s_set_trans_active = 1U;
         s_set_trans_closing = (uint8_t)closing;
         s_set_trans_bg = closing ? p : prev;
@@ -187,6 +379,88 @@ static void settings_on_row_tap(void *user, int row) {
         }
         return;
     }
+    if (s_set_page == SET_WIFI) {
+        struct ui_wifi_stats wst;
+        ui_srv_wifi_get(&wst);
+        wifi_refresh_snap();
+        if (row == 0) {
+            int on = (wst.link_state < 4U) ? 1 : 0;
+            int rc = ui_srv_wifi_set_power(on);
+            if (rc == 0 && on) {
+                s_wifi_want_scan = 1U;
+                wifi_refresh_snap();
+                wifi_maybe_autoscan(1);
+            } else if (rc == 0) {
+                s_wifi_want_scan = 0U;
+                s_wifi_bss_cnt = 0U;
+                settings_sync_list_rows(2U);
+            }
+            ui_show_toast((rc == 0) ? (on ? "Starting Wi-Fi..." : "Stopping Wi-Fi...") : "Wi-Fi busy");
+        } else if (row == (int)(1U + s_wifi_bss_cnt)) {
+            settings_open_page(SET_WIFI_ADV, 1);
+            return;
+        } else if (row >= 1 && (uint32_t)(row - 1) < s_wifi_bss_cnt) {
+            const struct ui_wifi_bss *b = &s_wifi_bss_snap[row - 1];
+            int is_cur = (wst.link_state == 7U && b->ssid[0] != '\0' &&
+                          set_str_eq(b->ssid, wst.ssid));
+            if (is_cur) {
+                int rc = ui_srv_wifi_disconnect();
+                ui_show_toast((rc == 0) ? "Disconnecting..." : "Wi-Fi busy");
+            } else if (b->ssid[0] == '\0') {
+                ui_show_toast("Hidden SSID");
+            } else if ((b->sec_flags & (UI_WIFI_SEC_WPA | UI_WIFI_SEC_WPA2)) == 0U &&
+                       (b->sec_flags & UI_WIFI_SEC_WPA3) != 0U) {
+                ui_show_toast("WPA3-only unsupported");
+            } else if ((b->sec_flags & (UI_WIFI_SEC_WPA | UI_WIFI_SEC_WPA2)) == 0U || b->saved) {
+                int rc = ui_srv_wifi_connect(b->ssid, NULL);
+                ui_show_toast((rc == 0) ? "Connecting..." : "Wi-Fi busy");
+            } else {
+                set_copy_ssid(s_wifi_target_ssid, b->ssid);
+                s_wifi_pw_buf[0] = '\0';
+                s_wifi_pw_len = 0U;
+                s_wifi_kb_sym = 0U;
+                s_wifi_kb_shift = 0U;
+                s_wifi_kb_hot = -1;
+                s_wifi_pw_mode = 1U;
+            }
+        }
+        ui_request_render();
+        return;
+    }
+    if (s_set_page == SET_WIFI_ADV) {
+        struct ui_wifi_stats wst;
+        ui_srv_wifi_get(&wst);
+        if (row == 0) {
+            settings_open_page(SET_WIFI_SAVED, 1);
+            return;
+        } else if (row == 1) {
+            if (wst.link_state == 7U) {
+                int rc = ui_srv_wifi_dhcp_renew();
+                ui_show_toast((rc == 0) ? "Renewing DHCP..." : "Wi-Fi busy");
+            } else {
+                ui_show_toast("Not connected");
+            }
+        } else if (row == 3) {
+            if (wst.gw != 0U) {
+                int rc = ui_srv_wifi_ping_gw();
+                ui_show_toast((rc == 0) ? "Pinging gateway..." : "Wi-Fi busy");
+            } else {
+                ui_show_toast("No IP / gateway");
+            }
+        }
+        ui_request_render();
+        return;
+    }
+    if (s_set_page == SET_WIFI_SAVED) {
+        if (row >= 0 && (uint32_t)row < s_wifi_saved_cnt) {
+            if (ui_srv_wifi_forget(s_wifi_saved_snap[row].ssid) == 0) {
+                ui_show_toast("Network forgotten");
+                wifi_refresh_saved();
+            }
+        }
+        ui_request_render();
+        return;
+    }
     if (s_set_page == SET_SOUND) {
         struct ui_audio_stats aud;
         ui_srv_audio_get(&aud);
@@ -197,17 +471,17 @@ static void settings_on_row_tap(void *user, int row) {
             (void)ui_srv_audio_set_route(next_r);
         } else if (row == 3) {
             int rc = ui_srv_audio_beep();
-            ui_show_toast((rc == 0) ? "Playing test tone" : "DSP not booted");
+            ui_show_toast((rc == 0) ? "Playing test tone" : ui_srv_audio_err_str(rc));
         } else if (row == 4) {
             uint8_t next_m = (!aud.pcm_rx_active) ? 1U : ((aud.mic == 1U) ? 2U : 0U);
             int rc = ui_srv_audio_mic_toggle(next_m);
             if (rc != 0 && next_m != 0U) {
-                ui_show_toast("DSP not booted");
+                ui_show_toast(ui_srv_audio_err_str(rc));
             }
         } else if (row == 5) {
             int rc = ui_srv_audio_set_loopback(aud.loopback ? 0 : 1);
             if (rc != 0 && !aud.loopback) {
-                ui_show_toast("DSP not booted");
+                ui_show_toast(ui_srv_audio_err_str(rc));
             }
         }
         ui_request_render();
@@ -266,6 +540,9 @@ static void settings_on_row_tap(void *user, int row) {
     } else if (s_set_page == SET_ABOUT && row == 5) {
         settings_open_page(SET_LICENSES, 1);
         return;
+    } else if (s_set_page == SET_LICENSES && row == 4) {
+        settings_open_page(SET_PHOTO_LICENSES, 1);
+        return;
     }
     ui_request_render();
 }
@@ -273,23 +550,29 @@ static void settings_on_row_tap(void *user, int row) {
 static void settings_on_act(void *user, int hit_id) {
     (void)user;
     if (hit_id == UI_ACT_HIT_1) {
+        if (s_set_page == SET_WIFI) {
+            wifi_maybe_autoscan(1);
+        } else if (s_set_page == SET_WIFI_SAVED) {
+            wifi_refresh_saved();
+        }
         ui_request_render();
     }
 }
 
 static int settings_on_back_cb(void *user) {
     (void)user;
+    if (s_set_page == SET_WIFI && s_wifi_pw_mode != 0U) {
+        s_wifi_pw_mode = 0U;
+        ui_request_render();
+        return 1;
+    }
     if (s_set_page == SET_DATETIME && s_dt_edit != 0U) {
         s_dt_edit = 0U;
         ui_request_render();
         return 1;
     }
-    if (s_set_page == SET_LICENSES) {
-        settings_open_page(SET_ABOUT, 1);
-        return 1;
-    }
     if (s_set_page != SET_MAIN) {
-        settings_open_page(SET_MAIN, 1);
+        settings_open_page(settings_parent_page(s_set_page), 1);
         return 1;
     }
     return 0;
@@ -308,10 +591,14 @@ static void settings_on_slider(void *user, int row, uint8_t pct, int commit) {
 
 static void settings_on_reset(void) {
     s_set_init = 0U;
-    s_set_main_scroll = 0;
+    for (int i = 0; i < (int)SET_PAGE_COUNT; i++) {
+        s_set_scroll[i] = 0;
+    }
     s_set_trans_active = 0U;
     s_set_trans_ox = 0;
     s_dt_edit = 0U;
+    s_wifi_pw_mode = 0U;
+    s_wifi_want_scan = 0U;
     s_set_page = SET_MAIN;
     ui_page_init(&s_set_pg, "Settings", 1, NULL, &g_ic_menu_refresh);
     s_set_pg.icon = &g_ic_app_settings;
@@ -326,18 +613,25 @@ static void settings_on_reset(void) {
 static void settings_on_enter(void) {
     if (!s_set_init) {
         s_set_init = 1U;
-        s_set_main_scroll = 0;
+        for (int i = 0; i < (int)SET_PAGE_COUNT; i++) {
+            s_set_scroll[i] = 0;
+        }
         settings_open_page(SET_MAIN, 0);
     } else {
         s_set_trans_active = 0U;
         s_set_trans_ox = 0;
         ui_page_reset_hot(&s_set_pg);
+        if (s_set_page == SET_WIFI) {
+            s_wifi_want_scan = 1U;
+            wifi_refresh_snap();
+            wifi_maybe_autoscan(1);
+        }
     }
 }
 
 static void settings_on_command(int cmd, int arg) {
     if (cmd == UI_CMD_SETTINGS_JUMP &&
-        arg >= (int)SET_MAIN && arg <= (int)SET_SOUND) {
+        arg >= (int)SET_MAIN && arg < (int)SET_PAGE_COUNT) {
         s_set_init = 1U;
         settings_open_page((enum settings_page)arg, 0);
     }
@@ -352,7 +646,8 @@ static const char *settings_audio_route_lbl(uint8_t r) {
     }
 }
 
-static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll_y) {
+static void settings_render_main(struct gfx_ctx *ctx, int16_t ox,
+                                 const struct ui_list_state *list) {
     struct ui_sys_stats st;
     ui_srv_get_stats(&st);
     struct ui_audio_stats aud;
@@ -360,7 +655,7 @@ static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll
     uint32_t hh = 0U, mm = 0U, ss = 0U;
     ui_srv_get_hms(&hh, &mm, &ss, NULL);
 
-    int16_t ybase = (int16_t)(UI_CONTENT_Y0 - scroll_y);
+    int16_t ybase = (int16_t)(UI_CONTENT_Y0 - list->scroll_y);
     ui_draw_section_header(ctx, ox, ybase, "DEVICE");
 
     char sub[40];
@@ -376,12 +671,29 @@ static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll
             continue;
         }
         pos = 0U;
-        if (i == 0) {
+        sub[0] = '\0';
+        switch (s_set_cats[i].page) {
+        case SET_WIFI: {
+            struct ui_wifi_stats wst;
+            ui_srv_wifi_get(&wst);
+            if (wst.link_state == 7U && wst.ssid[0] != '\0') {
+                ui_fmt_str(sub, sizeof(sub), &pos, wst.ssid);
+            } else if (wst.scanning) {
+                ui_fmt_str(sub, sizeof(sub), &pos, "Scanning...");
+            } else if (wst.link_state >= 4U) {
+                ui_fmt_str(sub, sizeof(sub), &pos, wst.busy ? "Working..." : "On");
+            } else {
+                ui_fmt_str(sub, sizeof(sub), &pos, "Off");
+            }
+            break;
+        }
+        case SET_DISPLAY:
             ui_fmt_str(sub, sizeof(sub), &pos,
                        (ui_theme_id_cur() == UI_THEME_HOLO) ? "Holo Dark, " : "Gingerbread, ");
             ui_fmt_u32(sub, sizeof(sub), &pos, ui_get_backlight());
             ui_fmt_ch(sub, sizeof(sub), &pos, '%');
-        } else if (i == 1) {
+            break;
+        case SET_SOUND:
             if (aud.muted) {
                 ui_fmt_str(sub, sizeof(sub), &pos, "Muted | ");
             } else {
@@ -391,7 +703,8 @@ static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll
                 ui_fmt_str(sub, sizeof(sub), &pos, "% | ");
             }
             ui_fmt_str(sub, sizeof(sub), &pos, aud.dsp_booted ? "DSP ON" : "DSP OFF");
-        } else if (i == 2) {
+            break;
+        case SET_BATTERY:
             if (st.battery_valid) {
                 ui_fmt_u32(sub, sizeof(sub), &pos, st.battery_pct);
                 ui_fmt_str(sub, sizeof(sub), &pos, "% | ");
@@ -404,25 +717,31 @@ static void settings_render_main(struct gfx_ctx *ctx, int16_t ox, int16_t scroll
                 ui_fmt_str(sub, sizeof(sub), &pos,
                            st.battery_ok ? "Battery --%" : "No battery");
             }
-        } else if (i == 3) {
+            break;
+        case SET_USB:
             ui_fmt_str(sub, sizeof(sub), &pos,
                        st.usb_cfg ? "USB connected" : "Disconnected");
-        } else if (i == 4) {
+            break;
+        case SET_INPUT:
             ui_fmt_str(sub, sizeof(sub), &pos, "Touchscreen & keys");
-        } else if (i == 5) {
+            break;
+        case SET_MEMORY:
             ui_fmt_u32(sub, sizeof(sub), &pos, st.mm_free_bytes >> 20);
             ui_fmt_str(sub, sizeof(sub), &pos, " MiB RAM free");
-        } else if (i == 6) {
+            break;
+        case SET_DATETIME:
             ui_fmt_2d(sub, sizeof(sub), &pos, hh);
             ui_fmt_ch(sub, sizeof(sub), &pos, ':');
             ui_fmt_2d(sub, sizeof(sub), &pos, mm);
             ui_fmt_ch(sub, sizeof(sub), &pos, ':');
             ui_fmt_2d(sub, sizeof(sub), &pos, ss);
-        } else {
+            break;
+        default:
             ui_fmt_str(sub, sizeof(sub), &pos, "CatFishOS 0.2 | GT-S5222");
+            break;
         }
         ui_draw_icon_row(ctx, ox, ry, SET_CAT_H, s_set_cats[i].icon,
-                         s_set_cats[i].title, sub, s_set_pg.list.hot_row == i, 1);
+                         s_set_cats[i].title, sub, list->hot_row == i, 1);
     }
 }
 
@@ -721,22 +1040,23 @@ static void settings_render_battery_chart(struct gfx_ctx *ctx, int16_t ox,
 }
 
 static void settings_render_display(struct gfx_ctx *ctx, int16_t ox,
+                                    const struct ui_list_state *list,
                                     const struct ui_sys_stats *st) {
     char r0[16];
     size_t pos;
     uint8_t bl = ui_get_backlight();
     enum ui_theme_id tid = ui_theme_id_cur();
 
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Gingerbread",
+    ui_draw_list_row(ctx, list, ox, 0U, "Gingerbread",
                      "Android 2.3 green accent", NULL,
                      tid == UI_THEME_GINGERBREAD, UI_ROW_RADIO, tid == UI_THEME_GINGERBREAD);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Holo Dark",
+    ui_draw_list_row(ctx, list, ox, 1U, "Holo Dark",
                      "Android 4.x cyan accent", NULL,
                      tid == UI_THEME_HOLO, UI_ROW_RADIO, tid == UI_THEME_HOLO);
     pos = 0U;
     ui_fmt_u32(r0, sizeof(r0), &pos, bl);
     ui_fmt_ch(r0, sizeof(r0), &pos, '%');
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Brightness", NULL, r0, 0, UI_ROW_SLIDER, bl);
+    ui_draw_list_row(ctx, list, ox, 2U, "Brightness", NULL, r0, 0, UI_ROW_SLIDER, bl);
 
     pos = 0U;
     if (st->auto_dim_ms == 0U) {
@@ -745,7 +1065,7 @@ static void settings_render_display(struct gfx_ctx *ctx, int16_t ox,
         ui_fmt_u32(r0, sizeof(r0), &pos, st->auto_dim_ms / 1000U);
         ui_fmt_ch(r0, sizeof(r0), &pos, 's');
     }
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Screen Dim Timeout",
+    ui_draw_list_row(ctx, list, ox, 3U, "Screen Dim Timeout",
                      "Dim backlight before sleep", r0, st->auto_dim_ms > 0U, UI_ROW_PLAIN, 0);
 
     pos = 0U;
@@ -755,19 +1075,20 @@ static void settings_render_display(struct gfx_ctx *ctx, int16_t ox,
         ui_fmt_u32(r0, sizeof(r0), &pos, st->auto_sleep_ms / 1000U);
         ui_fmt_ch(r0, sizeof(r0), &pos, 's');
     }
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Screen Sleep Timeout",
+    ui_draw_list_row(ctx, list, ox, 4U, "Screen Sleep Timeout",
                      "Auto-sleep on inactivity", r0, st->auto_sleep_ms > 0U, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Wallpaper",
+    ui_draw_list_row(ctx, list, ox, 5U, "Wallpaper",
                      ui_srv_wallpaper_name(ui_srv_get_wallpaper()),
                      ">", 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "CPU Frequency Scaling",
+    ui_draw_list_row(ctx, list, ox, 6U, "CPU Frequency Scaling",
                      st->dvfs_sched ? "Auto 26-208 MHz (Sched)" : "Fixed 208 MHz",
                      st->dvfs_sched ? "AUTO" : "MAX", st->dvfs_sched, UI_ROW_TOGGLE, st->dvfs_sched);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 7U, "Display Panel",
+    ui_draw_list_row(ctx, list, ox, 7U, "Display Panel",
                      "240x320 QVGA LCD", NULL, 0, UI_ROW_PLAIN, 0);
 }
 
-static void settings_render_sound(struct gfx_ctx *ctx, int16_t ox) {
+static void settings_render_sound(struct gfx_ctx *ctx, int16_t ox,
+                                  const struct ui_list_state *list) {
     struct ui_audio_stats aud;
     char l0[48], r0[16];
     size_t pos;
@@ -776,15 +1097,15 @@ static void settings_render_sound(struct gfx_ctx *ctx, int16_t ox) {
     pos = 0U;
     ui_fmt_u32(r0, sizeof(r0), &pos, aud.volume);
     ui_fmt_ch(r0, sizeof(r0), &pos, '%');
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Master Volume", NULL, r0,
+    ui_draw_list_row(ctx, list, ox, 0U, "Master Volume", NULL, r0,
                      0, UI_ROW_SLIDER, aud.volume);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Mute Audio",
+    ui_draw_list_row(ctx, list, ox, 1U, "Mute Audio",
                      aud.muted ? "Output silenced" : "Audio active", NULL,
                      aud.muted, UI_ROW_TOGGLE, aud.muted);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Output Path",
+    ui_draw_list_row(ctx, list, ox, 2U, "Output Path",
                      "Tap to switch SPK / RCV / HS",
                      settings_audio_route_lbl(aud.route), 1, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Test Sound",
+    ui_draw_list_row(ctx, list, ox, 3U, "Test Sound",
                      "Play 8 kHz Q15 PCM chime",
                      aud.pcm_tx_active ? "PLAY" : "BEEP",
                      aud.pcm_tx_active || aud.tone_active, UI_ROW_PLAIN, 0);
@@ -808,9 +1129,9 @@ static void settings_render_sound(struct gfx_ctx *ctx, int16_t ox) {
         pos = 0U;
         ui_fmt_str(r0, sizeof(r0), &pos, "OFF");
     }
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Microphone Capture", l0, r0,
+    ui_draw_list_row(ctx, list, ox, 4U, "Microphone Capture", l0, r0,
                      aud.pcm_rx_active, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Mic Loopback",
+    ui_draw_list_row(ctx, list, ox, 5U, "Mic Loopback",
                      "Route mic live to output", NULL,
                      aud.loopback, UI_ROW_TOGGLE, aud.loopback);
     pos = 0U;
@@ -819,11 +1140,12 @@ static void settings_render_sound(struct gfx_ctx *ctx, int16_t ox) {
     ui_fmt_str(l0, sizeof(l0), &pos, " (irqs ");
     ui_fmt_u32(l0, sizeof(l0), &pos, aud.dsp_irqs);
     ui_fmt_ch(l0, sizeof(l0), &pos, ')');
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "Audio DSP", l0,
+    ui_draw_list_row(ctx, list, ox, 6U, "Audio DSP", l0,
                      aud.dsp_booted ? "ON" : "OFF", aud.dsp_booted, UI_ROW_PLAIN, 0);
 }
 
 static void settings_render_battery(struct gfx_ctx *ctx, int16_t ox,
+                                    const struct ui_list_state *list,
                                     const struct ui_sys_stats *st) {
     static const char *const k_chg_src[5] = {
         "Not connected", "USB", "AC Adapter", "Accessory", "Car Kit"
@@ -831,17 +1153,17 @@ static void settings_render_battery(struct gfx_ctx *ctx, int16_t ox,
     const char *chg_src = (st->charger_type < 5U) ? k_chg_src[st->charger_type] : "Not connected";
     const char *chg_badge = st->charge_full ? "FULL" : (st->charging ? "CHG" : "OFF");
 
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Charger Status",
+    ui_draw_list_row(ctx, list, ox, 0U, "Charger Status",
                      chg_src, chg_badge,
                      (st->charging || st->charge_full) ? 1 : 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "USB Charging",
+    ui_draw_list_row(ctx, list, ox, 1U, "USB Charging",
                      st->chg_user_off ? "Paused by user" : "Charging enabled",
                      NULL, st->charging, UI_ROW_TOGGLE, st->chg_user_off ? 0 : 1);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Battery Health",
+    ui_draw_list_row(ctx, list, ox, 2U, "Battery Health",
                      st->battery_ok ? "Good (Li-Ion)" : "No battery detected",
                      st->battery_ok ? "GOOD" : "NONE",
                      st->battery_ok, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Power Management",
+    ui_draw_list_row(ctx, list, ox, 3U, "Power Management",
                      st->pmu_present ? "MAX8985 PMIC" : "Not detected",
                      st->pmu_present ? "ON" : "OFF",
                      st->pmu_present, UI_ROW_PLAIN, 0);
@@ -852,36 +1174,39 @@ static void settings_render_battery(struct gfx_ctx *ctx, int16_t ox,
     size_t pos = 0U;
     ui_fmt_u32(l0, sizeof(l0), &pos, bmeta.count);
     ui_fmt_str(l0, sizeof(l0), &pos, " samples (24h window)");
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "History Log", l0, "24H", 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 4U, "History Log", l0, "24H", 0, UI_ROW_PLAIN, 0);
 
     settings_render_battery_chart(ctx, ox, st);
 }
 
 static void settings_render_usb(struct gfx_ctx *ctx, int16_t ox,
+                                const struct ui_list_state *list,
                                 const struct ui_sys_stats *st) {
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "USB Connection",
+    ui_draw_list_row(ctx, list, ox, 0U, "USB Connection",
                      st->usb_cfg ? "USB cable connected" : "Disconnected",
                      st->usb_cfg ? "ON" : "OFF", st->usb_cfg, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "USB Role",
+    ui_draw_list_row(ctx, list, ox, 1U, "USB Role",
                      st->usb_cfg ? "Data & Charging" : "Standby",
                      st->usb_cfg ? "ACTIVE" : "IDLE", st->usb_cfg, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "USB Controller",
+    ui_draw_list_row(ctx, list, ox, 2U, "USB Controller",
                      "USB 2.0 OTG",
                      st->dwc2_irq_on ? "ON" : "OFF", st->dwc2_irq_on, UI_ROW_PLAIN, 0);
 }
 
 static void settings_render_input(struct gfx_ctx *ctx, int16_t ox,
+                                  const struct ui_list_state *list,
                                   const struct ui_sys_stats *st) {
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Touchscreen",
+    ui_draw_list_row(ctx, list, ox, 0U, "Touchscreen",
                      st->tsp_present ? "Capacitive multi-touch" : "Unavailable",
                      st->tsp_present ? "ON" : "OFF", st->tsp_present, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Hardware Keys",
+    ui_draw_list_row(ctx, list, ox, 1U, "Hardware Keys",
                      "Home, Power, Volume Up/Down", "ON", 1, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Touch Keys",
+    ui_draw_list_row(ctx, list, ox, 2U, "Touch Keys",
                      "Menu (Left), Back (Right)", "ON", 1, UI_ROW_PLAIN, 0);
 }
 
 static void settings_render_memory(struct gfx_ctx *ctx, int16_t ox,
+                                   const struct ui_list_state *list,
                                    const struct ui_sys_stats *st) {
     char l0[48], r0[16];
     size_t pos;
@@ -892,7 +1217,7 @@ static void settings_render_memory(struct gfx_ctx *ctx, int16_t ox,
     pos = 0U;
     ui_fmt_u32(r0, sizeof(r0), &pos, st->mm_free_bytes >> 20);
     ui_fmt_str(r0, sizeof(r0), &pos, " MiB");
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Heap RAM Free", NULL, r0, 0,
+    ui_draw_list_row(ctx, list, ox, 0U, "Heap RAM Free", NULL, r0, 0,
                      UI_ROW_PROGRESS, ram_pct);
 
     int dma_pct = (st->dma_total_bytes > 0U)
@@ -900,19 +1225,20 @@ static void settings_render_memory(struct gfx_ctx *ctx, int16_t ox,
     pos = 0U;
     ui_fmt_u32(r0, sizeof(r0), &pos, st->dma_free_bytes >> 10);
     ui_fmt_str(r0, sizeof(r0), &pos, " KiB");
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "DMA Pool Free", NULL, r0, 0,
+    ui_draw_list_row(ctx, list, ox, 1U, "DMA Pool Free", NULL, r0, 0,
                      UI_ROW_PROGRESS, dma_pct);
 
     pos = 0U;
     ui_fmt_u32(l0, sizeof(l0), &pos, st->mm_allocs);
     ui_fmt_str(l0, sizeof(l0), &pos, " live allocations");
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Kernel Memory",
+    ui_draw_list_row(ctx, list, ox, 2U, "Kernel Memory",
                      l0, "OK", 1, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "NVRAM Protection",
+    ui_draw_list_row(ctx, list, ox, 3U, "NVRAM Protection",
                      "Calibration & IMEI locked", "LOCKED", 1, UI_ROW_PLAIN, 0);
 }
 
 static void settings_render_datetime(struct gfx_ctx *ctx, int16_t ox,
+                                     const struct ui_list_state *list,
                                      const struct ui_sys_stats *st) {
     if (s_dt_edit != 0U) {
         settings_render_dt_editor(ctx, ox);
@@ -929,21 +1255,22 @@ static void settings_render_datetime(struct gfx_ctx *ctx, int16_t ox,
     ui_fmt_2d(l0, sizeof(l0), &pos, bm);
     ui_fmt_ch(l0, sizeof(l0), &pos, ':');
     ui_fmt_2d(l0, sizeof(l0), &pos, bs);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "Set Time", l0, "EDIT", 1, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 0U, "Set Time", l0, "EDIT", 1, UI_ROW_PLAIN, 0);
 
     ui_srv_fmt_date(l0, sizeof(l0), yr, mo, dy, wd);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Set Date", l0, "EDIT", 1, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Clock Source", "32.768 kHz RTC",
+    ui_draw_list_row(ctx, list, ox, 1U, "Set Date", l0, "EDIT", 1, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 2U, "Clock Source", "32.768 kHz RTC",
                      NULL, 0, UI_ROW_PLAIN, 0);
     pos = 0U;
     ui_fmt_u32(l0, sizeof(l0), &pos, st->uptime_ms / 1000U);
     ui_fmt_str(l0, sizeof(l0), &pos, " s");
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "System Uptime", l0, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "System Tick", "250 Hz (4 ms)",
+    ui_draw_list_row(ctx, list, ox, 3U, "System Uptime", l0, NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 4U, "System Tick", "250 Hz (4 ms)",
                      NULL, 0, UI_ROW_PLAIN, 0);
 }
 
 static void settings_render_about(struct gfx_ctx *ctx, int16_t ox,
+                                  const struct ui_list_state *list,
                                   const struct ui_sys_stats *st) {
     struct ui_thread_snap th[UI_THREAD_MAX_SNAP];
     uint32_t nth = ui_srv_get_threads(th, UI_THREAD_MAX_SNAP);
@@ -955,39 +1282,348 @@ static void settings_render_about(struct gfx_ctx *ctx, int16_t ox,
     ui_fmt_str(cpu_line, sizeof(cpu_line), &pos, "ARM1176JZF-S (");
     ui_fmt_u32(cpu_line, sizeof(cpu_line), &pos, st->cpu_mhz);
     ui_fmt_str(cpu_line, sizeof(cpu_line), &pos, " MHz)");
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "OS Version",
+    ui_draw_list_row(ctx, list, ox, 0U, "OS Version",
                      "CatFishOS 0.2", NULL, 1, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "Model",
+    ui_draw_list_row(ctx, list, ox, 1U, "Model",
                      "Samsung GT-S5222", NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "Processor",
+    ui_draw_list_row(ctx, list, ox, 2U, "Processor",
                      cpu_line, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Memory Protection",
+    ui_draw_list_row(ctx, list, ox, 3U, "Memory Protection",
                      "MMU SVC32 / USR32", NULL, 0, UI_ROW_PLAIN, 0);
     pos = 0U;
     ui_fmt_u32(l0, sizeof(l0), &pos, nth);
     ui_fmt_str(l0, sizeof(l0), &pos, " active threads");
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 4U, "Kernel Scheduler", l0, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 5U, "Open Source Licenses",
-                     "GPLv3 & Apache 2.0", ">", 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 6U, "Build Type",
+    ui_draw_list_row(ctx, list, ox, 4U, "Kernel Scheduler", l0, NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 5U, "Open Source Licenses",
+                     "GPLv3, Apache 2.0, CC0", ">", 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 6U, "Build Type",
                      bi.build_type, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 7U, "Build Timestamp",
+    ui_draw_list_row(ctx, list, ox, 7U, "Build Timestamp",
                      bi.build_datetime, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 8U, "Compiler",
+    ui_draw_list_row(ctx, list, ox, 8U, "Compiler",
                      bi.compiler, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 9U, "Optimization Flags",
+    ui_draw_list_row(ctx, list, ox, 9U, "Optimization Flags",
                      bi.opt_flags, NULL, 0, UI_ROW_PLAIN, 0);
 }
 
-static void settings_render_licenses(struct gfx_ctx *ctx, int16_t ox) {
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 0U, "CatFishOS Kernel & Drivers",
+static void settings_render_licenses(struct gfx_ctx *ctx, int16_t ox,
+                                     const struct ui_list_state *list) {
+    char sub[32];
+    size_t pos = 0U;
+    uint32_t wp_cnt = ui_srv_wallpaper_count();
+    ui_fmt_u32(sub, sizeof(sub), &pos, wp_cnt);
+    ui_fmt_str(sub, sizeof(sub), &pos, (wp_cnt == 1U) ? " wallpaper photo" : " wallpaper photos");
+
+    ui_draw_list_row(ctx, list, ox, 0U, "CatFishOS Kernel & Drivers",
                      "GNU GPLv3", NULL, 1, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 1U, "System Apps & UI Toolkit",
+    ui_draw_list_row(ctx, list, ox, 1U, "System Apps & UI Toolkit",
                      "GNU GPLv3", NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 2U, "AOSP Icons & Drawables",
+    ui_draw_list_row(ctx, list, ox, 2U, "AOSP Icons & Drawables",
                      "Apache License 2.0 (AOSP)", NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, &s_set_pg.list, ox, 3U, "Roboto Font Family",
+    ui_draw_list_row(ctx, list, ox, 3U, "Roboto Font Family",
                      "Apache License 2.0 (AOSP)", NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 4U, "Photos",
+                     sub, ">", 0, UI_ROW_PLAIN, 0);
+}
+
+static void settings_render_photo_licenses(struct gfx_ctx *ctx, int16_t ox,
+                                           const struct ui_list_state *list) {
+    uint32_t wp_cnt = ui_srv_wallpaper_count();
+    for (uint32_t i = 0U; i < wp_cnt; i++) {
+        ui_draw_list_row(ctx, list, ox, (uint16_t)i,
+                         ui_srv_wallpaper_name(i),
+                         ui_srv_wallpaper_license(i), NULL, i == 0U, UI_ROW_PLAIN, 0);
+    }
+}
+
+static const char *const k_wifi_kb_lo[3]  = { "qwertyuiop", "asdfghjkl!", "zxcvbnm-_." };
+static const char *const k_wifi_kb_hi[3]  = { "QWERTYUIOP", "ASDFGHJKL@", "ZXCVBNM#?:" };
+static const char *const k_wifi_kb_sym[3] = { "1234567890", "!@#$%^&*()", "-_=+.,/?:;" };
+
+static const char *wifi_kb_row_str(int row) {
+    if (s_wifi_kb_sym) {
+        return k_wifi_kb_sym[row];
+    }
+    return s_wifi_kb_shift ? k_wifi_kb_hi[row] : k_wifi_kb_lo[row];
+}
+
+static const char *wifi_sec_badge(uint8_t sec) {
+    if ((sec & (UI_WIFI_SEC_WPA2 | UI_WIFI_SEC_WPA3)) == (UI_WIFI_SEC_WPA2 | UI_WIFI_SEC_WPA3)) {
+        return "WPA2/3";
+    }
+    if ((sec & UI_WIFI_SEC_WPA3) != 0U) {
+        return "WPA3";
+    }
+    if ((sec & UI_WIFI_SEC_WPA2) != 0U) {
+        return "WPA2";
+    }
+    if ((sec & UI_WIFI_SEC_WPA) != 0U) {
+        return "WPA";
+    }
+    if ((sec & UI_WIFI_SEC_PRIV) != 0U) {
+        return "WEP";
+    }
+    return "OPEN";
+}
+
+static void settings_render_wifi_pw(struct gfx_ctx *ctx, int16_t ox) {
+    const struct ui_theme *t = ui_theme_cur();
+    gfx_draw_text(ctx, (int16_t)(ox + 10), 66, &g_font_ui_bd, s_wifi_target_ssid, t->accent);
+    gfx_draw_text(ctx, (int16_t)(ox + 10), 86, &g_font_ui_sm, "Enter WPA2-PSK password (8..63):", t->text_sec);
+
+    gfx_fill_rect(ctx, (int16_t)(ox + 8), 106, 224, 30, GFX_RGB(0x10, 0x12, 0x16));
+    gfx_rect_outline(ctx, (int16_t)(ox + 8), 106, 224, 30, t->accent_dark);
+    const char *disp = (s_wifi_pw_len > 0U)
+                     ? ((s_wifi_pw_len > 28U) ? (s_wifi_pw_buf + s_wifi_pw_len - 28U) : s_wifi_pw_buf)
+                     : "(empty)";
+    gfx_draw_text(ctx, (int16_t)(ox + 14), 114, &g_font_ui_md, disp,
+                  (s_wifi_pw_len > 0U) ? t->text_pri : t->text_sec);
+
+    /* 3 x 10 char rows (y = 148, 190, 232) + bottom action row (y = 274) */
+    for (int r = 0; r < 3; r++) {
+        const char *rs = wifi_kb_row_str(r);
+        int16_t ky = (int16_t)(148 + r * 42);
+        for (int c = 0; c < 10; c++) {
+            int16_t kx = (int16_t)(ox + c * 24 + 1);
+            char lbl[2] = { rs[c], '\0' };
+            int kid = r * 10 + c;
+            ui_kit_draw_key(ctx, kx, ky, 22, 36, lbl,
+                            GFX_RGB(0x1E, 0x20, 0x26), t->text_pri, s_wifi_kb_hot == kid);
+        }
+    }
+    ui_kit_draw_key(ctx, (int16_t)(ox + 2),   274, 56, 38, s_wifi_kb_sym ? "ABC" : "123",
+                    GFX_RGB(0x20, 0x24, 0x2C), t->text_pri, s_wifi_kb_hot == 30);
+    ui_kit_draw_key(ctx, (int16_t)(ox + 61),  274, 56, 38, s_wifi_kb_shift ? "low" : "UP",
+                    s_wifi_kb_shift ? t->accent_dark : GFX_RGB(0x20, 0x24, 0x2C),
+                    t->text_pri, s_wifi_kb_hot == 31);
+    ui_kit_draw_key(ctx, (int16_t)(ox + 120), 274, 56, 38, "DEL",
+                    GFX_RGB(0x2A, 0x1E, 0x20), t->text_pri, s_wifi_kb_hot == 32);
+    ui_kit_draw_key(ctx, (int16_t)(ox + 179), 274, 59, 38, "JOIN",
+                    t->accent_dark, GFX_RGB(0xFF, 0xFF, 0xFF), s_wifi_kb_hot == 33);
+}
+
+static int wifi_pw_hit(int16_t x, int16_t y) {
+    if (y >= 148 && y < 274) {
+        int r = (y - 148) / 42;
+        int c = x / 24;
+        if (r >= 0 && r < 3 && c >= 0 && c < 10) {
+            return r * 10 + c;
+        }
+        return -1;
+    }
+    if (y >= 274 && y < 316) {
+        if (x < 59)  return 30;
+        if (x < 118) return 31;
+        if (x < 177) return 32;
+        return 33;
+    }
+    return -1;
+}
+
+static int settings_wifi_pw_input(const struct ipc_msg *msg) {
+    if (msg == NULL) {
+        return 0;
+    }
+    if (msg->type == IPC_MSG_TOUCHKEY_DOWN && msg->arg[0] == UI_BEZEL_BACK) {
+        s_wifi_pw_mode = 0U;
+        ui_request_render();
+        return 1;
+    }
+    int16_t x = (int16_t)msg->arg[0];
+    int16_t y = (int16_t)msg->arg[1];
+    if (msg->type == IPC_MSG_TOUCH_DOWN) {
+        if (y >= UI_STATUSBAR_H && y < UI_CONTENT_Y0 && x < 72) {
+            s_wifi_pw_mode = 0U;
+            ui_request_render();
+            return 1;
+        }
+        s_wifi_kb_hot = (int8_t)wifi_pw_hit(x, y);
+        ui_request_render();
+        return 1;
+    }
+    if (msg->type == IPC_MSG_TOUCH_UP) {
+        int kid = wifi_pw_hit(x, y);
+        int hot = s_wifi_kb_hot;
+        s_wifi_kb_hot = -1;
+        if (kid >= 0 && kid == hot) {
+            if (kid < 30) {
+                int r = kid / 10;
+                int c = kid % 10;
+                if (s_wifi_pw_len < 63U) {
+                    s_wifi_pw_buf[s_wifi_pw_len++] = wifi_kb_row_str(r)[c];
+                    s_wifi_pw_buf[s_wifi_pw_len] = '\0';
+                }
+            } else if (kid == 30) {
+                s_wifi_kb_sym = s_wifi_kb_sym ? 0U : 1U;
+            } else if (kid == 31) {
+                s_wifi_kb_shift = s_wifi_kb_shift ? 0U : 1U;
+            } else if (kid == 32) {
+                if (s_wifi_pw_len > 0U) {
+                    s_wifi_pw_buf[--s_wifi_pw_len] = '\0';
+                }
+            } else if (kid == 33) {
+                if (s_wifi_pw_len < 8U) {
+                    ui_show_toast("Min 8 characters");
+                } else {
+                    int rc = ui_srv_wifi_connect(s_wifi_target_ssid, s_wifi_pw_buf);
+                    s_wifi_pw_mode = 0U;
+                    ui_show_toast((rc == 0) ? "Connecting..." : "Wi-Fi busy");
+                }
+            }
+        }
+        ui_request_render();
+        return 1;
+    }
+    return 0;
+}
+
+static void fmt_mac_hex(char out[18], const uint8_t mac[6]) {
+    static const char k_hex[] = "0123456789abcdef";
+    size_t p = 0U;
+    for (int i = 0; i < 6; i++) {
+        if (i > 0) {
+            out[p++] = ':';
+        }
+        out[p++] = k_hex[(mac[i] >> 4) & 0x0FU];
+        out[p++] = k_hex[mac[i] & 0x0FU];
+    }
+    out[p] = '\0';
+}
+
+static void settings_render_wifi(struct gfx_ctx *ctx, int16_t ox,
+                                 const struct ui_list_state *list) {
+    if (s_wifi_pw_mode != 0U) {
+        settings_render_wifi_pw(ctx, ox);
+        return;
+    }
+    struct ui_wifi_stats wst;
+    ui_srv_wifi_get(&wst);
+    if (list == &s_set_pg.list) {
+        wifi_refresh_snap();
+    }
+
+    char sub[56];
+    size_t pos = 0U;
+    if (wst.scanning) {
+        ui_fmt_str(sub, sizeof(sub), &pos, "Scanning...");
+    } else if (wst.link_state == 6U) {
+        ui_fmt_str(sub, sizeof(sub), &pos, "Connecting...");
+    } else if (wst.link_state == 7U && wst.ssid[0] != '\0') {
+        ui_fmt_str(sub, sizeof(sub), &pos, "Connected to ");
+        ui_fmt_str(sub, sizeof(sub), &pos, wst.ssid);
+    } else if (wst.link_state >= 4U) {
+        ui_fmt_str(sub, sizeof(sub), &pos, wst.busy ? "Working..." : "On");
+    } else {
+        ui_fmt_str(sub, sizeof(sub), &pos, "Off");
+    }
+    ui_draw_list_row(ctx, list, ox, 0U, "Wi-Fi", sub, NULL,
+                     wst.link_state == 7U, UI_ROW_TOGGLE, wst.link_state >= 4U);
+
+    for (uint32_t i = 0U; i < s_wifi_bss_cnt; i++) {
+        const struct ui_wifi_bss *b = &s_wifi_bss_snap[i];
+        const char *title = (b->ssid[0] != '\0') ? b->ssid : "<hidden>";
+        int is_cur = (wst.link_state == 7U && b->ssid[0] != '\0' &&
+                      set_str_eq(b->ssid, wst.ssid));
+        pos = 0U;
+        if (is_cur) {
+            ui_fmt_str(sub, sizeof(sub), &pos, "Connected | ");
+        }
+        ui_fmt_u32(sub, sizeof(sub), &pos, b->freq_mhz);
+        ui_fmt_str(sub, sizeof(sub), &pos, "MHz ");
+        ui_fmt_i32(sub, sizeof(sub), &pos, (int32_t)b->rssi_dbm);
+        ui_fmt_str(sub, sizeof(sub), &pos, "dBm");
+        if (b->saved && !is_cur) {
+            ui_fmt_str(sub, sizeof(sub), &pos, " | Saved");
+        }
+        ui_draw_list_row(ctx, list, ox, (uint16_t)(1U + i), title, sub,
+                         is_cur ? "CONN" : wifi_sec_badge(b->sec_flags),
+                         is_cur, UI_ROW_PLAIN, 0);
+    }
+
+    ui_draw_list_row(ctx, list, ox, (uint16_t)(1U + s_wifi_bss_cnt), "Advanced",
+                     "IP, ping, saved networks", ">", 0, UI_ROW_PLAIN, 0);
+}
+
+static void settings_render_wifi_adv(struct gfx_ctx *ctx, int16_t ox,
+                                     const struct ui_list_state *list) {
+    struct ui_wifi_stats wst;
+    ui_srv_wifi_get(&wst);
+    char sub[56], r0[20], sip[16], sgw[16], sdns[16], smask[16], smac[18];
+    size_t pos;
+
+    pos = 0U;
+    ui_fmt_u32(sub, sizeof(sub), &pos, s_wifi_saved_cnt);
+    ui_fmt_str(sub, sizeof(sub), &pos, (s_wifi_saved_cnt == 1U) ? " saved network" : " saved networks");
+    ui_draw_list_row(ctx, list, ox, 0U, "Saved networks", sub, ">",
+                     s_wifi_saved_cnt > 0U, UI_ROW_PLAIN, 0);
+
+    if (wst.ip != 0U) {
+        ui_srv_fmt_ip4(wst.ip, sip, sizeof(sip));
+        ui_draw_list_row(ctx, list, ox, 1U, "IP Address", sip, "DHCP", 1, UI_ROW_PLAIN, 0);
+    } else if (wst.dhcp_state == 1U || wst.dhcp_state == 2U) {
+        ui_draw_list_row(ctx, list, ox, 1U, "IP Address", "Obtaining IP...", "...", 0, UI_ROW_PLAIN, 0);
+    } else {
+        ui_draw_list_row(ctx, list, ox, 1U, "IP Address",
+                         (wst.link_state == 7U) ? "Tap to renew DHCP" : "Unavailable",
+                         "NONE", 0, UI_ROW_PLAIN, 0);
+    }
+
+    pos = 0U;
+    if (wst.gw != 0U) {
+        ui_srv_fmt_ip4(wst.gw, sgw, sizeof(sgw));
+        ui_srv_fmt_ip4(wst.dns, sdns, sizeof(sdns));
+        ui_fmt_str(sub, sizeof(sub), &pos, "GW ");
+        ui_fmt_str(sub, sizeof(sub), &pos, sgw);
+        ui_fmt_str(sub, sizeof(sub), &pos, " | DNS ");
+        ui_fmt_str(sub, sizeof(sub), &pos, sdns);
+    } else {
+        ui_fmt_str(sub, sizeof(sub), &pos, "Unavailable");
+    }
+    ui_draw_list_row(ctx, list, ox, 2U, "Gateway & DNS", sub, NULL, 0, UI_ROW_PLAIN, 0);
+
+    pos = 0U;
+    if (wst.ping_ok) {
+        ui_fmt_u32(r0, sizeof(r0), &pos, wst.ping_rtt_ms);
+        ui_fmt_str(r0, sizeof(r0), &pos, "ms");
+    } else {
+        ui_fmt_str(r0, sizeof(r0), &pos, (wst.gw != 0U) ? "PING" : "--");
+    }
+    ui_draw_list_row(ctx, list, ox, 3U, "Ping Gateway",
+                     (wst.gw != 0U) ? "Tap to send ICMP echo" : "Connect to Wi-Fi first",
+                     r0, wst.ping_ok, UI_ROW_PLAIN, 0);
+
+    if (wst.mask != 0U) {
+        ui_srv_fmt_ip4(wst.mask, smask, sizeof(smask));
+    } else {
+        smask[0] = '-'; smask[1] = '-'; smask[2] = '\0';
+    }
+    ui_draw_list_row(ctx, list, ox, 4U, "Subnet Mask", smask, NULL, 0, UI_ROW_PLAIN, 0);
+
+    fmt_mac_hex(smac, wst.mac);
+    ui_draw_list_row(ctx, list, ox, 5U, "MAC Address", smac, NULL, 0, UI_ROW_PLAIN, 0);
+
+    pos = 0U;
+    ui_fmt_str(sub, sizeof(sub), &pos, "RX ");
+    ui_fmt_u32(sub, sizeof(sub), &pos, wst.rx_pkts);
+    ui_fmt_str(sub, sizeof(sub), &pos, " / TX ");
+    ui_fmt_u32(sub, sizeof(sub), &pos, wst.tx_pkts);
+    ui_fmt_str(sub, sizeof(sub), &pos, " pkts");
+    ui_draw_list_row(ctx, list, ox, 6U, "IPv4 Traffic", sub, NULL, 0, UI_ROW_PLAIN, 0);
+}
+
+static void settings_render_wifi_saved(struct gfx_ctx *ctx, int16_t ox,
+                                       const struct ui_list_state *list) {
+    if (s_wifi_saved_cnt == 0U) {
+        ui_draw_list_row(ctx, list, ox, 0U, "No saved networks",
+                         "Connect to a Wi-Fi network", NULL, 0, UI_ROW_PLAIN, 0);
+        return;
+    }
+    for (uint32_t i = 0U; i < s_wifi_saved_cnt; i++) {
+        ui_draw_list_row(ctx, list, ox, (uint16_t)i,
+                         s_wifi_saved_snap[i].ssid,
+                         s_wifi_saved_snap[i].has_pass ? "WPA2-PSK | Tap to forget" : "Open | Tap to forget",
+                         "FORGET", i == 0U, UI_ROW_PLAIN, 0);
+    }
 }
 
 static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, int16_t ox) {
@@ -995,33 +1631,42 @@ static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, i
     gfx_set_clip(ctx, ox, UI_STATUSBAR_H, UI_W, UI_H);
     ui_draw_actionbar(ctx, ox, 0, settings_page_title(page),
                       (page == SET_MAIN) ? &g_ic_app_settings : NULL,
-                      1, NULL, (s_dt_edit != 0U) ? NULL : &g_ic_menu_refresh,
+                      1, NULL, (s_dt_edit != 0U || s_wifi_pw_mode != 0U) ? NULL : &g_ic_menu_refresh,
                       (page == s_set_page) ? s_set_pg.act_hot : UI_ACT_HIT_NONE);
 
     gfx_set_clip(ctx, ox, UI_CONTENT_Y0, UI_W, UI_H);
     gfx_fill_rect(ctx, ox, UI_CONTENT_Y0, UI_W, (int16_t)(UI_H - UI_CONTENT_Y0), t->bg);
 
+    struct ui_list_state tmp_list;
+    const struct ui_list_state *list = &s_set_pg.list;
+    if (page != s_set_page) {
+        settings_list_for_page(page, &tmp_list, s_set_scroll[page]);
+        list = &tmp_list;
+    }
+
     struct ui_sys_stats st;
     ui_srv_get_stats(&st);
 
     switch (page) {
-    case SET_MAIN: {
-        int16_t sy = (s_set_page == SET_MAIN) ? s_set_pg.list.scroll_y : s_set_main_scroll;
-        settings_render_main(ctx, ox, sy);
-        break;
-    }
-    case SET_DISPLAY:  settings_render_display(ctx, ox, &st);  break;
-    case SET_SOUND:    settings_render_sound(ctx, ox);         break;
-    case SET_BATTERY:  settings_render_battery(ctx, ox, &st);  break;
-    case SET_USB:      settings_render_usb(ctx, ox, &st);      break;
-    case SET_INPUT:    settings_render_input(ctx, ox, &st);    break;
-    case SET_MEMORY:   settings_render_memory(ctx, ox, &st);   break;
-    case SET_DATETIME: settings_render_datetime(ctx, ox, &st); break;
-    case SET_ABOUT:    settings_render_about(ctx, ox, &st);    break;
-    default:           settings_render_licenses(ctx, ox);      break;
+    case SET_MAIN:           settings_render_main(ctx, ox, list);           break;
+    case SET_DISPLAY:        settings_render_display(ctx, ox, list, &st);   break;
+    case SET_SOUND:          settings_render_sound(ctx, ox, list);          break;
+    case SET_BATTERY:        settings_render_battery(ctx, ox, list, &st);   break;
+    case SET_WIFI:           settings_render_wifi(ctx, ox, list);           break;
+    case SET_WIFI_ADV:       settings_render_wifi_adv(ctx, ox, list);       break;
+    case SET_WIFI_SAVED:     settings_render_wifi_saved(ctx, ox, list);     break;
+    case SET_USB:            settings_render_usb(ctx, ox, list, &st);       break;
+    case SET_INPUT:          settings_render_input(ctx, ox, list, &st);     break;
+    case SET_MEMORY:         settings_render_memory(ctx, ox, list, &st);    break;
+    case SET_DATETIME:       settings_render_datetime(ctx, ox, list, &st);  break;
+    case SET_ABOUT:          settings_render_about(ctx, ox, list, &st);     break;
+    case SET_PHOTO_LICENSES: settings_render_photo_licenses(ctx, ox, list); break;
+    default:                 settings_render_licenses(ctx, ox, list);       break;
     }
 
-    if (page == s_set_page && !(page == SET_DATETIME && s_dt_edit != 0U)) {
+    if (page == s_set_page &&
+        !(page == SET_DATETIME && s_dt_edit != 0U) &&
+        !(page == SET_WIFI && s_wifi_pw_mode != 0U)) {
         ui_list_draw_chrome(ctx, ox, &s_set_pg.list);
     }
     gfx_reset_clip(ctx);
@@ -1040,6 +1685,9 @@ static void settings_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
 }
 
 static int settings_on_input(const struct ipc_msg *msg) {
+    if (s_set_page == SET_WIFI && s_wifi_pw_mode != 0U) {
+        return settings_wifi_pw_input(msg);
+    }
     if (s_set_page == SET_DATETIME && s_dt_edit != 0U) {
         return dt_editor_input(msg);
     }
@@ -1074,8 +1722,13 @@ static int settings_on_anim(uint32_t now_ms) {
 }
 
 static void settings_on_tick_1s(void) {
+    if (s_set_page == SET_WIFI) {
+        wifi_maybe_autoscan(0);
+    }
     if (s_set_page == SET_MAIN || s_set_page == SET_SOUND ||
-        s_set_page == SET_BATTERY || s_set_page == SET_USB ||
+        s_set_page == SET_BATTERY || s_set_page == SET_WIFI ||
+        s_set_page == SET_WIFI_ADV || s_set_page == SET_WIFI_SAVED ||
+        s_set_page == SET_USB ||
         s_set_page == SET_INPUT || s_set_page == SET_DATETIME ||
         s_set_page == SET_MEMORY || s_set_page == SET_ABOUT) {
         ui_request_render();

@@ -119,6 +119,9 @@ static uint32_t         s_last_min = 0xFFFFFFFFU;
 static uint8_t          s_last_usb = 0xFFU;
 static uint8_t          s_last_bat_pct = 0xFFU;
 static uint8_t          s_last_chg = 0xFFU;
+static uint8_t          s_last_wifi_st = 0xFFU;
+static uint8_t          s_last_wifi_lvl = 0xFFU;
+static uint32_t         s_last_wifi_ip;
 static ipc_port_t       s_timer_port = IPC_PORT_NONE;
 static uint32_t         s_sec_timer_id;
 static uint32_t         s_anim_timer_id;
@@ -630,7 +633,22 @@ void ui_launch_app_id(const char *id) {
 
 /* ---------- Chrome: Status Bar, Notification Shade, Toast ---------- */
 
+static uint8_t wifi_signal_level(const struct ui_wifi_stats *wst) {
+    if (wst->link_state != 7U) {
+        return 0U;
+    }
+    if (wst->rssi_dbm >= -55) return 4U;
+    if (wst->rssi_dbm >= -65) return 3U;
+    if (wst->rssi_dbm >= -75) return 2U;
+    if (wst->rssi_dbm >= -85) return 1U;
+    return 0U;
+}
+
 static void render_statusbar(void) {
+    static const struct gfx_icon_a4 *const k_wifi_stat_ic[5] = {
+        &g_ic_stat_wifi_0, &g_ic_stat_wifi_1, &g_ic_stat_wifi_2,
+        &g_ic_stat_wifi_3, &g_ic_stat_wifi_4
+    };
     const struct ui_theme *t = &s_themes[s_theme];
     uint32_t hh = 0U, mm = 0U, ss = 0U;
     rtc_get_hms(&hh, &mm, &ss);
@@ -639,11 +657,17 @@ static void render_statusbar(void) {
     struct pmu_state pst;
     pmu_get_state(&pst);
     uint8_t bat_ok = pmu_battery_present() ? 1U : 0U;
+    struct ui_wifi_stats wst;
+    ui_srv_wifi_get(&wst);
+    uint8_t wifi_lvl = wifi_signal_level(&wst);
 
     s_last_min = hh * 60U + mm;
     s_last_usb = usb_cfg;
     s_last_bat_pct = pst.vbat_valid ? pst.battery_pct : 0xFFU;
     s_last_chg = pst.charging;
+    s_last_wifi_st = wst.link_state;
+    s_last_wifi_lvl = wifi_lvl;
+    s_last_wifi_ip = wst.ip;
 
     gfx_fill_rect(&s_ctx, 0, 0, UI_W, UI_STATUSBAR_H - 1, t->status_bg);
     gfx_fill_rect(&s_ctx, 0, UI_STATUSBAR_H - 1, UI_W, 1, GFX_RGB(0x14, 0x14, 0x14));
@@ -660,7 +684,14 @@ static void render_statusbar(void) {
         nb[1] = '\0';
         gfx_draw_text(&s_ctx, (int16_t)(nx + 3), 4, &g_font_ui_sm, nb, GFX_RGB(0x00, 0x00, 0x00));
     }
-    gfx_blit_a4(&s_ctx, pst.vbat_valid ? 128 : 162, 0, &g_ic_stat_sig, t->accent);
+    if (wst.link_state >= 4U) {
+        int16_t wx = pst.vbat_valid ? 126 : 158;
+        uint16_t wcol = (wst.link_state == 7U)
+                      ? ((wst.ip != 0U) ? t->accent : t->text_pri)
+                      : t->text_sec;
+        gfx_blit_a4(&s_ctx, wx, 1, &g_ic_stat_wifi_4, GFX_RGB(0x3C, 0x40, 0x46));
+        gfx_blit_a4(&s_ctx, wx, 1, k_wifi_stat_ic[wifi_lvl], wcol);
+    }
 
     uint16_t bat_col = bat_ok ? t->accent : t->text_sec;
     if (pst.charging) {
@@ -1013,10 +1044,15 @@ static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
     struct pmu_state pst;
     pmu_get_state(&pst);
     uint8_t cur_bat = pst.vbat_valid ? pst.battery_pct : 0xFFU;
+    struct ui_wifi_stats wst;
+    ui_srv_wifi_get(&wst);
+    uint8_t cur_wifi_lvl = wifi_signal_level(&wst);
 
     if (!need_full_render &&
         (cur_min != s_last_min || cur_usb != s_last_usb ||
-         cur_bat != s_last_bat_pct || pst.charging != s_last_chg)) {
+         cur_bat != s_last_bat_pct || pst.charging != s_last_chg ||
+         wst.link_state != s_last_wifi_st || cur_wifi_lvl != s_last_wifi_lvl ||
+         wst.ip != s_last_wifi_ip)) {
         ui_notify_sync_system();
         gfx_set_clip(&s_ctx, 0, 0, UI_W, UI_STATUSBAR_H);
         render_statusbar();
@@ -1343,7 +1379,6 @@ void ui_set_theme(enum ui_theme_id theme) {
         return;
     }
     s_theme = theme;
-    ui_wallpaper_on_theme_change();
     ui_notify_sync_system();
     if (s_active) {
         ui_render_all();

@@ -42,7 +42,12 @@ extern const struct gfx_font g_font_ui_bd;
 extern const struct gfx_font g_font_ui_xl;
 
 extern const struct gfx_icon_a4 g_ic_stat_bat;
-extern const struct gfx_icon_a4 g_ic_stat_sig;
+extern const struct gfx_icon_a4 g_ic_stat_wifi_0;
+extern const struct gfx_icon_a4 g_ic_stat_wifi_1;
+extern const struct gfx_icon_a4 g_ic_stat_wifi_2;
+extern const struct gfx_icon_a4 g_ic_stat_wifi_3;
+extern const struct gfx_icon_a4 g_ic_stat_wifi_4;
+extern const struct gfx_icon_a4 g_ic_set_wifi;
 extern const struct gfx_icon_a4 g_ic_stat_usb;
 extern const struct gfx_icon_a4 g_ic_menu_search;
 extern const struct gfx_icon_a4 g_ic_menu_refresh;
@@ -69,5 +74,7 @@ extern const struct gfx_icon_rgb565 g_ic_app_calc;
 extern const struct gfx_icon_rgb565 g_ic_app_touch;
 extern const struct gfx_icon_rgb565 g_ic_app_settings;
 extern const struct gfx_icon_rgb565 g_ic_app_clock;
+extern const struct gfx_icon_rgb565 g_ic_app_recorder;
+extern const struct gfx_icon_rgb565 g_ic_app_fmradio;
 
 #endif /* CATFISHOS_UI_ASSETS_H */

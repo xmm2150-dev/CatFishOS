@@ -32,6 +32,9 @@
 #define KPD_BASE        0xE4200000U /* Keypad matrix controller; docs/KEYPAD.md
                                      * (vendor key.c 0x4008F128, ID +0x08=0x4600) */
 #define RTC_BASE        0xE4300000U /* Real-Time Clock & OSC32K ctrl (CODE sub_401FC38C/FC000) */
+#define USIF1_BASE      0xE1100000U /* /tyCo/0 (CODE sub_4023441C) */
+#define USIF2_BASE      0xE1200000U /* /tyCo/1: AR6005G WiFi SPI 26 MHz (CODE sub_4005E3D4/4023441C) */
+#define USIF3_BASE      0xE2100000U /* /tyCo/2: CSR8810 BT UART 115200 (CODE sub_4007B224/4023441C) */
 
 #ifdef CATFISHOS_HOST_MMIO_HOOK
 uint32_t host_mmio_rd32(uint32_t addr);

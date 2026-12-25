@@ -162,7 +162,12 @@ void pm_wake(void) {
     if (s_hooks.on_display_wake != NULL) {
         s_hooks.on_display_wake(&bl);
     }
+    /* Ensure full GRAM is refreshed before DISPON, then wait ~2 scan frames
+     * (40 ms @ ~60 Hz) so a normally-white TN panel finishes leaving DISPOFF
+     * before the backlight turns on (prevents white scan-line flash). */
+    (void)lcd_present_full();
     (void)lcd_display_on(1);
+    msleep(40U);
     (void)lcd_set_backlight(bl);
     tsp_irq_enable(1);
 

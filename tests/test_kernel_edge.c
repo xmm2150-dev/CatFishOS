@@ -18,6 +18,11 @@
 
 static uint32_t g_ticks;
 static int      g_usb_cfg;
+static int      g_usb_tx_start_rc = -1;
+static int      g_usb_tx_done;
+static uint32_t g_usb_tx_starts;
+static uint32_t g_usb_tx_aborts;
+static uint32_t g_usb_rx_pkts;
 static int      g_fb_ready = 1;
 static uint32_t g_fb_bytes;
 static uint32_t g_audio_alarms;
@@ -37,10 +42,20 @@ void usb_poll_ep0(void) {}
 int  dwc2_irq_is_enabled(void) { return 1; }
 int  dwc2_poll_rx(void) { return 0; }
 uint32_t dwc2_rx_available(void) { return 0U; }
+uint32_t dwc2_rx_packets(void) { return g_usb_rx_pkts; }
 void dwc2_irq_service_complete(void) {}
-int  dwc2_bulk_in_start(const void *buf, uint32_t len) { (void)buf; (void)len; return -1; }
-int  dwc2_bulk_in_done(void) { return 0; }
-void dwc2_bulk_in_abort(void) {}
+int  dwc2_bulk_in_start(const void *buf, uint32_t len) {
+    (void)buf; (void)len;
+    g_usb_tx_starts++;
+    return g_usb_tx_start_rc;
+}
+int  dwc2_bulk_in_done(void) {
+    if (!g_usb_tx_done) {
+        g_ticks++;
+    }
+    return g_usb_tx_done;
+}
+void dwc2_bulk_in_abort(void) { g_usb_tx_aborts++; }
 
 int  fbcon_is_ready(void) { return g_fb_ready; }
 void fbcon_putc(char c) { (void)c; g_fb_bytes++; }
@@ -145,6 +160,35 @@ int main(void) {
     char tail[256];
     uint32_t got = log_copy_tail(tail, sizeof(tail));
     assert(got > 0U && strstr(tail, "line=599 ") != NULL);
+
+    /* 4. Configured USB with NO host reader must abort cleanly without self-feeding ring */
+    log_init();
+    g_fb_ready = 0;
+    g_usb_cfg = 1;
+    g_usb_tx_start_rc = 0;
+    g_usb_tx_done = 0;
+    g_usb_tx_starts = 0U;
+    g_usb_tx_aborts = 0U;
+    g_usb_rx_pkts = 0U;
+    klogf("boot-line-without-reader\n");
+    uint32_t seq_before = log_write_seq();
+    log_flush_sync(200U); /* hits LOG_SYNC_TIMEOUT_MS (150 ms) -> aborts & stalls cleanly */
+    assert(g_usb_tx_starts == 1U && g_usb_tx_aborts == 1U);
+    assert(log_write_seq() == seq_before); /* no self-feeding klogf */
+    assert(log_has_pending() == 0);
+    /* Subsequent logs do not re-arm or block while stalled */
+    klogf("second-line-while-stalled\n");
+    log_flush_sync(1000U);
+    assert(g_usb_tx_starts == 1U && log_has_pending() == 0);
+    /* Host activity (EP2 OUT packet) triggers probe & clears stall when EP1 IN completes */
+    g_usb_rx_pkts = 1U;
+    g_usb_tx_done = 1;
+    klogf("host-attached-line\n");
+    log_flush_poll(); /* starts probe DMA */
+    assert(g_usb_tx_starts == 2U);
+    log_flush_poll(); /* completes DMA, clears stall */
+    assert(log_has_pending() == 0);
+    g_fb_ready = 1;
 
     printf("[PASS] test_kernel_edge (seq=%u, fb_bytes=%u, max_ticks=%u)\n",
            (unsigned)seq, (unsigned)g_fb_bytes,

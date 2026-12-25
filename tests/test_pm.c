@@ -16,9 +16,11 @@ enum cpu_dvfs_mode time_get_dvfs_mode(void) { return CPU_DVFS_SCHED; }
 int time_set_cpu_26m(int low_26m) { (void)low_26m; return 0; }
 void time_set_deep_idle(int enable) { (void)enable; }
 int time_is_deep_idle(void) { return 0; }
+void msleep(uint32_t ms) { (void)ms; }
 void tsp_suspend(void) {}
 void tsp_resume_power(void) {}
 void tsp_irq_enable(int on) { (void)on; }
+int lcd_present_full(void) { return 0; }
 int lcd_set_backlight(uint8_t pct) { (void)pct; return 0; }
 int lcd_display_on(int on) { (void)on; return 0; }
 int lcd_sleep(int enter) { (void)enter; return 0; }

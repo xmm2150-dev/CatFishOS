@@ -18,7 +18,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 
-#define LOG_RING_BYTES   16384U
+#define LOG_RING_BYTES   8192U
 #define LOG_DMA_BYTES    512U
 
 static uint8_t s_ring[LOG_RING_BYTES];
@@ -33,6 +33,9 @@ static uint32_t s_dma_end;
 static int s_dma_busy;
 static uint32_t s_busy_polls;
 static uint32_t s_busy_start_ms;
+static uint8_t s_usb_tx_stalled;
+static uint32_t s_usb_probe_ms;
+static uint32_t s_usb_rx_pkts_seen;
 static uint8_t s_log_level;
 static uint8_t s_input_trace;
 
@@ -41,6 +44,8 @@ static uint8_t s_input_trace;
  * real 250 Hz uptime_ms() when IRQs are running, with a large poll cap fallback. */
 #define LOG_BUSY_TIMEOUT_MS 1000U
 #define LOG_BUSY_POLL_LIMIT 2000000U
+#define LOG_SYNC_TIMEOUT_MS 150U
+#define LOG_STALL_PROBE_MS  500U
 
 void log_init(void) {
     s_head = 0U;
@@ -52,6 +57,9 @@ void log_init(void) {
     s_dma_busy = 0;
     s_busy_polls = 0U;
     s_busy_start_ms = 0U;
+    s_usb_tx_stalled = 0U;
+    s_usb_probe_ms = 0U;
+    s_usb_rx_pkts_seen = 0U;
     s_log_level = CATFISHOS_DEBUG ? (uint8_t)LOG_LEVEL_DBG : (uint8_t)LOG_LEVEL_INFO;
     s_input_trace = 0U;
 }
@@ -258,22 +266,58 @@ static void log_drain_fbcon(void) {
     }
 }
 
+static void log_abort_and_stall_usb_locked(void) {
+    dwc2_bulk_in_abort();
+    uint32_t flags = irq_save();
+    if ((int32_t)(s_head - s_tail) > 0) {
+        s_dropped_bytes += (uint32_t)(s_head - s_tail);
+        s_tail = s_head;
+    }
+    s_dma_len = 0U;
+    s_dma_end = 0U;
+    s_dma_busy = 0;
+    s_busy_polls = 0U;
+    s_usb_tx_stalled = 1U;
+    s_usb_probe_ms = uptime_ms();
+    s_usb_rx_pkts_seen = dwc2_rx_packets();
+    irq_restore(flags);
+}
+
 int log_has_pending(void) {
     uint32_t flags = irq_save();
     int pending = (s_dma_busy ||
-                   (usb_is_configured() && s_head != s_tail) ||
+                   (!s_usb_tx_stalled && usb_is_configured() && s_head != s_tail) ||
                    (fbcon_is_ready() && s_head != s_fb_tail)) ? 1 : 0;
     irq_restore(flags);
     return pending;
 }
 
 void log_flush_sync(uint32_t max_polls) {
+    uint32_t t0_ms = uptime_ms();
+    int use_ms = irq_enabled();
     for (uint32_t i = 0U; i < max_polls && log_has_pending(); i++) {
         log_flush_poll();
         if (dwc2_irq_is_enabled()) {
             usb_poll_ep0();
             (void)dwc2_poll_rx();
             dwc2_irq_service_complete();
+        }
+        if (s_usb_tx_stalled != 0U && !(fbcon_is_ready() && s_head != s_fb_tail)) {
+            break;
+        }
+        if (use_ms && (uint32_t)(uptime_ms() - t0_ms) >= LOG_SYNC_TIMEOUT_MS) {
+            sched_preempt_disable();
+            if (s_dma_busy) {
+                log_abort_and_stall_usb_locked();
+            } else if (usb_is_configured()) {
+                uint32_t flags = irq_save();
+                s_usb_tx_stalled = 1U;
+                s_usb_probe_ms = uptime_ms();
+                s_usb_rx_pkts_seen = dwc2_rx_packets();
+                irq_restore(flags);
+            }
+            sched_preempt_enable();
+            break;
         }
     }
 }
@@ -300,6 +344,7 @@ static void log_flush_poll_locked(void) {
             s_dma_len = 0U;
             s_dma_busy = 0;
             s_busy_polls = 0U;
+            s_usb_tx_stalled = 0U;
             irq_restore(flags);
             return;
         }
@@ -312,38 +357,44 @@ static void log_flush_poll_locked(void) {
             s_dma_end = 0U;
             s_dma_busy = 0;
             s_busy_polls = 0U;
+            s_usb_tx_stalled = 0U;
             irq_restore(flags);
         } else {
             int timed_out = irq_enabled()
                 ? ((uint32_t)(uptime_ms() - s_busy_start_ms) >= LOG_BUSY_TIMEOUT_MS)
                 : (++s_busy_polls > LOG_BUSY_POLL_LIMIT);
             if (timed_out) {
-                /* Wedged transfer: drop this chunk, reset the endpoint,
-                 * keep logging subsequent lines instead of stalling. */
-                uint32_t dropped_len = s_dma_len;
-                dwc2_bulk_in_abort();
-                uint32_t flags = irq_save();
-                if ((int32_t)(s_dma_end - s_tail) > 0) {
-                    s_dropped_bytes += (uint32_t)(s_dma_end - s_tail);
-                    s_tail = s_dma_end;
-                }
-                uint32_t total_dropped = s_dropped_bytes;
-                s_dma_len = 0U;
-                s_dma_end = 0U;
-                s_dma_busy = 0;
-                s_busy_polls = 0U;
-                irq_restore(flags);
-                klogf("[LOG] wedged chunk dropped len=%u total_dropped=%u\n",
-                      (unsigned)dropped_len, (unsigned)total_dropped);
+                /* No host reader draining EP1 IN: abort cleanly and enter stall-probe
+                 * mode WITHOUT calling klogf (self-feeding the ring wedges boot). */
+                log_abort_and_stall_usb_locked();
             }
         }
         return;
     }
 
     uint32_t flags = irq_save();
-    if (!usb_is_configured() || s_head == s_tail) {
+    if (!usb_is_configured()) {
+        s_usb_tx_stalled = 0U;
         irq_restore(flags);
         return;
+    }
+    if (s_head == s_tail) {
+        irq_restore(flags);
+        return;
+    }
+    if (s_usb_tx_stalled != 0U) {
+        uint32_t rx_pkts = dwc2_rx_packets();
+        int probe = (rx_pkts != s_usb_rx_pkts_seen) ||
+                    (irq_enabled() && (uint32_t)(uptime_ms() - s_usb_probe_ms) >= LOG_STALL_PROBE_MS);
+        if (!probe) {
+            /* Keep s_ring/s_fb_tail intact for console; drop only stale USB stream. */
+            s_dropped_bytes += (uint32_t)(s_head - s_tail);
+            s_tail = s_head;
+            irq_restore(flags);
+            return;
+        }
+        s_usb_probe_ms = uptime_ms();
+        s_usb_rx_pkts_seen = rx_pkts;
     }
 
     uint32_t avail = s_head - s_tail;
@@ -383,10 +434,10 @@ int log_ipc_idle_step(void *ctx) {
     int more;
     if (dwc2_irq_is_enabled()) {
         /* EP0, EP2 OUT, and EP1 IN completion are driven by ICU_SRC_USB (9);
-         * return 0 while DMA is in flight so idle/ipc_run sleeps in WFI. */
+         * return 0 while DMA is in flight or stalled so idle/ipc_run sleeps in WFI. */
         uint32_t flags = irq_save();
         more = ((fbcon_is_ready() && s_head != s_fb_tail) ||
-                (!s_dma_busy && usb_is_configured() && s_head != s_tail)) ? 1 : 0;
+                (!s_dma_busy && !s_usb_tx_stalled && usb_is_configured() && s_head != s_tail)) ? 1 : 0;
         irq_restore(flags);
         if (dwc2_rx_available() > 0U) {
             more = 1;

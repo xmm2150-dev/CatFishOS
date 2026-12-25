@@ -22,6 +22,7 @@ static volatile uint8_t  s_time_ready;
 static volatile uint8_t  s_deep_idle;
 static volatile uint8_t  s_cpu_26m;
 static volatile uint8_t  s_dvfs_mode = CPU_DVFS_OFF;
+static volatile uint8_t  s_dvfs_hold_cnt;
 static uint32_t          s_boot_10b0_low11 = 0x00AU;
 static uint32_t          s_boot_cal_khz;
 
@@ -326,10 +327,25 @@ enum cpu_dvfs_mode time_get_dvfs_mode(void) {
 }
 
 void time_dvfs_on_sched(int going_idle) {
-    if (s_dvfs_mode != CPU_DVFS_SCHED || !s_time_ready) {
+    if (s_dvfs_mode != CPU_DVFS_SCHED || !s_time_ready || s_dvfs_hold_cnt != 0U) {
         return;
     }
     set_cpu_26m_locked(going_idle ? 1 : 0);
+}
+
+void time_dvfs_hold(int hold) {
+    uint32_t flags = irq_save();
+    if (hold) {
+        if (s_dvfs_hold_cnt < 255U) {
+            s_dvfs_hold_cnt++;
+        }
+        if (s_time_ready && s_cpu_26m != 0U) {
+            set_cpu_26m_locked(0);
+        }
+    } else if (s_dvfs_hold_cnt > 0U) {
+        s_dvfs_hold_cnt--;
+    }
+    irq_restore(flags);
 }
 
 int time_cpu_idle_wfi_if(int (*idle_ok)(void)) {
@@ -343,7 +359,7 @@ int time_cpu_idle_wfi_if(int (*idle_ok)(void)) {
         irq_restore(flags);
         return 1;
     }
-    int drop_wfi = (s_dvfs_mode == CPU_DVFS_IDLE && s_cpu_26m == 0U) ? 1 : 0;
+    int drop_wfi = (s_dvfs_mode == CPU_DVFS_IDLE && s_dvfs_hold_cnt == 0U && s_cpu_26m == 0U) ? 1 : 0;
     if (drop_wfi) {
         set_cpu_26m_locked(1);
     }

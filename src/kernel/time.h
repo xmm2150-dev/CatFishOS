@@ -57,6 +57,7 @@ uint32_t time_measure_cpu_khz(void);
 void time_set_dvfs_mode(enum cpu_dvfs_mode mode);
 enum cpu_dvfs_mode time_get_dvfs_mode(void);
 void time_dvfs_on_sched(int going_idle);
+void time_dvfs_hold(int hold);
 
 /* Sleep for at least ms milliseconds (uses WFI when IRQs are unmasked
  * and USB log queue is empty; falls back to udelay if IRQs are masked).

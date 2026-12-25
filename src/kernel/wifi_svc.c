@@ -3,10 +3,12 @@
  */
 #include "wifi_svc.h"
 
+#include "delay.h"
 #include "ipc.h"
 #include "irq.h"
 #include "log.h"
 #include "net.h"
+#include "pm.h"
 #include "thread.h"
 #include "time.h"
 #include "wifi.h"
@@ -14,9 +16,11 @@
 
 #include <stddef.h>
 
-#define WIFI_SVC_MAX_SAVED  4U
-#define WIFI_SVC_HOST_MAX   96U
-#define WIFI_SVC_PATH_MAX   96U
+#define WIFI_SVC_MAX_SAVED         4U
+#define WIFI_SVC_HOST_MAX          96U
+#define WIFI_SVC_PATH_MAX          96U
+#define WIFI_SVC_MAX_PERF_HOLD_MS  3000U
+#define WIFI_SVC_FAST_POLL_ITERS   12U
 
 enum wifi_svc_op {
     WIFI_SVC_OP_BOOT       = 1U,
@@ -27,7 +31,8 @@ enum wifi_svc_op {
     WIFI_SVC_OP_DHCP       = 6U,
     WIFI_SVC_OP_PING       = 7U,
     WIFI_SVC_OP_DNS        = 8U,
-    WIFI_SVC_OP_HTTP       = 9U
+    WIFI_SVC_OP_HTTP       = 9U,
+    WIFI_SVC_OP_PM_SYNC    = 10U
 };
 
 struct wifi_saved_cred {
@@ -57,6 +62,12 @@ static struct wifi_svc_cmd     s_cmd;
 static struct wifi_saved_cred  s_saved[WIFI_SVC_MAX_SAVED];
 static uint32_t                s_saved_next;
 static uint8_t                 s_prev_link_state;
+static uint32_t                s_pm_policy = WIFI_PM_AUTO;
+static uint32_t                s_last_net_act_ms;
+static uint32_t                s_last_data_rx;
+static uint32_t                s_last_data_tx;
+static uint32_t                s_active_depth;
+static uint8_t                 s_paused_deep_idle;
 
 static size_t svc_strnlen(const char *s, size_t max_len) {
     size_t n = 0U;
@@ -180,9 +191,87 @@ int wifi_svc_forget_cred(const char *ssid) {
     return found ? WIFI_SVC_OK : WIFI_SVC_ERR;
 }
 
-static void svc_net_poll_step(void) {
+static int svc_net_poll_step(void) {
     net_tick(uptime_ms());
-    (void)wifi_poll(32U);
+    return wifi_poll(32U);
+}
+
+static void svc_pm_update(int force_active) {
+    struct wifi_state st;
+    wifi_get_state(&st);
+    if (st.link_state != WIFI_STATE_CONNECTED) {
+        return;
+    }
+    uint32_t now = uptime_ms();
+    if (st.data_rx_frames != s_last_data_rx || st.data_tx_frames != s_last_data_tx) {
+        s_last_data_rx = st.data_rx_frames;
+        s_last_data_tx = st.data_tx_frames;
+        s_last_net_act_ms = now;
+    }
+    uint8_t want = WMI_POWER_MODE_REC_POWER;
+    if (s_pm_policy == WIFI_PM_PERF) {
+        want = WMI_POWER_MODE_MAX_PERF;
+    } else if (s_pm_policy == WIFI_PM_LOW) {
+        want = WMI_POWER_MODE_REC_POWER;
+    } else if (force_active || s_active_depth > 0U) {
+        s_last_net_act_ms = now;
+        want = WMI_POWER_MODE_MAX_PERF;
+    } else if (!pm_is_sleeping() &&
+               (uint32_t)(now - s_last_net_act_ms) < WIFI_SVC_MAX_PERF_HOLD_MS) {
+        want = WMI_POWER_MODE_MAX_PERF;
+    }
+    (void)wifi_set_power_mode(want);
+}
+
+static void svc_net_active_begin(void) {
+    if (s_active_depth == 0U) {
+        time_dvfs_hold(1);
+        s_paused_deep_idle = (uint8_t)(time_is_deep_idle() ? 1U : 0U);
+        if (s_paused_deep_idle) {
+            time_set_deep_idle(0);
+        }
+    }
+    s_active_depth++;
+
+    struct wifi_state st;
+    wifi_get_state(&st);
+    uint8_t prev_pm = st.power_mode;
+    svc_pm_update(1);
+    if (st.link_state == WIFI_STATE_CONNECTED &&
+        s_pm_policy != WIFI_PM_LOW &&
+        prev_pm != WMI_POWER_MODE_MAX_PERF) {
+        /* Give AR6005G target FW a brief window to exit beacon sleep before TX. */
+        platform_udelay(2000U);
+    }
+}
+
+static void svc_net_active_end(void) {
+    if (s_active_depth == 0U) {
+        return;
+    }
+    s_active_depth--;
+    if (s_active_depth == 0U) {
+        s_last_net_act_ms = uptime_ms();
+        if (s_paused_deep_idle) {
+            s_paused_deep_idle = 0U;
+            if (pm_is_sleeping()) {
+                time_set_deep_idle(1);
+            }
+        }
+        time_dvfs_hold(0);
+        svc_pm_update(0);
+    }
+}
+
+static void svc_net_wait_step(uint32_t *fast_polls) {
+    if (fast_polls != NULL && *fast_polls > 0U) {
+        (*fast_polls)--;
+        platform_udelay(250U);
+        thread_yield();
+    } else {
+        thread_sleep_ms(4U);
+    }
+    (void)svc_net_poll_step();
 }
 
 static const char *svc_sec_str(uint8_t sec) {
@@ -227,16 +316,18 @@ static void svc_do_dhcp(uint32_t timeout_ms) {
         klogf("[NET] dhcp err: wifi not connected\n");
         return;
     }
+    svc_net_active_begin();
     uint32_t start = uptime_ms();
     int rc = net_dhcp_start(start);
     if (rc != NET_OK) {
+        svc_net_active_end();
         klogf("[NET] dhcp start rc=%d\n", rc);
         return;
     }
     struct net_state nst;
+    uint32_t fast = WIFI_SVC_FAST_POLL_ITERS;
     while ((uint32_t)(uptime_ms() - start) < timeout_ms) {
-        thread_sleep_ms(4U);
-        svc_net_poll_step();
+        svc_net_wait_step(&fast);
         net_get_state(&nst);
         if (nst.dhcp_state == NET_DHCP_BOUND || nst.dhcp_state == NET_DHCP_FAILED) {
             break;
@@ -244,6 +335,16 @@ static void svc_do_dhcp(uint32_t timeout_ms) {
     }
     net_get_state(&nst);
     if (nst.dhcp_state == NET_DHCP_BOUND) {
+        /* Warm the gateway MAC immediately after DHCP BOUND so the very first
+         * ping/DNS/TCP packet never stalls on a 500 ms ARP miss/retry. */
+        if (nst.gw != 0U && !net_arp_has(nst.gw) && net_arp_prefetch(nst.gw) == NET_OK) {
+            uint32_t arp_t0 = uptime_ms();
+            uint32_t arp_fast = WIFI_SVC_FAST_POLL_ITERS;
+            while (!net_arp_has(nst.gw) && (uint32_t)(uptime_ms() - arp_t0) < 250U) {
+                svc_net_wait_step(&arp_fast);
+            }
+        }
+        svc_net_active_end();
         char sip[16], smask[16], sgw[16], sdns[16];
         net_fmt_ip4(nst.ip, sip, sizeof(sip));
         net_fmt_ip4(nst.mask, smask, sizeof(smask));
@@ -252,6 +353,7 @@ static void svc_do_dhcp(uint32_t timeout_ms) {
         klogf("[NET] dhcp bound ip=%s mask=%s gw=%s dns=%s lease=%us\n",
               sip, smask, sgw, sdns, (unsigned)nst.lease_s);
     } else {
+        svc_net_active_end();
         wifi_get_state(&wst);
         klogf("[NET] dhcp state=%u timeout drx=%u dtx=%u eth=%x cred=%u/%u err=%x/%u last=%x\n",
               (unsigned)nst.dhcp_state,
@@ -270,22 +372,27 @@ static int svc_resolve_host(const char *host, uint32_t *out_ip, uint32_t timeout
     if (net_parse_ip4(host, out_ip) == NET_OK) {
         return NET_OK;
     }
+    svc_net_active_begin();
     uint32_t start = uptime_ms();
     int rc = net_dns_start(host, start);
     if (rc != NET_OK) {
+        svc_net_active_end();
         return rc;
     }
+    uint32_t fast = WIFI_SVC_FAST_POLL_ITERS;
     while ((uint32_t)(uptime_ms() - start) < timeout_ms) {
         int pr = net_dns_poll(out_ip);
         if (pr == 1) {
+            svc_net_active_end();
             return NET_OK;
         }
         if (pr < 0) {
+            svc_net_active_end();
             return NET_ERR_IO;
         }
-        thread_sleep_ms(4U);
-        svc_net_poll_step();
+        svc_net_wait_step(&fast);
     }
+    svc_net_active_end();
     return NET_ERR_TIMEOUT;
 }
 
@@ -302,9 +409,11 @@ static void svc_do_dns(const char *host) {
 }
 
 static void svc_do_ping(const char *host, uint32_t count) {
+    svc_net_active_begin();
     uint32_t dst_ip = 0U;
     int rc = svc_resolve_host(host, &dst_ip, 4000U);
     if (rc != NET_OK) {
+        svc_net_active_end();
         klogf("[NET] ping %s resolve failed rc=%d\n", host, rc);
         return;
     }
@@ -328,9 +437,9 @@ static void svc_do_ping(const char *host, uint32_t count) {
         int got = 0;
         uint32_t rtt = 0U;
         uint8_t ttl = 0U;
+        uint32_t fast = WIFI_SVC_FAST_POLL_ITERS;
         while ((uint32_t)(uptime_ms() - start) < 2000U) {
-            thread_sleep_ms(4U);
-            svc_net_poll_step();
+            svc_net_wait_step(&fast);
             int pr = net_ping_poll(&rtt, &ttl);
             if (pr == 1) {
                 got = 1;
@@ -352,6 +461,7 @@ static void svc_do_ping(const char *host, uint32_t count) {
             thread_sleep_ms(200U);
         }
     }
+    svc_net_active_end();
     uint32_t avg = (ok_cnt > 0U) ? (rtt_sum / ok_cnt) : 0U;
     klogf("[NET] ping done %s %u/%u avg=%ums\n",
           sip, (unsigned)ok_cnt, (unsigned)count, (unsigned)avg);
@@ -366,9 +476,11 @@ static size_t append_str(char *dst, size_t cap, size_t pos, const char *s) {
 }
 
 static void svc_do_http(const char *host, const char *path) {
+    svc_net_active_begin();
     uint32_t dst_ip = 0U;
     int rc = svc_resolve_host(host, &dst_ip, 4000U);
     if (rc != NET_OK) {
+        svc_net_active_end();
         klogf("[NET] http %s resolve failed rc=%d\n", host, rc);
         return;
     }
@@ -378,19 +490,21 @@ static void svc_do_http(const char *host, const char *path) {
     uint32_t start = uptime_ms();
     rc = net_tcp_connect(dst_ip, 80U, start);
     if (rc != NET_OK) {
+        svc_net_active_end();
         klogf("[NET] http connect rc=%d\n", rc);
         return;
     }
+    uint32_t fast = WIFI_SVC_FAST_POLL_ITERS;
     while ((uint32_t)(uptime_ms() - start) < 5000U) {
         if (net_tcp_is_established() || net_tcp_is_closed()) {
             break;
         }
-        thread_sleep_ms(4U);
-        svc_net_poll_step();
+        svc_net_wait_step(&fast);
     }
     if (!net_tcp_is_established()) {
         klogf("[NET] http connect failed (%s:80)\n", sip);
         net_tcp_close(uptime_ms());
+        svc_net_active_end();
         return;
     }
 
@@ -407,6 +521,7 @@ static void svc_do_http(const char *host, const char *path) {
     if (rc <= 0) {
         klogf("[NET] http send rc=%d\n", rc);
         net_tcp_close(uptime_ms());
+        svc_net_active_end();
         return;
     }
 
@@ -415,13 +530,14 @@ static void svc_do_http(const char *host, const char *path) {
     uint32_t total = 0U;
     uint32_t rx_start = uptime_ms();
     uint8_t chunk[256];
+    fast = WIFI_SVC_FAST_POLL_ITERS;
     while ((uint32_t)(uptime_ms() - rx_start) < 6000U) {
-        thread_sleep_ms(4U);
-        svc_net_poll_step();
+        svc_net_wait_step(&fast);
         uint16_t got = net_tcp_recv(chunk, (uint16_t)sizeof(chunk));
         if (got > 0U) {
             total += got;
             rx_start = uptime_ms();
+            fast = WIFI_SVC_FAST_POLL_ITERS;
             for (uint16_t i = 0U; i < got && p_len + 1U < sizeof(preview); i++) {
                 uint8_t c = chunk[i];
                 if (c == '\r') {
@@ -435,6 +551,7 @@ static void svc_do_http(const char *host, const char *path) {
     }
     preview[p_len] = '\0';
     net_tcp_close(uptime_ms());
+    svc_net_active_end();
     klogf("[NET] http %s%s (%s) bytes=%u\n",
           host, (path != NULL && path[0] != '\0') ? path : "/", sip, (unsigned)total);
     if (p_len > 0U) {
@@ -487,28 +604,39 @@ static void svc_do_boot(uint32_t mode) {
 
 static void svc_do_scan(const struct wifi_svc_cmd *cmd) {
     const char *target = cmd->has_ssid ? cmd->ssid : NULL;
+    svc_net_active_begin();
     int rc = wifi_scan_ssid(WMI_LONG_SCAN, target);
     if (rc != WIFI_OK) {
+        svc_net_active_end();
         klogf("[WIFI] scan rc=%d\n", rc);
         return;
     }
     struct wifi_state st;
     wifi_get_state(&st);
-    for (uint32_t elapsed = 0U; elapsed < 6000U; elapsed += 4U) {
+    uint32_t start = uptime_ms();
+    int last_prc = 0;
+    while ((uint32_t)(uptime_ms() - start) < 6000U) {
         thread_sleep_ms(4U);
-        svc_net_poll_step();
+        int prc = svc_net_poll_step();
+        if (prc < 0) {
+            last_prc = prc;
+        }
         wifi_get_state(&st);
         if (st.scanning == 0U && st.link_state != WIFI_STATE_SCANNING) {
             break;
         }
     }
-    klogf("[WIFI] scan done state=%u bss=%u\n", (unsigned)st.link_state, (unsigned)st.bss_count);
+    svc_net_active_end();
+    klogf("[WIFI] scan done state=%u bss=%u rx=%u last=%x prc=%d\n",
+          (unsigned)st.link_state, (unsigned)st.bss_count,
+          (unsigned)st.rx_events, (unsigned)st.last_rx_wmi_id, last_prc);
     svc_print_bss_list();
     s_prev_link_state = st.link_state;
 }
 
 static void svc_do_connect(const struct wifi_svc_cmd *cmd) {
     net_reset();
+    svc_net_active_begin();
     const char *pass = cmd->has_pass ? cmd->pass : NULL;
     if (pass == NULL) {
         const struct wifi_saved_cred *saved = svc_find_cred(cmd->ssid);
@@ -520,21 +648,28 @@ static void svc_do_connect(const struct wifi_svc_cmd *cmd) {
                  ? wifi_connect_wpa2_psk_passphrase(cmd->ssid, pass, 0U)
                  : wifi_connect_open(cmd->ssid, 0U);
     if (rc != WIFI_OK) {
+        svc_net_active_end();
         klogf("[WIFI] connect rc=%d\n", rc);
         return;
     }
     struct wifi_state st;
     wifi_get_state(&st);
-    for (uint32_t elapsed = 0U; elapsed < 12000U; elapsed += 4U) {
+    uint32_t start = uptime_ms();
+    int last_prc = 0;
+    while ((uint32_t)(uptime_ms() - start) < 12000U) {
         thread_sleep_ms(4U);
-        svc_net_poll_step();
+        int prc = svc_net_poll_step();
+        if (prc < 0) {
+            last_prc = prc;
+        }
         wifi_get_state(&st);
         if (st.link_state == WIFI_STATE_CONNECTED ||
             st.link_state != WIFI_STATE_CONNECTING) {
             break;
         }
     }
-    klogf("[WIFI] connect state=%u assoc=%u eapol=%u rx=%u tx=%u ptk=%u gtk=%u freq=%u bssid=%x:%x:%x:%x:%x:%x disconn=%u err=%x/%u last=%x\n",
+    svc_net_active_end();
+    klogf("[WIFI] connect state=%u assoc=%u eapol=%u rx=%u tx=%u ptk=%u gtk=%u freq=%u bssid=%x:%x:%x:%x:%x:%x disconn=%u err=%x/%u last=%x prc=%d\n",
           (unsigned)st.link_state, (unsigned)st.assoc_ok, (unsigned)st.eapol_state,
           (unsigned)st.eapol_rx_count, (unsigned)st.eapol_tx_count,
           (unsigned)st.key_ptk_ok, (unsigned)st.key_gtk_ok,
@@ -544,7 +679,7 @@ static void svc_do_connect(const struct wifi_svc_cmd *cmd) {
           (unsigned)st.conn_bssid[4], (unsigned)st.conn_bssid[5],
           (unsigned)st.last_disconn_reason,
           (unsigned)st.last_wmi_err_cmd, (unsigned)st.last_wmi_err_code,
-          (unsigned)st.last_rx_wmi_id);
+          (unsigned)st.last_rx_wmi_id, last_prc);
     s_prev_link_state = st.link_state;
     if (st.link_state == WIFI_STATE_CONNECTED) {
         svc_save_cred(cmd->ssid, pass, (pass != NULL) ? 1U : 0U);
@@ -557,7 +692,7 @@ static void svc_do_disconnect(void) {
     int rc = wifi_disconnect();
     if (rc == WIFI_OK) {
         thread_sleep_ms(50U);
-        svc_net_poll_step();
+        (void)svc_net_poll_step();
     }
     struct wifi_state st;
     wifi_get_state(&st);
@@ -580,9 +715,17 @@ static void wifi_svc_thread(void *arg) {
         wifi_get_state(&st);
         uint32_t wait_ms = 60000U;
         if (st.link_state >= WIFI_STATE_HTC_READY) {
-            wait_ms = (st.scanning != 0U ||
-                       st.link_state == WIFI_STATE_SCANNING ||
-                       st.link_state == WIFI_STATE_CONNECTING) ? 4U : 16U;
+            if (st.scanning != 0U ||
+                st.link_state == WIFI_STATE_SCANNING ||
+                st.link_state == WIFI_STATE_CONNECTING) {
+                wait_ms = 4U;
+            } else if (pm_is_sleeping()) {
+                wait_ms = 100U;
+            } else if (st.power_mode == WMI_POWER_MODE_REC_POWER) {
+                wait_ms = 32U;
+            } else {
+                wait_ms = 16U;
+            }
         }
 
         struct ipc_msg msg;
@@ -590,7 +733,8 @@ static void wifi_svc_thread(void *arg) {
         if (rc == IPC_ERR_TIMEOUT) {
             wifi_get_state(&st);
             if (st.link_state >= WIFI_STATE_HTC_READY) {
-                svc_net_poll_step();
+                (void)svc_net_poll_step();
+                svc_pm_update(0);
                 struct wifi_state after;
                 wifi_get_state(&after);
                 if (after.link_state != s_prev_link_state) {
@@ -645,6 +789,9 @@ static void wifi_svc_thread(void *arg) {
                 break;
             case WIFI_SVC_OP_HTTP:
                 svc_do_http(local.host, local.path);
+                break;
+            case WIFI_SVC_OP_PM_SYNC:
+                svc_pm_update(0);
                 break;
             default:
                 break;
@@ -837,3 +984,24 @@ int wifi_svc_http(const char *host, const char *path) {
     }
     return svc_enqueue(&cmd);
 }
+
+int wifi_svc_set_pm_policy(uint32_t policy) {
+    if (policy > WIFI_PM_PERF) {
+        return WIFI_SVC_ERR;
+    }
+    uint32_t flags = irq_save();
+    s_pm_policy = policy;
+    irq_restore(flags);
+    if (!s_running || s_busy) {
+        return WIFI_SVC_OK;
+    }
+    struct wifi_svc_cmd cmd;
+    svc_cmd_zero(&cmd, WIFI_SVC_OP_PM_SYNC);
+    cmd.mode = policy;
+    return svc_enqueue(&cmd);
+}
+
+uint32_t wifi_svc_get_pm_policy(void) {
+    return s_pm_policy;
+}
+

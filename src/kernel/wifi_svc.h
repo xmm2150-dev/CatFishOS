@@ -15,6 +15,12 @@
 #define WIFI_SVC_ERR     (-1)
 #define WIFI_SVC_BUSY    (-2)
 
+enum wifi_pm_policy {
+    WIFI_PM_AUTO = 0U,
+    WIFI_PM_LOW  = 1U,
+    WIFI_PM_PERF = 2U
+};
+
 int wifi_svc_init(void);
 int wifi_svc_is_running(void);
 int wifi_svc_is_busy(void);
@@ -32,5 +38,7 @@ int wifi_svc_dhcp(void);
 int wifi_svc_ping(const char *host, uint32_t count);
 int wifi_svc_dns(const char *host);
 int wifi_svc_http(const char *host, const char *path);
+int wifi_svc_set_pm_policy(uint32_t policy);
+uint32_t wifi_svc_get_pm_policy(void);
 
 #endif /* CATFISHOS_WIFI_SVC_H */

@@ -185,12 +185,25 @@ int main(void) {
     struct tx_pkt *arpr = pop_tx();
     assert(arpr->ethertype == NET_ETH_ARP && r_be16(arpr->data + 6) == 2U);
 
+    assert(net_arp_has(net_ip4(192, 168, 0, 1)) == 0);
     assert(net_ping_start(net_ip4(192, 168, 0, 1), 1U, 1050U) == NET_OK);
     struct tx_pkt *arp_q = pop_tx();
     assert(arp_q->ethertype == NET_ETH_ARP && r_be16(arp_q->data + 6) == 1U);
+    /* Verify 100 ms ARP retry (replacing old 500 ms stall). */
+    net_tick(1150U);
+    struct tx_pkt *arp_retry = pop_tx();
+    assert(arp_retry->ethertype == NET_ETH_ARP && r_be16(arp_retry->data + 6) == 1U);
     inject_arp(2U, g_gw_mac, net_ip4(192, 168, 0, 1), g_local_mac, st.ip);
+    assert(net_arp_has(net_ip4(192, 168, 0, 1)) == 1);
+    assert(net_arp_prefetch(net_ip4(192, 168, 0, 1)) == NET_OK); /* cached -> no TX */
     struct tx_pkt *echo_tx = pop_tx();
     assert(echo_tx->ethertype == NET_ETH_IPV4 && echo_tx->data[9] == NET_PROTO_ICMP);
+
+    /* Explicit ARP prefetch for an uncached local host. */
+    assert(net_arp_has(net_ip4(192, 168, 0, 2)) == 0);
+    assert(net_arp_prefetch(net_ip4(192, 168, 0, 2)) == NET_OK);
+    struct tx_pkt *pref = pop_tx();
+    assert(pref->ethertype == NET_ETH_ARP && r_be16(pref->data + 6) == 1U);
 
     /* Inject Echo Reply */
     uint8_t erep[40];

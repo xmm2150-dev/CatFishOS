@@ -394,6 +394,10 @@ int wifi_svc_dns(const char *host) { (void)host; g_mock_wifi_svc_calls++; return
 int wifi_svc_http(const char *host, const char *path) {
     (void)host; (void)path; g_mock_wifi_svc_calls++; return WIFI_SVC_OK;
 }
+int wifi_svc_set_pm_policy(uint32_t policy) {
+    (void)policy; g_mock_wifi_svc_calls++; return WIFI_SVC_OK;
+}
+uint32_t wifi_svc_get_pm_policy(void) { return WIFI_PM_AUTO; }
 void net_get_state(struct net_state *out) { memset(out, 0, sizeof(*out)); }
 void net_fmt_ip4(uint32_t ip, char *buf, size_t cap) {
     (void)ip;

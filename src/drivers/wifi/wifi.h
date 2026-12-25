@@ -134,6 +134,7 @@ struct wifi_state {
     uint8_t  eapol_tx_count;
     uint8_t  key_ptk_ok;
     uint8_t  key_gtk_ok;
+    uint8_t  power_mode;
     uint32_t target_version;
     uint32_t target_type;
     uint32_t wmi_sw_version;
@@ -194,6 +195,7 @@ int wifi_set_passphrase(const char *ssid, const char *passphrase);
 int wifi_connect_open(const char *ssid, uint16_t freq_mhz);
 int wifi_connect_wpa2_psk(const char *ssid, uint16_t freq_mhz);
 int wifi_connect_wpa2_psk_passphrase(const char *ssid, const char *passphrase, uint16_t freq_mhz);
+int wifi_set_power_mode(uint8_t power_mode);
 int wifi_disconnect(void);
 
 /* Inspection */

@@ -171,7 +171,9 @@ int wifi_usif2_spi_xfer(const uint8_t *tx, uint8_t *rx, uint32_t len) {
     for (uint32_t i = 0U; i < len; i++) {
         uint8_t out_b = (tx != NULL) ? tx[i] : 0x00U;
 
-        /* Arm MRPS/TPS for 1 byte & write TXD window (+0x40000). */
+        /* Arm MRPS/TPS for 1 byte & write TXD window (+0x40000).
+         * With FIFO_CFG=0x88 (32-bit word stages), TPS_CTRL > 1 packs up to
+         * 4 bytes per RX FIFO stage; retain 1-byte framing verified live [A]. */
         wr32(USIF2_BASE + USIF2_OFF_MRPS_CTRL, 1U);
         wr32(USIF2_BASE + USIF2_OFF_TPS_CTRL, 1U);
         wr32(USIF2_BASE + USIF2_OFF_TXD, (uint32_t)out_b);
@@ -638,9 +640,10 @@ static int ar6k_ops_mbox_read(void *ctx, uint8_t mbox, uint8_t *buf, uint32_t ca
         *out_len = 0U;
     }
     /* Match stock DevPollMboxMsgRecv (0x4137F5DC) + DevRecvPacket (0x41322D74)
-     * + HIFReadWrite (sub_4008C3DC) [B]: read 0x0400..0x040B, check
-     * HOST_INT_STATUS (0x0400) bit mbox and RX_LOOKAHEAD_VALID (0x0405) bit mbox,
-     * pad length to 4-byte block size, and read from MBOX START (0x0800)! */
+     * + HIFReadWrite (sub_4008C3DC) [B]: read 0x0400..0x040B first, and always
+     * fall back to RDBUF_BYTE_AVA (0x0300) if lookahead is not latched (matching
+     * the live-verified HEAD path; early-returning on hdr[5]==0 drops queued
+     * MBOX0 events such as WMI_BSSINFO / WMI_SCAN_COMPLETE / WMI_CONNECT). */
     uint8_t hdr[12];
     for (uint32_t i = 0U; i < sizeof(hdr); i++) {
         hdr[i] = 0U;
@@ -654,6 +657,49 @@ static int ar6k_ops_mbox_read(void *ctx, uint8_t mbox, uint8_t *buf, uint32_t ca
         uint32_t total = (uint32_t)HTC_HDR_LENGTH + payld_len;
         uint32_t plen = (total + (HIF_SPI_MBOX_BLOCK_SIZE - 1U)) & ~(HIF_SPI_MBOX_BLOCK_SIZE - 1U);
         if (plen > cap) {
+            /* Cross-check RDBUF_BYTE_AVA (0x0300) before aborting: stale or
+             * corrupt lookahead bytes must not permanently wedge MBOX0 with
+             * WIFI_ERR_NOMEM (-6). */
+            uint16_t avail = 0U;
+            int rrc = wifi_ar6k_reg_read(AR6K_SPI_REG_RDBUF_AVA, &avail);
+            if (rrc != WIFI_OK) {
+                return rrc;
+            }
+            if (avail == 0U || avail == 0xFFFFU) {
+                return WIFI_OK;
+            }
+            if (avail <= cap) {
+                uint32_t rlen = ((uint32_t)avail + (HIF_SPI_MBOX_BLOCK_SIZE - 1U)) &
+                                ~(HIF_SPI_MBOX_BLOCK_SIZE - 1U);
+                if (rlen > cap) {
+                    rlen = cap & ~(HIF_SPI_MBOX_BLOCK_SIZE - 1U);
+                }
+                if (rlen < HTC_HDR_LENGTH) {
+                    return WIFI_OK;
+                }
+                rc = wifi_ar6k_dma_read(start, buf, rlen);
+                if (rc == WIFI_OK && out_len != NULL) {
+                    *out_len = rlen;
+                }
+                return rc;
+            }
+            /* Truly oversized frame: drain up to 8*cap bytes to unwedge MBOX0. */
+            uint32_t rem = avail;
+            for (uint32_t chunk_i = 0U; chunk_i < 8U && rem > 0U; chunk_i++) {
+                uint32_t dlen = (rem < cap) ? rem : cap;
+                dlen = (dlen + (HIF_SPI_MBOX_BLOCK_SIZE - 1U)) &
+                       ~(HIF_SPI_MBOX_BLOCK_SIZE - 1U);
+                if (dlen > cap) {
+                    dlen = cap & ~(HIF_SPI_MBOX_BLOCK_SIZE - 1U);
+                }
+                if (dlen == 0U) {
+                    break;
+                }
+                if (wifi_ar6k_dma_read(start, buf, dlen) != WIFI_OK) {
+                    break;
+                }
+                rem = (rem > dlen) ? (rem - dlen) : 0U;
+            }
             return WIFI_ERR_NOMEM;
         }
         rc = wifi_ar6k_dma_read(start, buf, plen);
@@ -662,6 +708,7 @@ static int ar6k_ops_mbox_read(void *ctx, uint8_t mbox, uint8_t *buf, uint32_t ca
         }
         return rc;
     }
+
     uint16_t avail = 0U;
     rc = wifi_ar6k_reg_read(AR6K_SPI_REG_RDBUF_AVA, &avail);
     if (rc != WIFI_OK) {
@@ -671,6 +718,13 @@ static int ar6k_ops_mbox_read(void *ctx, uint8_t mbox, uint8_t *buf, uint32_t ca
         return WIFI_OK;
     }
     uint32_t plen = (avail < cap) ? avail : cap;
+    plen = (plen + (HIF_SPI_MBOX_BLOCK_SIZE - 1U)) & ~(HIF_SPI_MBOX_BLOCK_SIZE - 1U);
+    if (plen > cap) {
+        plen = cap & ~(HIF_SPI_MBOX_BLOCK_SIZE - 1U);
+    }
+    if (plen < HTC_HDR_LENGTH) {
+        return WIFI_OK;
+    }
     rc = wifi_ar6k_dma_read(start, buf, plen);
     if (rc == WIFI_OK && out_len != NULL) {
         *out_len = plen;

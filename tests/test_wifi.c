@@ -39,6 +39,7 @@ int i2c_write_read(enum i2c_bus bus, uint8_t addr7,
 static uint32_t g_usif_regs[256];
 static uint32_t g_pcl_regs[128];
 static int      g_allow_mmio_wr;
+static uint8_t  g_mock_rxd = 0x5AU;
 
 uint32_t host_mmio_rd32(uint32_t addr) {
     if (addr >= WIFI_USIF_BASE && addr < WIFI_USIF_BASE + 0x400U) {
@@ -49,7 +50,7 @@ uint32_t host_mmio_rd32(uint32_t addr) {
         return g_usif_regs[(addr - WIFI_USIF_BASE) >> 2];
     }
     if (addr == USIF2_BASE + USIF2_OFF_RXD) {
-        return 0x5AU;
+        return (uint32_t)g_mock_rxd;
     }
     if (addr >= 0xE4800000U && addr < 0xE4800200U) {
         return g_pcl_regs[(addr - 0xE4800000U) >> 2];
@@ -123,6 +124,8 @@ struct mock_ar6k {
     uint32_t pstream_count;
     uint8_t  last_pstream[64];
     uint32_t last_pstream_len;
+    uint32_t power_mode_count;
+    uint8_t  last_power_mode;
     uint32_t sync_cmd_count;
     uint8_t  last_sync_map;
     uint32_t data_sync_count;
@@ -349,6 +352,12 @@ static int mock_mbox_write(void *ctx, uint8_t mbox, const uint8_t *buf, uint32_t
             memcpy(m->last_pstream, b, 64U);
             m->last_pstream_len = blen;
             m->pstream_count++;
+        } else if (cid == WMI_SET_POWER_MODE_CMDID) {
+            const uint8_t *b = p + 6;
+            uint32_t blen = r_le16(buf + 2U) - 6U;
+            assert(blen == 1U);
+            m->last_power_mode = b[0];
+            m->power_mode_count++;
         } else if (cid == WMI_SYNCHRONIZE_CMDID) {
             const uint8_t *b = p + 6;
             uint32_t blen = r_le16(buf + 2U) - 6U;
@@ -965,6 +974,19 @@ int main(void) {
     wifi_get_state(&st);
     assert(strcmp(st.conn_ssid, "CatFishNet") == 0 && st.conn_freq_mhz == 2412U);
 
+    /* Power-mode switching: MAX_PERF (2) <-> REC_POWER (1) + idempotency. */
+    assert(wifi_set_power_mode(0U) == WIFI_ERR_INVAL);
+    assert(wifi_set_power_mode(WMI_POWER_MODE_MAX_PERF) == WIFI_OK);
+    assert(mock.power_mode_count == 1U && mock.last_power_mode == WMI_POWER_MODE_MAX_PERF);
+    assert(wifi_set_power_mode(WMI_POWER_MODE_MAX_PERF) == WIFI_OK);
+    assert(mock.power_mode_count == 1U);
+    wifi_get_state(&st);
+    assert(st.power_mode == WMI_POWER_MODE_MAX_PERF);
+    assert(wifi_set_power_mode(WMI_POWER_MODE_REC_POWER) == WIFI_OK);
+    assert(mock.power_mode_count == 2U && mock.last_power_mode == WMI_POWER_MODE_REC_POWER);
+    wifi_get_state(&st);
+    assert(st.power_mode == WMI_POWER_MODE_REC_POWER);
+
     /* Scanning while connected must preserve WIFI_STATE_CONNECTED and clear st.scanning. */
     assert(wifi_scan(WMI_SHORT_SCAN) == WIFI_OK);
     wifi_get_state(&st);
@@ -1062,6 +1084,16 @@ int main(void) {
     const uint8_t htc_msg[6] = { 0U, 0U, 0U, 0U, 0U, 0U };
     assert(hw_ops->mbox_write(NULL, 0U, htc_msg, 6U) == WIFI_OK);
     assert(hw_ops->mbox_write(NULL, 0U, htc_msg, 2049U) == WIFI_ERR_INVAL);
+    /* Empty mbox_read fallback: mock ext_read times out (STATUS bit 0 == 0),
+     * then RDBUF_AVA == 0 returns WIFI_OK with 0 B using 1-byte MRPS framing. */
+    g_mock_rxd = 0U;
+    g_usif_regs[USIF2_OFF_MRPS_CTRL >> 2] = 0U;
+    uint8_t mbox_buf[32];
+    uint32_t mbox_got = 99U;
+    assert(hw_ops->mbox_read(NULL, 0U, mbox_buf, sizeof(mbox_buf), &mbox_got) == WIFI_OK);
+    assert(mbox_got == 0U);
+    assert(g_usif_regs[USIF2_OFF_MRPS_CTRL >> 2] == 1U);
+    g_mock_rxd = 0x5AU;
     assert(wifi_ar6k_power_down() == WIFI_OK);
     assert(g_mock_pmu_gpo == 0x10U);
     assert(g_pcl_regs[(WIFI_PCL_WLAN_RESET_39 - 0xE4800000U) >> 2] == WIFI_PCL39_RESET_LOW);

@@ -86,6 +86,10 @@ int  net_set_static(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns);
 void net_rx_eth(const uint8_t src[6], const uint8_t dst[6],
                 uint16_t ethertype, const uint8_t *payload, uint16_t len);
 
+/* ARP prefetch helpers */
+int  net_arp_has(uint32_t ip);
+int  net_arp_prefetch(uint32_t ip);
+
 /* DHCPv4 client */
 int  net_dhcp_start(uint32_t now_ms);
 

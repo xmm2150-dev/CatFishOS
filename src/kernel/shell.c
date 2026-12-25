@@ -1329,13 +1329,14 @@ static int cmd_wifi(int argc, char *argv[]) {
               (unsigned)st.regdomain,
               (unsigned)st.last_wmi_err_cmd,
               (unsigned)st.last_wmi_err_code);
-        klogf("[SHELL] wifi assoc=%u eapol=%u erx=%u etx=%u ptk=%u gtk=%u drx=%u dtx=%u eth=%x last=%x disconn=%u\n",
+        klogf("[SHELL] wifi assoc=%u eapol=%u erx=%u etx=%u ptk=%u gtk=%u drx=%u dtx=%u eth=%x last=%x disconn=%u pmode=%u/%u\n",
               (unsigned)st.assoc_ok, (unsigned)st.eapol_state,
               (unsigned)st.eapol_rx_count, (unsigned)st.eapol_tx_count,
               (unsigned)st.key_ptk_ok, (unsigned)st.key_gtk_ok,
               (unsigned)st.data_rx_frames, (unsigned)st.data_tx_frames,
               (unsigned)st.last_rx_ethertype, (unsigned)st.last_rx_wmi_id,
-              (unsigned)st.last_disconn_reason);
+              (unsigned)st.last_disconn_reason, (unsigned)st.power_mode,
+              (unsigned)wifi_svc_get_pm_policy());
         struct net_state nst;
         net_get_state(&nst);
         char sip[16], smask[16], sgw[16], sdns[16];
@@ -1412,6 +1413,36 @@ static int cmd_wifi(int argc, char *argv[]) {
         int rc = wifi_svc_http(argv[2], path);
         klogf("[SHELL] wifi http %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
         return (rc == WIFI_SVC_OK) ? 0 : -1;
+    }
+    if ((argc == 2 || argc == 3) && str_eq(argv[1], "pm")) {
+        if (!wifi_svc_is_running()) {
+            klogf("[SHELL] wifi pm requires wifi_svc\n");
+            return -1;
+        }
+        if (argc == 3) {
+            uint32_t pol = WIFI_PM_AUTO;
+            if (str_eq(argv[2], "auto")) {
+                pol = WIFI_PM_AUTO;
+            } else if (str_eq(argv[2], "low")) {
+                pol = WIFI_PM_LOW;
+            } else if (str_eq(argv[2], "perf")) {
+                pol = WIFI_PM_PERF;
+            } else {
+                klogf("[SHELL] err: wifi pm [auto|low|perf]\n");
+                return -1;
+            }
+            if (wifi_svc_set_pm_policy(pol) != WIFI_SVC_OK) {
+                klogf("[SHELL] wifi pm err\n");
+                return -1;
+            }
+        }
+        struct wifi_state st;
+        wifi_get_state(&st);
+        uint32_t pol = wifi_svc_get_pm_policy();
+        klogf("[SHELL] wifi pm policy=%s(%u) chip_mode=%u\n",
+              (pol == WIFI_PM_PERF) ? "perf" : ((pol == WIFI_PM_LOW) ? "low" : "auto"),
+              (unsigned)pol, (unsigned)st.power_mode);
+        return 0;
     }
     if (argc == 2 && str_eq(argv[1], "probe")) {
         struct wifi_usif_probe p;

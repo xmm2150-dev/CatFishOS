@@ -249,6 +249,7 @@ int wifi_power_off(void) {
     s_st.scanning = 0U;
     s_st.key_ptk_ok = 0U;
     s_st.key_gtk_ok = 0U;
+    s_st.power_mode = 0U;
     s_st.eapol_state = WIFI_EAPOL_NONE;
     s_pstream_be_created = 0U;
     wifi_zero(&s_wpa, sizeof(s_wpa));
@@ -1167,6 +1168,7 @@ static void handle_wmi_event(const uint8_t *buf, uint32_t len) {
             s_st.scanning = 0U;
             s_st.key_ptk_ok = 0U;
             s_st.key_gtk_ok = 0U;
+            s_st.power_mode = 0U;
             s_st.eapol_state = WIFI_EAPOL_NONE;
             s_pstream_be_created = 0U;
             s_wpa.active = 0U;
@@ -1757,6 +1759,7 @@ static int wifi_connect_common(const char *ssid, uint16_t freq_mhz,
     s_st.last_wmi_err_code = 0U;
     s_st.last_disconn_reason = 0U;
     s_st.assoc_ok = 0U;
+    s_st.scanning = 0U;
     s_st.eapol_rx_count = 0U;
     s_st.eapol_tx_count = 0U;
     s_st.key_ptk_ok = 0U;
@@ -1949,6 +1952,27 @@ int wifi_connect_wpa2_psk_passphrase(const char *ssid, const char *passphrase, u
     if (rc != WIFI_OK) {
         s_wpa.active = 0U;
         s_st.eapol_state = WIFI_EAPOL_NONE;
+    }
+    return rc;
+}
+
+int wifi_set_power_mode(uint8_t power_mode) {
+    if (power_mode != WMI_POWER_MODE_REC_POWER &&
+        power_mode != WMI_POWER_MODE_MAX_PERF) {
+        return WIFI_ERR_INVAL;
+    }
+    if (s_st.link_state < WIFI_STATE_WMI_READY) {
+        return WIFI_ERR_STATE;
+    }
+    if (s_st.power_mode == power_mode) {
+        return WIFI_OK;
+    }
+    struct wmi_power_mode_cmd cmd;
+    cmd.power_mode = power_mode;
+    int rc = wmi_send(WMI_SET_POWER_MODE_CMDID, (const uint8_t *)&cmd,
+                      (uint16_t)sizeof(cmd));
+    if (rc == WIFI_OK) {
+        s_st.power_mode = power_mode;
     }
     return rc;
 }

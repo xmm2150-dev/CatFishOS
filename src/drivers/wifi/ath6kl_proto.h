@@ -281,10 +281,20 @@ enum wmi_cmd_id {
     WMI_SET_SCAN_PARAMS_CMDID   = 0x0008U,
     WMI_SET_BSS_FILTER_CMDID    = 0x0009U,
     WMI_SET_PROBED_SSID_CMDID   = 0x000AU,
+    WMI_SET_POWER_MODE_CMDID    = 0x0012U,
     WMI_ADD_CIPHER_KEY_CMDID    = 0x0016U,
     WMI_SET_APPIE_CMDID         = 0x003FU,
     WMI_SET_PASSPHRASE_CMDID    = 0x0048U
 };
+
+enum wmi_power_mode {
+    WMI_POWER_MODE_REC_POWER    = 0x01U,
+    WMI_POWER_MODE_MAX_PERF     = 0x02U
+};
+
+struct wmi_power_mode_cmd {
+    uint8_t power_mode;
+} ATH6KL_PACKED;
 
 enum wmi_event_id {
     WMI_READY_EVENTID           = 0x1001U,
@@ -334,7 +344,7 @@ enum wmi_auth_mode {
 #define WMI_SCAN_CTRL_ROAM             0x08U
 #define WMI_SCAN_CTRL_REPORT_BSSINFO   0x10U
 #define WMI_SCAN_CTRL_ENABLE_AUTO      0x20U
-#define WMI_SCAN_CTRL_DEFAULT          0x2FU
+#define WMI_SCAN_CTRL_DEFAULT          0x3FU /* matches CODE sub_40255E30 (63) */
 
 #define WMI_PROBED_SSID_DISABLE        0x00U
 #define WMI_PROBED_SSID_SPECIFIC       0x01U

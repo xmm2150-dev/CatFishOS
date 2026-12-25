@@ -1149,10 +1149,32 @@ int net_set_static(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns) {
     return NET_OK;
 }
 
+int net_arp_has(uint32_t ip) {
+    if (ip == 0U || ip == 0xFFFFFFFFU) {
+        return 0;
+    }
+    uint32_t nh = next_hop_ip(ip);
+    uint8_t dmac[6];
+    return arp_lookup(nh, dmac);
+}
+
+int net_arp_prefetch(uint32_t ip) {
+    if (s_st.ip == 0U || ip == 0U || ip == 0xFFFFFFFFU) {
+        return NET_ERR_STATE;
+    }
+    uint32_t nh = next_hop_ip(ip);
+    uint8_t dmac[6];
+    if (arp_lookup(nh, dmac)) {
+        return NET_OK;
+    }
+    static const uint8_t zero_mac[6] = { 0U };
+    return send_arp_pkt(1U, k_bcast_mac, s_st.ip, zero_mac, nh);
+}
+
 void net_tick(uint32_t now_ms) {
     s_last_now_ms = now_ms;
 
-    if (s_arp_pend_valid && (uint32_t)(now_ms - s_arp_pend_ms) >= 500U) {
+    if (s_arp_pend_valid && (uint32_t)(now_ms - s_arp_pend_ms) >= 100U) {
         s_arp_pend_ms = now_ms;
         static const uint8_t zero_mac[6] = { 0U };
         (void)send_arp_pkt(1U, k_bcast_mac, s_st.ip, zero_mac, s_arp_pend_ip);

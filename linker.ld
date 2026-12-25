@@ -9,7 +9,10 @@ ENTRY(_start)
 
 MEMORY
 {
-    SDRAM (rwx) : ORIGIN = 0x60000000, LENGTH = 512K
+    /* Expand kernel SDRAM window from 512 KiB to 1 MiB (mmu.c already maps
+     * 0x60000000..0x600FFFFF via L2 with AP=01/10; __heap_start__ stays at
+     * 0x60100000). */
+    SDRAM (rwx) : ORIGIN = 0x60000000, LENGTH = 1024K
     ITCM  (rx)  : ORIGIN = 0xFFFF0000, LENGTH = 4K
 }
 
@@ -59,6 +62,7 @@ SECTIONS
         KEEP(*(.text.tsp_*))
         KEEP(*(.text.pmu_*))
         KEEP(*(.text.audio_*))
+        KEEP(*(.text.fmr_*))
         KEEP(*(.text.udelay))
         KEEP(*(.text.msleep))
         KEEP(*(.text.panic*))
@@ -106,15 +110,10 @@ SECTIONS
         *(.bss*)
         *(COMMON)
         . = ALIGN(4);
-    } > SDRAM
-
-    .mmu_l1 (NOLOAD) : ALIGN(16384) {
-        *(.mmu_l1)
-        . = ALIGN(4);
         __bss_end__ = .;
     } > SDRAM
     ASSERT(__bss_start__ >= __itcm_load_start__ + SIZEOF(.itcm), ".bss overlaps .itcm load image")
-    ASSERT(__bss_start__ < 0x60080000 && __bss_end__ <= 0x60080000, ".bss out of SDRAM budget")
+    ASSERT(__bss_start__ < 0x60100000 && __bss_end__ <= 0x60100000, ".bss out of SDRAM budget")
 
     /* Per-mode stacks carved right above .bss (tops are the symbols
      * start.S loads into sp). Single section, symbols mark each top. */
@@ -134,12 +133,21 @@ SECTIONS
         _stack_svc_top = .;
     } > SDRAM
 
-    /* Keep kernel image + stacks inside the first 512 KiB of SDRAM.
+    /* 16 KiB-aligned L1 page table placed at the top of the 512 KiB window
+     * to avoid wasting up to 16 KiB of alignment padding between .bss and
+     * .stacks (mmu_build_tables() zeroes every entry explicitly). */
+    .mmu_l1 (NOLOAD) : ALIGN(16384) {
+        *(.mmu_l1)
+        . = ALIGN(4);
+        __mmu_l1_end__ = .;
+    } > SDRAM
+
+    /* Keep kernel image + stacks + L1 table inside the first 1 MiB of SDRAM.
      * Kernel heap uses 0x60100000..0x63D00000 (60 MiB); 0x63D00000..0x63DFFFFF
      * holds MMU-guarded kernel thread stacks (4 KiB unmapped guard below each);
      * 0x63E00000..0x63EFFFFF is the uncached DMA aperture; 0x63F00000..0x63FFFFFF
      * stays reserved for open_psi OFLS staging. */
-    ASSERT(_stack_svc_top <= 0x60080000, "CatFishOS image exceeds its 512KiB SDRAM budget")
+    ASSERT(_stack_svc_top <= 0x60100000 && __mmu_l1_end__ <= 0x60100000, "CatFishOS image exceeds its 1MiB SDRAM budget")
 
     __heap_start__ = 0x60100000;
     __heap_end__   = 0x63D00000;

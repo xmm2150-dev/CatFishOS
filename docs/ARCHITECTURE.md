@@ -18,7 +18,12 @@ divider source is marked `TODO` in `timer.c`. A 4-stage refactoring (`2026-12-23
 reclaimed `.bss` alignment holes, eliminated audio probe bloat and `src/drivers/` -> `time.h`
 coupling, fixed `sched_wake_thread()` / orphaned IPC timers, converted `shell.c` to table dispatch,
 split `ui.c`, removed `ui_shade.c` `__aeabi_idivmod` and the `4.6 KiB` battery-history stack chain,
-and kept the `512 KiB` SDRAM budget (`100.0 KiB` headroom) intact.
+and kept the `512 KiB` SDRAM budget (`100.0 KiB` headroom) intact. Later on
+`2026-12-23`, Voice Recorder (`app_recorder.c`, ISR RX capture), authentic
+Apache 2.0 Android 4.x icons (`SoundRecorder`/`FM Radio`), and on-die FM Radio
+(`src/drivers/fmr/{fmr.c,fmr.h,fmr_fw.c}`, LZSS `12 KiB -> 7,374 B` FW,
+`LOG_RING_BYTES` `16 KiB -> 8 KiB`, `4.0 KiB` headroom) were added and confirmed
+playing live stations (`docs/FMR.md`).
 
 ## Tree and layers
 
@@ -41,6 +46,7 @@ CatFishOS/
     platform/
       arch_irq.h      # CPSR.I critical sections (irq_save/irq_restore; host-test stubs)
       delay.{c,h}     # shared busy-wait delay helpers for drivers & kernel
+      onenand_ro.{c,h}# strictly read-only OneNAND page/stream helper (guard block < 978)
       build_info.{c,h}# compile-time build type, timestamp, compiler & flags
       mmio.h          # rd32/wr32/rd16/wr16/rd8/wr8, cpu_wfi, CP15 helpers, SoC bases
     drivers/
@@ -59,6 +65,7 @@ CatFishOS/
       audio/audio.{c,h}       # TeakLite DSP (0xE3300000) & AFE SPK/RCV/HS/MIC1/MIC2 + PCM
             audio_dsp_v3.c    # embedded TeakLite DSP v3 binary (12366 B) & 163-word filter table
             audio_nand.c      # optional read-only OneNAND part_3 DSP v3 & filter table loader
+      fmr/  fmr.{c,h}, fmr_fw.c # PMB8815 FM radio (0xE1600000): LZSS FW (7,374 B), RF mode/EMI/DCDC spur tables, VCO SAR, LO auto-select
     kernel/
       main.c          # kmain: kernel/driver init, IPC/syscall wiring, sched_start(), ipc_run()
       cred.h          # uid/gid and least-privilege capability bitmasks (CAP_*)
@@ -66,7 +73,7 @@ CatFishOS/
       thread.{c,h}    # preemptive SVC32/USR32 threads, guarded kstacks, TTBR0 switching
       syscall.{c,h}   # ARM EABI SWI trap dispatcher, copy_{from,to}_user, USR32 abort hook
       usrtest.{c,h}   # .user USR32 isolation, SWI IPC, and fault-containment self-test
-      shell.{c,h}     # table-driven interactive shell (help/info/ps/usrtest/mmu/ipc/icu/rtc/kpd/i2c/tsp/rd/wr/lcd/fb/ui/pmu/audio)
+      shell.{c,h}     # table-driven interactive shell (help/info/ps/usrtest/mmu/ipc/icu/rtc/kpd/i2c/tsp/rd/wr/lcd/fb/ui/pmu/audio/fmr)
       log.{c,h}       # ring log + klog_{err,info,dbg} levels + USB/fbcon idle hook
       time.{c,h}      # 250 Hz system tick (+ IPC tick hook), uptime_ms, msleep, udelay
       mm.{c,h}        # coalescing kfree allocator (60 MiB cached heap + 1 MiB uncached DMA pool), aligned copy/zero
@@ -81,12 +88,13 @@ CatFishOS/
       ui_kit.{c,h}    # unified App Toolkit (ui_page gesture/scroll controller, tiles, keys)
       ui_shade.{c,h}  # AOSP 4.2 Quick Settings pull-down shade + live brightness SeekBar (div-free)
       ui_apps.c       # launcher app & screen ops dispatch table
-      ui_wallpaper.c  # procedural wallpaper renderers & cached framebuffer
+      ui_wallpaper.c  # photo-only BC1 (0.5 B/px) wallpaper decoder, cover scaler & cache
+      ui_wallpaper_assets.c # generated photo wallpaper BC1 arrays (tools/gen_wallpaper.py)
       ui_notify.c     # dynamic notification store & system notification sync
       ui_services.c   # ui_srv_* kernel/driver facade (zero-copy battery history)
       ui.{c,h}        # SVC32 compositor core, back stack, transitions, Toast timer, 0 FPS idle
       sys/sys_*.c     # SystemUI screens (home, drawer, recents, lock, wallpaper)
-      apps/app_*.c    # isolated modular apps (settings, clock, sysmon, console, calc, touch)
+      apps/app_*.c    # isolated modular apps (settings, clock, sysmon, console, calc, touch, recorder, fmradio)
   tests/
     test_mm.c         # host ASan/UBSan coalescing allocator & DMA pool tests
     test_mmu.c        # host ASan/UBSan ARMv5 MMU descriptor & user-range tests

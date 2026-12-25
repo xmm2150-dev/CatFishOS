@@ -1,5 +1,5 @@
 /*
- * sys_wallpaper.c - CatFishOS SystemUI live Wallpaper Picker & Preview.
+ * sys_wallpaper.c - CatFishOS SystemUI live Photo Wallpaper Picker & Preview.
  */
 
 #include "ui_priv.h"
@@ -7,9 +7,9 @@
 
 #include <stddef.h>
 
-static enum ui_wallpaper_id s_wp_sel = UI_WP_AUTO;
-static int                  s_wp_act_hot = UI_ACT_HIT_NONE;
-static int8_t               s_wp_btn_hot = -1; /* 0..4 preset, 10=Apply */
+static uint32_t s_wp_sel;
+static int      s_wp_act_hot = UI_ACT_HIT_NONE;
+static int8_t   s_wp_btn_hot = -1; /* 0..count-1 photo, 10=SET */
 
 static void wp_on_enter(void) {
     s_wp_sel = ui_srv_get_wallpaper();
@@ -17,15 +17,9 @@ static void wp_on_enter(void) {
     s_wp_btn_hot = -1;
 }
 
-static uint16_t wp_swatch_color(enum ui_wallpaper_id wp) {
-    switch (wp) {
-    case UI_WP_AUTO:  return ui_theme_cur()->accent;
-    case UI_WP_NEXUS: return GFX_RGB(0x7A, 0xCC, 0x18);
-    case UI_WP_HOLO:  return GFX_RGB(0x1C, 0x8A, 0xE8);
-    case UI_WP_AMBER: return GFX_RGB(0xFF, 0x78, 0x18);
-    case UI_WP_GRID:  return GFX_RGB(0x18, 0xBB, 0x66);
-    default:          return GFX_RGB(0x44, 0x44, 0x44);
-    }
+static uint32_t wp_visible_count(void) {
+    uint32_t n = ui_srv_wallpaper_count();
+    return (n > 5U) ? 5U : n;
 }
 
 static void wp_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
@@ -34,7 +28,7 @@ static void wp_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     gfx_set_clip(ctx, ox, UI_STATUSBAR_H, UI_W, UI_H);
     ui_draw_actionbar(ctx, ox, 0, "Wallpaper", NULL, 1, NULL, NULL, s_wp_act_hot);
 
-    /* Render full selected wallpaper in background below ActionBar */
+    /* Render full selected photo wallpaper in background below ActionBar */
     gfx_set_clip(ctx, ox, UI_CONTENT_Y0, UI_W, UI_H);
     ui_render_wallpaper_id_to(ctx, s_wp_sel);
 
@@ -59,34 +53,33 @@ static void wp_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
 
     const char *name = ui_srv_wallpaper_name(s_wp_sel);
     gfx_draw_text(ctx, (int16_t)(ox + 10), 232, &g_font_ui_md, name, t->text_pri);
-    ui_kit_draw_key(ctx, (int16_t)(ox + 156), 229, 76, 24, "SET",
+    ui_kit_draw_key(ctx, (int16_t)(ox + UI_W - 84), 229, 76, 24, "SET",
                     t->accent_dark, GFX_RGB(0xFF, 0xFF, 0xFF), s_wp_btn_hot == 10);
 
-    static const char *const short_names[UI_WP_COUNT] = {
-        "Auto", "Nexus", "Holo", "Amber", "Grid"
-    };
-    for (int i = 0; i < (int)UI_WP_COUNT; i++) {
-        int16_t sx = (int16_t)(ox + 6 + i * 46);
+    uint32_t cnt = wp_visible_count();
+    for (uint32_t i = 0U; i < cnt; i++) {
+        int16_t sx = (int16_t)(ox + 6 + (int16_t)(i * 46U));
         int16_t sy = 260;
-        int sel = ((int)s_wp_sel == i);
-        uint16_t card_bg = (s_wp_btn_hot == i) ? GFX_RGB(0x28, 0x28, 0x28) : GFX_RGB(0x14, 0x14, 0x14);
+        int sel = (s_wp_sel == i);
+        uint16_t card_bg = (s_wp_btn_hot == (int8_t)i) ? GFX_RGB(0x28, 0x28, 0x28) : GFX_RGB(0x14, 0x14, 0x14);
         gfx_fill_rect(ctx, sx, sy, 42, 50, card_bg);
-        gfx_fill_rect(ctx, (int16_t)(sx + 5), (int16_t)(sy + 5), 32, 26,
-                      wp_swatch_color((enum ui_wallpaper_id)i));
+        ui_draw_wallpaper_thumb(ctx, (int16_t)(sx + 5), (int16_t)(sy + 5), 32, 26, i);
         gfx_rect_outline(ctx, sx, sy, 42, 50, sel ? t->accent : t->divider);
         ui_draw_centered_text(ctx, (int16_t)(sx + 21), (int16_t)(sy + 35), &g_font_ui_sm,
-                              short_names[i], sel ? t->accent : t->text_sec, GFX_RGB(0, 0, 0));
+                              ui_wallpaper_short_name(i),
+                              sel ? t->accent : t->text_sec, GFX_RGB(0, 0, 0));
     }
     gfx_reset_clip(ctx);
 }
 
 static int wp_hit_btn(int16_t x, int16_t y) {
-    if (y >= 228 && y < 254 && x >= 156 && x < 232) {
+    if (y >= 228 && y < 254 && x >= (int16_t)(UI_W - 84) && x < (int16_t)(UI_W - 8)) {
         return 10;
     }
+    uint32_t cnt = wp_visible_count();
     if (y >= 260 && y < 310 && x >= 6) {
         int idx = (x - 6) / 46;
-        if (idx >= 0 && idx < (int)UI_WP_COUNT && ((x - 6) % 46) < 42) {
+        if (idx >= 0 && (uint32_t)idx < cnt && ((x - 6) % 46) < 42) {
             return idx;
         }
     }
@@ -132,7 +125,7 @@ static int wp_on_input(const struct ipc_msg *msg) {
                 ui_go_back();
                 ui_show_toast("Wallpaper applied");
             } else {
-                s_wp_sel = (enum ui_wallpaper_id)bh;
+                s_wp_sel = (uint32_t)bh;
                 ui_request_render();
             }
         } else if (ah != UI_ACT_HIT_NONE || bh >= 0) {

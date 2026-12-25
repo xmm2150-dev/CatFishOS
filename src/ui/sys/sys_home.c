@@ -538,18 +538,21 @@ static void render_modal_overlay(struct gfx_ctx *ctx, int16_t ox) {
                       "Add App Shortcut", t->accent);
         gfx_fill_rect(ctx, mx, (int16_t)(my + 28), mw, 1, t->divider);
         uint32_t cnt = ui_app_count();
-        for (uint32_t i = 0U; i < cnt && i < 6U; i++) {
-            int16_t ry = (int16_t)(my + 30 + (int16_t)i * 38);
+        int16_t rh = (cnt > 0U) ? (int16_t)(232U / cnt) : 38;
+        if (rh > 38) rh = 38;
+        if (rh < 22) rh = 22;
+        for (uint32_t i = 0U; i < cnt && i < 10U; i++) {
+            int16_t ry = (int16_t)(my + 30 + (int16_t)(i * (uint32_t)rh));
             const struct ui_app_manifest *m = ui_app_manifest_at(i);
             if (s_menu_hot == (uint8_t)i) {
-                gfx_fill_rect_a4(ctx, mx, ry, mw, 37, t->accent, 4U);
+                gfx_fill_rect_a4(ctx, mx, ry, mw, (int16_t)(rh - 1), t->accent, 4U);
             }
             if (m->icon != NULL) {
-                gfx_blit_rgb565_a4_half(ctx, (int16_t)(mx + 10), (int16_t)(ry + 10), m->icon);
+                gfx_blit_rgb565_a4_half(ctx, (int16_t)(mx + 10), (int16_t)(ry + (rh - 18) / 2), m->icon);
             }
-            gfx_draw_text(ctx, (int16_t)(mx + 36), (int16_t)(ry + 11), &g_font_ui_md,
+            gfx_draw_text(ctx, (int16_t)(mx + 36), (int16_t)(ry + (rh - 14) / 2), &g_font_ui_md,
                           m->label, t->text_pri);
-            gfx_fill_rect(ctx, (int16_t)(mx + 8), (int16_t)(ry + 37), (int16_t)(mw - 16), 1, t->divider);
+            gfx_fill_rect(ctx, (int16_t)(mx + 8), (int16_t)(ry + rh - 1), (int16_t)(mw - 16), 1, t->divider);
         }
     } else if (s_mode == HMODE_PICK_WIDGET) {
         gfx_draw_text(ctx, (int16_t)(mx + 12), (int16_t)(my + 8), &g_font_ui_md,
@@ -596,24 +599,28 @@ static void render_modal_overlay(struct gfx_ctx *ctx, int16_t ox) {
 
         const struct ui_app_manifest *cur_d = ui_dock_manifest_at(s_dock_edit_slot);
         uint32_t cnt = ui_app_count();
-        for (uint32_t i = 0U; i <= cnt && i < 7U; i++) {
-            int16_t ry = (int16_t)(my + 30 + (int16_t)i * 33);
+        uint32_t rows = cnt + 1U;
+        int16_t rh = (int16_t)(232U / rows);
+        if (rh > 33) rh = 33;
+        if (rh < 22) rh = 22;
+        for (uint32_t i = 0U; i <= cnt && i < 10U; i++) {
+            int16_t ry = (int16_t)(my + 30 + (int16_t)(i * (uint32_t)rh));
             const struct ui_app_manifest *m = (i < cnt) ? ui_app_manifest_at(i) : NULL;
             int is_cur = (m == cur_d);
             if (s_menu_hot == (uint8_t)i) {
-                gfx_fill_rect_a4(ctx, mx, ry, mw, 32, t->accent, 4U);
+                gfx_fill_rect_a4(ctx, mx, ry, mw, (int16_t)(rh - 1), t->accent, 4U);
             }
             if (m != NULL) {
                 if (m->icon != NULL) {
-                    gfx_blit_rgb565_a4_half(ctx, (int16_t)(mx + 10), (int16_t)(ry + 7), m->icon);
+                    gfx_blit_rgb565_a4_half(ctx, (int16_t)(mx + 10), (int16_t)(ry + (rh - 18) / 2), m->icon);
                 }
-                gfx_draw_text(ctx, (int16_t)(mx + 36), (int16_t)(ry + 8), &g_font_ui_md,
+                gfx_draw_text(ctx, (int16_t)(mx + 36), (int16_t)(ry + (rh - 14) / 2), &g_font_ui_md,
                               m->label, is_cur ? t->accent : t->text_pri);
             } else {
-                gfx_draw_text(ctx, (int16_t)(mx + 14), (int16_t)(ry + 8), &g_font_ui_md,
+                gfx_draw_text(ctx, (int16_t)(mx + 14), (int16_t)(ry + (rh - 14) / 2), &g_font_ui_md,
                               "Empty (Clear slot)", GFX_RGB(0xEE, 0x77, 0x66));
             }
-            gfx_fill_rect(ctx, (int16_t)(mx + 8), (int16_t)(ry + 32), (int16_t)(mw - 16), 1, t->divider);
+            gfx_fill_rect(ctx, (int16_t)(mx + 8), (int16_t)(ry + rh - 1), (int16_t)(mw - 16), 1, t->divider);
         }
     } else if (s_mode == HMODE_PAGES) {
         gfx_draw_text(ctx, (int16_t)(mx + 12), (int16_t)(my + 8), &g_font_ui_md,
@@ -870,18 +877,25 @@ static int modal_on_input(const struct ipc_msg *msg) {
                 ui_request_render();
             }
         } else if (s_mode == HMODE_PICK_APP) {
-            if (x >= 12 && x < UI_W - 12 && y >= 70 && y < 298) {
-                uint8_t r = (uint8_t)((y - 70) / 38);
-                if (r < ui_app_count() && r < 6U) {
+            uint32_t cnt = ui_app_count();
+            int16_t rh = (cnt > 0U) ? (int16_t)(232U / cnt) : 38;
+            if (rh > 38) rh = 38;
+            if (rh < 22) rh = 22;
+            if (x >= 12 && x < UI_W - 12 && y >= 70 && y < 302) {
+                uint8_t r = (uint8_t)((y - 70) / rh);
+                if (r < cnt && r < 10U) {
                     s_menu_hot = r;
                     ui_request_render();
                 }
             }
         } else if (s_mode == HMODE_PICK_DOCK) {
             uint32_t cnt = ui_app_count();
-            if (x >= 12 && x < UI_W - 12 && y >= 70 && y < 301) {
-                uint8_t r = (uint8_t)((y - 70) / 33);
-                if (r <= cnt && r < 7U) {
+            int16_t rh = (int16_t)(232U / (cnt + 1U));
+            if (rh > 33) rh = 33;
+            if (rh < 22) rh = 22;
+            if (x >= 12 && x < UI_W - 12 && y >= 70 && y < 302) {
+                uint8_t r = (uint8_t)((y - 70) / rh);
+                if (r <= cnt && r < 10U) {
                     s_menu_hot = r;
                     ui_request_render();
                 }
@@ -923,10 +937,14 @@ static int modal_on_input(const struct ipc_msg *msg) {
         }
 
         if (s_mode == HMODE_PICK_APP) {
+            uint32_t cnt = ui_app_count();
+            int16_t rh = (cnt > 0U) ? (int16_t)(232U / cnt) : 38;
+            if (rh > 38) rh = 38;
+            if (rh < 22) rh = 22;
             if (x < 12 || x >= UI_W - 12 || y < 40 || y >= 304) {
                 s_mode = HMODE_MENU;
-            } else if (hot < ui_app_count() && y >= 70 &&
-                       (uint8_t)((y - 70) / 38) == hot) {
+            } else if (hot < cnt && hot < 10U && y >= 70 &&
+                       (uint8_t)((y - 70) / rh) == hot) {
                 const struct ui_app_manifest *app = ui_app_manifest_at(hot);
                 if (ui_home_add_app_shortcut(app) == 0) {
                     ui_show_toast("Shortcut added");
@@ -941,10 +959,13 @@ static int modal_on_input(const struct ipc_msg *msg) {
 
         if (s_mode == HMODE_PICK_DOCK) {
             uint32_t cnt = ui_app_count();
+            int16_t rh = (int16_t)(232U / (cnt + 1U));
+            if (rh > 33) rh = 33;
+            if (rh < 22) rh = 22;
             if (x < 12 || x >= UI_W - 12 || y < 40 || y >= 304) {
                 s_mode = HMODE_NORMAL;
-            } else if (hot <= cnt && hot < 7U && y >= 70 &&
-                       (uint8_t)((y - 70) / 33) == hot) {
+            } else if (hot <= cnt && hot < 10U && y >= 70 &&
+                       (uint8_t)((y - 70) / rh) == hot) {
                 if (hot < cnt) {
                     const struct ui_app_manifest *m = ui_app_manifest_at(hot);
                     ui_dock_set_slot(s_dock_edit_slot, m);

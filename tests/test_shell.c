@@ -2,10 +2,15 @@
  * test_shell.c - Host ASan/UBSan unit tests for table-driven shell.c.
  */
 #include "shell.h"
+#include "net.h"
+#include "wifi_svc.h"
 
 #include "audio.h"
 #include "dwc2.h"
 #include "fbcon.h"
+#include "fmr.h"
+#include "wifi.h"
+#include "wifi_hw.h"
 #include "i2c.h"
 #include "icu.h"
 #include "ipc.h"
@@ -97,6 +102,7 @@ int      time_set_cpu_26m(int low) { (void)low; return 0; }
 void     time_set_dvfs_mode(enum cpu_dvfs_mode m) { g_dvfs = m; }
 enum cpu_dvfs_mode time_get_dvfs_mode(void) { return g_dvfs; }
 void     udelay(uint32_t us) { (void)us; }
+void     platform_mdelay(uint32_t ms) { (void)ms; }
 uint32_t timer_poll_read_full(void) { return 26000U; }
 
 size_t   mm_used_bytes(void) { return 1024U; }
@@ -226,6 +232,175 @@ int      audio_dsp_raw_cmd(uint16_t c, const uint16_t *w, uint32_t n) {
     return AUDIO_OK;
 }
 void     audio_stop_all(void) {}
+void     fmr_probe(struct fmr_state *out) {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->probed = 1U;
+        out->raw_2fa8 = 0xCAFEBABEU;
+        out->freq_10khz = 9850U;
+    }
+}
+void     fmr_get_state(struct fmr_state *out) { fmr_probe(out); }
+int      fmr_set_power(int on) { (void)on; return FMR_OK; }
+int      fmr_set_freq(uint32_t f) { return (f >= 7600U && f <= 10800U) ? FMR_OK : FMR_ERR_INVAL; }
+int      fmr_set_mute(int m) { (void)m; return FMR_OK; }
+int      fmr_set_speaker(int s) { (void)s; return FMR_OK; }
+int      fmr_set_volume(uint8_t v) { (void)v; return FMR_OK; }
+int      fmr_read_rssi(void) { return 42; }
+
+int wifi_probe_usif(struct wifi_usif_probe *out) {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->probed = 1U;
+        out->bus_ok = 1U;
+        out->id = 0x02015181U;
+    }
+    return WIFI_OK;
+}
+static uint8_t g_mock_wifi_state;
+void wifi_get_state(struct wifi_state *out) {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->inited = 1U;
+        out->link_state = g_mock_wifi_state;
+        out->usif.bus_ok = 1U;
+        out->usif.id = 0x02015181U;
+    }
+}
+uint32_t wifi_get_bss_list(struct wifi_bss *out, uint32_t max_entries) {
+    (void)out;
+    (void)max_entries;
+    return 0U;
+}
+int wifi_poll(uint32_t max_frames) { (void)max_frames; return 0; }
+int wifi_scan(uint8_t scan_type) { (void)scan_type; return WIFI_ERR_STATE; }
+int wifi_scan_ssid(uint8_t scan_type, const char *ssid) {
+    (void)scan_type;
+    if (ssid != NULL && ssid[0] != '\0') {
+        return WIFI_OK;
+    }
+    return WIFI_ERR_STATE;
+}
+int wifi_connect_open(const char *ssid, uint16_t freq_mhz) {
+    (void)freq_mhz;
+    if (ssid == NULL || ssid[0] == '\0') {
+        return WIFI_ERR_INVAL;
+    }
+    g_mock_wifi_state = WIFI_STATE_CONNECTED;
+    return WIFI_OK;
+}
+int wifi_connect_wpa2_psk_passphrase(const char *ssid, const char *passphrase, uint16_t freq_mhz) {
+    (void)freq_mhz;
+    if (ssid == NULL || passphrase == NULL || strlen(passphrase) < 8U) {
+        return WIFI_ERR_INVAL;
+    }
+    g_mock_wifi_state = WIFI_STATE_CONNECTED;
+    return WIFI_OK;
+}
+int wifi_disconnect(void) {
+    g_mock_wifi_state = WIFI_STATE_WMI_READY;
+    return WIFI_OK;
+}
+int wifi_power_off(void) { g_mock_wifi_state = WIFI_STATE_OFF; return WIFI_OK; }
+void wifi_usif2_dump_regs(struct wifi_usif2_regs *out) {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->id = 0x000001C0U;
+    }
+}
+int wifi_usif2_spi_init(uint32_t bgr_div) {
+    return (bgr_div >= 1U && bgr_div <= 511U) ? WIFI_OK : WIFI_ERR_INVAL;
+}
+void wifi_usif2_set_pinmux(int enable) {
+    (void)enable;
+}
+int wifi_usif2_spi_xfer(const uint8_t *tx, uint8_t *rx, uint32_t len) {
+    (void)tx;
+    if (len == 0U || len > 512U) {
+        return WIFI_ERR_INVAL;
+    }
+    if (rx != NULL) {
+        memset(rx, 0xA5, len);
+    }
+    return WIFI_OK;
+}
+void wifi_ar6k_cs_set(int active_low) { (void)active_low; }
+int wifi_ar6k_reg_read(uint16_t reg, uint16_t *out_val) {
+    (void)reg;
+    if (out_val == NULL) {
+        return WIFI_ERR_INVAL;
+    }
+    *out_val = 0x0C5BU;
+    return WIFI_OK;
+}
+int wifi_ar6k_reg_write(uint16_t reg, uint16_t val) {
+    (void)reg;
+    (void)val;
+    return WIFI_OK;
+}
+int wifi_ar6k_ext_read(uint16_t ext_addr, uint8_t *buf, uint32_t len) {
+    (void)ext_addr;
+    if (buf == NULL || len == 0U) {
+        return WIFI_ERR_INVAL;
+    }
+    memset(buf, 0x11, len);
+    return WIFI_OK;
+}
+int wifi_ar6k_ext_write(uint16_t ext_addr, const uint8_t *buf, uint32_t len) {
+    (void)ext_addr;
+    (void)buf;
+    return (len > 0U) ? WIFI_OK : WIFI_ERR_INVAL;
+}
+int wifi_ar6k_bmi_get_target_info(uint32_t *out_ver, uint32_t *out_type, uint32_t *out_raw0) {
+    if (out_raw0 != NULL) { *out_raw0 = 0xFFFFFFFFU; }
+    if (out_ver != NULL)  { *out_ver = 0x30000582U; }
+    if (out_type != NULL) { *out_type = TARGET_TYPE_AR6003; }
+    return WIFI_OK;
+}
+int wifi_ar6k_boot_fw(uint32_t mode, struct wifi_boot_diag *diag) {
+    (void)mode;
+    if (diag != NULL) {
+        diag->stage = 9U; diag->detail = 0x00542800U;
+        diag->ver = 0x30000582U; diag->type = TARGET_TYPE_AR6003;
+        diag->bd_addr = 0x00542800U; diag->be_addr = 0x00542330U;
+        diag->cal_word0 = 0x00000800U; diag->app_word0 = 0U; diag->pat_word0 = 0x0057FEDCU;
+        diag->r40c4 = 0U; diag->r180c0 = 0U; diag->r4028 = 0U; diag->r4000 = 0U;
+        diag->hi_opt = 0x1241U; diag->hi_fail = 0U;
+        diag->hi_blk_sz = 4U; diag->hi_refclk = 26000000U;
+    }
+    return WIFI_OK;
+}
+int wifi_ar6k_power_up(uint32_t bgr_div) {
+    return (bgr_div >= 1U && bgr_div <= 511U) ? WIFI_OK : WIFI_ERR_INVAL;
+}
+int wifi_ar6k_power_down(void) { return WIFI_OK; }
+
+static int g_mock_wifi_svc_running;
+static uint32_t g_mock_wifi_svc_calls;
+int wifi_svc_is_running(void) { return g_mock_wifi_svc_running; }
+int wifi_svc_is_busy(void) { return 0; }
+int wifi_svc_boot(uint32_t mode) { (void)mode; g_mock_wifi_svc_calls++; return WIFI_SVC_OK; }
+int wifi_svc_scan(const char *ssid) { (void)ssid; g_mock_wifi_svc_calls++; return WIFI_SVC_OK; }
+int wifi_svc_connect(const char *ssid, const char *passphrase) {
+    (void)ssid; (void)passphrase; g_mock_wifi_svc_calls++; return WIFI_SVC_OK;
+}
+int wifi_svc_disconnect(void) { g_mock_wifi_svc_calls++; return WIFI_SVC_OK; }
+int wifi_svc_off(void) { g_mock_wifi_svc_calls++; return WIFI_SVC_OK; }
+int wifi_svc_dhcp(void) { g_mock_wifi_svc_calls++; return WIFI_SVC_OK; }
+int wifi_svc_ping(const char *host, uint32_t count) {
+    (void)host; (void)count; g_mock_wifi_svc_calls++; return WIFI_SVC_OK;
+}
+int wifi_svc_dns(const char *host) { (void)host; g_mock_wifi_svc_calls++; return WIFI_SVC_OK; }
+int wifi_svc_http(const char *host, const char *path) {
+    (void)host; (void)path; g_mock_wifi_svc_calls++; return WIFI_SVC_OK;
+}
+void net_get_state(struct net_state *out) { memset(out, 0, sizeof(*out)); }
+void net_fmt_ip4(uint32_t ip, char *buf, size_t cap) {
+    (void)ip;
+    if (buf != NULL && cap > 0U) {
+        snprintf(buf, cap, "0.0.0.0");
+    }
+}
 
 int main(void) {
     shell_init();
@@ -269,6 +444,71 @@ int main(void) {
     assert(shell_exec_line("audio cmd 20 zzzz") == -1);
     assert(shell_exec_line("audio dbg") == 0);
     assert(shell_exec_line("audio probe tone") == -1); /* removed in Stage 1 */
+    assert(shell_exec_line("fmr") == 0);
+    assert(shell_exec_line("fmr probe") == 0);
+    assert(shell_exec_line("fmr on") == 0);
+    assert(shell_exec_line("fmr freq 9850") == 0);
+    assert(shell_exec_line("fmr freq 5000") == -1);
+    assert(shell_exec_line("fmr mute 1") == 0);
+    assert(shell_exec_line("fmr mute 2") == -1);
+    assert(shell_exec_line("fmr spk 0") == 0);
+    assert(shell_exec_line("fmr vol 80") == 0);
+    assert(shell_exec_line("fmr vol 101") == -1);
+    assert(shell_exec_line("fmr rssi") == 0);
+    assert(shell_exec_line("fmr off") == 0);
+    assert(shell_exec_line("fmr bogus") == -1);
+
+    assert(shell_exec_line("wifi") == 0);
+    assert(shell_exec_line("wifi status") == 0);
+    assert(shell_exec_line("wifi probe") == 0);
+    assert(shell_exec_line("wifi regs") == 0);
+    assert(shell_exec_line("wifi spi init") == 0);
+    assert(shell_exec_line("wifi spi init 16") == 0);
+    assert(shell_exec_line("wifi spi init 0") == -1);
+    assert(shell_exec_line("wifi mux on") == 0);
+    assert(shell_exec_line("wifi mux off") == 0);
+    assert(shell_exec_line("wifi mux bogus") == -1);
+    assert(shell_exec_line("wifi spi xfer c2000000") == 0);
+    assert(shell_exec_line("wifi spi xfer c20") == -1);
+    assert(shell_exec_line("wifi spi xfer zz") == -1);
+    assert(shell_exec_line("wifi up") == 0);
+    assert(shell_exec_line("wifi spi info") == 0);
+    assert(shell_exec_line("wifi spi dump") == 0);
+    assert(shell_exec_line("wifi erd 0400 4") == 0);
+    assert(shell_exec_line("wifi erd 0400 32") == -1);
+    assert(shell_exec_line("wifi bmi") == 0);
+    assert(shell_exec_line("wifi reg 0200") == 0);
+    assert(shell_exec_line("wifi reg 0400 0001") == 0);
+    assert(shell_exec_line("wifi reg 7fff") == -1);
+    assert(shell_exec_line("wifi down") == 0);
+    assert(shell_exec_line("wifi bss") == 0);
+    assert(shell_exec_line("wifi poll") == 0);
+    assert(shell_exec_line("wifi poll 0") == 0);
+    assert(shell_exec_line("wifi poll 9999") == -1);
+    assert(shell_exec_line("wifi scan") == -1);
+    assert(shell_exec_line("wifi scan MyGuest") == 0);
+    assert(shell_exec_line("wifi connect TestAP") == 0);
+    assert(shell_exec_line("wifi connect TestAP secretpass") == 0);
+    assert(shell_exec_line("wifi disconnect") == 0);
+    assert(shell_exec_line("wifi off") == 0);
+    assert(shell_exec_line("wifi bogus") == -1);
+    /* Async wifi_svc dispatch path */
+    g_mock_wifi_svc_running = 1;
+    g_mock_wifi_svc_calls = 0U;
+    assert(shell_exec_line("wifi boot 0") == 0);
+    assert(shell_exec_line("wifi scan") == 0);
+    assert(shell_exec_line("wifi connect TestAP secretpass") == 0);
+    assert(shell_exec_line("wifi disconnect") == 0);
+    assert(shell_exec_line("wifi ip") == 0);
+    assert(shell_exec_line("wifi dhcp") == 0);
+    assert(shell_exec_line("wifi ping 1.1.1.1") == 0);
+    assert(shell_exec_line("wifi ping 1.1.1.1 2") == 0);
+    assert(shell_exec_line("wifi ping 1.1.1.1 99") == -1);
+    assert(shell_exec_line("wifi dns example.com") == 0);
+    assert(shell_exec_line("wifi http example.com /") == 0);
+    assert(shell_exec_line("wifi off") == 0);
+    assert(g_mock_wifi_svc_calls == 10U);
+    g_mock_wifi_svc_running = 0;
 
     /* Subcommand bounds */
     assert(shell_exec_line("lcd bl 75") == 0 && g_lcd_bl == 75U);

@@ -19,6 +19,11 @@
 #include "delay.h"
 #include "dwc2.h"
 #include "fbcon.h"
+#include "fmr.h"
+#include "wifi.h"
+#include "wifi_hw.h"
+#include "net.h"
+#include "wifi_svc.h"
 #include "i2c.h"
 #include "icu.h"
 #include "ipc.h"
@@ -29,6 +34,7 @@
 #include "mm.h"
 #include "mmio.h"
 #include "mmu.h"
+#include "onenand_ro.h"
 #include "panic.h"
 #include "pm.h"
 #include "pmu.h"
@@ -206,6 +212,21 @@ static void audio_log_cb(const char *tag, uint32_t a, uint32_t b, uint32_t c) {
     klogf("[AUDIO] %s %x %x %x\n", tag, (unsigned)a, (unsigned)b, (unsigned)c);
 }
 
+static int fmr_audio_cb(int on, int speaker) {
+    if (on) {
+        (void)audio_set_route(speaker ? AUDIO_ROUTE_SPK : AUDIO_ROUTE_HS);
+    }
+    return audio_set_fm_bypass(on);
+}
+
+static const struct fmr_ops s_fmr_ops = {
+    .msleep        = msleep,
+    .udelay        = udelay,
+    .set_audio_fm  = fmr_audio_cb,
+    .set_dsp_w4    = audio_set_fm_cmd23_w4,
+    .set_dvfs_hold = time_dvfs_hold
+};
+
 static const struct audio_ops s_audio_ops = {
     .msleep   = msleep,
     .udelay   = udelay,
@@ -309,7 +330,7 @@ static void boot_usb_early(struct usb_svc_state *usb_state) {
     }
     if (usb_state->ready) {
         /* Pre-time_init()/pre-IRQ wait so early boot logs work before ICU/timer. */
-        for (uint32_t wait = 0U; wait < 1500000U && !usb_is_configured(); wait++) {
+        for (uint32_t wait = 0U; wait < 350000U && !usb_is_configured(); wait++) {
             usb_poll_ep0();
             log_flush_poll();
         }
@@ -409,8 +430,6 @@ static void boot_audio(void) {
                   (unsigned)ast.chip_rev, (unsigned)ast.dsp_id,
                   (unsigned)ast.dsp_ver, (unsigned)ast.fw_bytes,
                   (unsigned)ast.fw_sections);
-        (void)audio_play_chime(AUDIO_CHIME_BOOT);
-        audio_sync_timer();
     } else {
         klog_info("[AUDIO] DSP init failed (rc=%d stage=%u detail=%x id=%x stat=%x probe=%x; run 'audio dbg')\n",
                   aud_rc, (unsigned)ast.fail_stage, (unsigned)ast.fail_detail,
@@ -464,6 +483,32 @@ static void boot_peripherals(void) {
         klog_err("[PMU] init failed (%d)\n", pmu_rc);
     }
     boot_audio();
+    fmr_set_ops(&s_fmr_ops);
+    (void)fmr_init();
+    {
+        struct fmr_state fst;
+        fmr_get_state(&fst);
+        klog_info("[FMR] probe ok present=%u id=%x 2f92=%x 2f9e=%x 2fa0=%x\n",
+                  (unsigned)fst.hw_present,
+                  (unsigned)fst.raw_2fa8,
+                  (unsigned)fst.raw_2f92,
+                  (unsigned)fst.raw_2f9e,
+                  (unsigned)fst.raw_2fa0);
+    }
+    (void)wifi_init(wifi_ar6k_get_ops());
+    net_init();
+    {
+        struct wifi_usif_probe wp;
+        (void)wifi_probe_usif(&wp);
+        klog_info("[WIFI] AR6005G ath6kl ready (USIF2=%x ok=%u id=%x clc=%x)\n",
+                  (unsigned)WIFI_USIF_BASE,
+                  (unsigned)wp.bus_ok,
+                  (unsigned)wp.id,
+                  (unsigned)wp.clc);
+    }
+    if (wifi_svc_init() != WIFI_SVC_OK) {
+        klog_err("[WIFI] wifi_svc_init failed (sync shell fallback)\n");
+    }
     if (lcd_framebuffer() != NULL && ui_init() != 0) {
         if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
             klog_info("[FBCON] 30x40 console active\n");
@@ -513,6 +558,15 @@ void kmain(void) {
     boot_display();
     boot_peripherals();
     boot_power_and_timers(&usb_state);
+
+    /* Start boot chime only after ui_init()/pm_init() so IPC immediately paces
+     * 5 ms INT6 PCM TX frames instead of bursting queued frames into DSP. */
+    struct audio_state ast;
+    audio_get_state(&ast);
+    if (ast.dsp_booted) {
+        (void)audio_play_chime(AUDIO_CHIME_BOOT);
+        audio_sync_timer();
+    }
 
     ipc_run();
 }

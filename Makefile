@@ -21,7 +21,7 @@ INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel -Isrc/ui \
              -Isrc/drivers/usb -Isrc/drivers/icu -Isrc/drivers/timer \
              -Isrc/drivers/lcd -Isrc/drivers/rtc -Isrc/drivers/kpd \
              -Isrc/drivers/i2c -Isrc/drivers/tsp -Isrc/drivers/pmu \
-             -Isrc/drivers/audio
+             -Isrc/drivers/audio -Isrc/drivers/fmr -Isrc/drivers/wifi
 # Verbose debug logs & bring-up diagnostics (0=clean kernel logs, 1=verbose)
 DEBUG ?= 0
 OPT_FLAG ?= -O2
@@ -52,26 +52,29 @@ _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
 # Flat objects in build/ (basenames unique across layers); VPATH finds sources.
 VPATH := src/arch/arm1176 src/platform src/kernel src/ui src/ui/sys src/ui/apps src/drivers/usb src/drivers/icu \
          src/drivers/timer src/drivers/lcd src/drivers/rtc src/drivers/kpd \
-         src/drivers/i2c src/drivers/tsp src/drivers/pmu src/drivers/audio
+         src/drivers/i2c src/drivers/tsp src/drivers/pmu src/drivers/audio src/drivers/fmr src/drivers/wifi
 SRCS_S := src/arch/arm1176/start.S \
           src/arch/arm1176/ctx_switch.S \
           src/arch/arm1176/aeabi_div.S \
           src/arch/arm1176/exc_handlers.S \
           src/drivers/icu/icu_dispatch.S
 SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_widgets.c src/ui/ui_kit.c \
-           src/ui/ui_shade.c src/ui/ui_apps.c src/ui/ui_wallpaper.c \
-           src/ui/ui_notify.c src/ui/ui_services.c src/ui/ui.c \
+           src/ui/ui_shade.c src/ui/ui_apps.c src/ui/ui_wallpaper_assets.c \
+           src/ui/ui_wallpaper.c src/ui/ui_notify.c src/ui/ui_services.c src/ui/ui.c \
            src/ui/sys/sys_home.c src/ui/sys/sys_drawer.c \
            src/ui/sys/sys_recents.c src/ui/sys/sys_lock.c \
            src/ui/sys/sys_wallpaper.c \
            src/ui/apps/app_settings.c src/ui/apps/app_clock.c \
            src/ui/apps/app_sysmon.c src/ui/apps/app_console.c \
-           src/ui/apps/app_calc.c src/ui/apps/app_touch.c
+           src/ui/apps/app_calc.c src/ui/apps/app_touch.c \
+           src/ui/apps/app_recorder.c src/ui/apps/app_fmradio.c
 SRCS_C := src/platform/build_info.c \
           src/platform/delay.c \
+          src/platform/onenand_ro.c \
           src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
           src/kernel/thread.c src/kernel/time.c src/kernel/pm.c src/kernel/mm.c src/kernel/mmu.c \
           src/kernel/panic.c src/kernel/shell.c src/kernel/syscall.c src/kernel/usrtest.c \
+          src/kernel/net.c src/kernel/wifi_svc.c \
           $(SRCS_UI) \
           src/drivers/usb/dwc2.c \
           src/drivers/icu/icu.c \
@@ -85,24 +88,32 @@ SRCS_C := src/platform/build_info.c \
           src/drivers/pmu/pmu.c \
           src/drivers/audio/audio.c \
           src/drivers/audio/audio_nand.c \
-          src/drivers/audio/audio_dsp_v3.c
+          src/drivers/audio/audio_dsp_v3.c \
+          src/drivers/fmr/fmr.c \
+          src/drivers/fmr/fmr_fw.c \
+          src/drivers/wifi/wifi.c \
+          src/drivers/wifi/wifi_hw.c \
+          src/drivers/wifi/wifi_fw.c \
+          src/drivers/wifi/wifi_wpa.c
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
-        $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o \
+        $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o $(BUILD_DIR)/onenand_ro.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
         $(BUILD_DIR)/mm.o $(BUILD_DIR)/mmu.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/shell.o \
-        $(BUILD_DIR)/syscall.o $(BUILD_DIR)/usrtest.o \
+        $(BUILD_DIR)/syscall.o $(BUILD_DIR)/usrtest.o $(BUILD_DIR)/net.o $(BUILD_DIR)/wifi_svc.o \
         $(BUILD_DIR)/gfx.o $(BUILD_DIR)/ui_assets.o $(BUILD_DIR)/ui_widgets.o $(BUILD_DIR)/ui_kit.o \
-        $(BUILD_DIR)/ui_shade.o $(BUILD_DIR)/ui_apps.o $(BUILD_DIR)/ui_wallpaper.o \
-        $(BUILD_DIR)/ui_notify.o $(BUILD_DIR)/ui_services.o $(BUILD_DIR)/ui.o \
+        $(BUILD_DIR)/ui_shade.o $(BUILD_DIR)/ui_apps.o $(BUILD_DIR)/ui_wallpaper_assets.o \
+        $(BUILD_DIR)/ui_wallpaper.o $(BUILD_DIR)/ui_notify.o $(BUILD_DIR)/ui_services.o $(BUILD_DIR)/ui.o \
         $(BUILD_DIR)/sys_home.o $(BUILD_DIR)/sys_drawer.o \
         $(BUILD_DIR)/sys_recents.o $(BUILD_DIR)/sys_lock.o \
         $(BUILD_DIR)/sys_wallpaper.o \
         $(BUILD_DIR)/app_settings.o $(BUILD_DIR)/app_clock.o $(BUILD_DIR)/app_sysmon.o \
         $(BUILD_DIR)/app_console.o $(BUILD_DIR)/app_calc.o $(BUILD_DIR)/app_touch.o \
+        $(BUILD_DIR)/app_recorder.o $(BUILD_DIR)/app_fmradio.o \
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
         $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o \
         $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o $(BUILD_DIR)/pmu.o \
-        $(BUILD_DIR)/audio.o $(BUILD_DIR)/audio_nand.o $(BUILD_DIR)/audio_dsp_v3.o
+        $(BUILD_DIR)/audio.o $(BUILD_DIR)/audio_nand.o $(BUILD_DIR)/audio_dsp_v3.o \
+        $(BUILD_DIR)/fmr.o $(BUILD_DIR)/fmr_fw.o $(BUILD_DIR)/wifi.o $(BUILD_DIR)/wifi_hw.o $(BUILD_DIR)/wifi_fw.o $(BUILD_DIR)/wifi_wpa.o
 
 all: $(BUILD_DIR)/CatFishOS.bin
 
@@ -146,10 +157,12 @@ check: $(BUILD_DIR)/CatFishOS.elf
 		&& { echo "[-] driver layer violation in src/drivers/ (forbidden kernel/UI include)"; exit 1; } \
 		|| echo "[+] check: src/drivers/ layer isolation clean"
 	@size $<
-	@top=$$($(CROSS_COMPILE)nm $< | awk '$$3 == "_stack_svc_top" { print "0x" $$1 }'); \
+	@top=$$($(CROSS_COMPILE)nm $< | awk '$$3 == "__mmu_l1_end__" { print "0x" $$1 }'); \
 	 used=$$(( top - 0x60000000 )); \
-	 free=$$(( 0x60080000 - top )); \
-	 printf "[+] check: SDRAM budget used=%d B / 524288 B, headroom=%d B (%.1f KiB)\n" "$$used" "$$free" "$$(awk -v f="$$free" 'BEGIN{print f/1024}')"
+	 free=$$(( 0x60100000 - top )); \
+	 stk=$$($(CROSS_COMPILE)nm $< | awk '$$3 == "_stack_svc_top" { print "0x" $$1 }'); \
+	 gap=$$(( 0x600FC000 - stk )); \
+	 printf "[+] check: SDRAM budget used=%d B / 1048576 B, headroom=%d B (%.1f KiB), pre-L1 gap=%d B (%.1f KiB)\n" "$$used" "$$free" "$$(awk -v f="$$free" 'BEGIN{print f/1024}')" "$$gap" "$$(awk -v g="$$gap" 'BEGIN{print g/1024}')"
 
 dis: $(BUILD_DIR)/CatFishOS.elf
 	$(OBJDUMP) -d $<
@@ -168,9 +181,11 @@ test: | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_pm.c src/kernel/pm.c -o $(BUILD_DIR)/test_pm
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c src/platform/delay.c -o $(BUILD_DIR)/test_rtc
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c -o $(BUILD_DIR)/test_kernel_edge
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK -DCATFISHOS_HOST_MMIO_HOOK_16 tests/test_audio.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c src/drivers/audio/audio_dsp_v3.c -o $(BUILD_DIR)/test_audio
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK -DCATFISHOS_HOST_MMIO_HOOK_16 tests/test_audio.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c src/drivers/audio/audio_dsp_v3.c -o $(BUILD_DIR)/test_audio
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_wifi.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c src/drivers/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c -o $(BUILD_DIR)/test_wifi
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c -o $(BUILD_DIR)/test_net
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c -o $(BUILD_DIR)/test_shell
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/build_info.c $(SRCS_UI) -o $(BUILD_DIR)/test_ui_host
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/build_info.c src/drivers/fmr/fmr.c src/drivers/fmr/fmr_fw.c $(SRCS_UI) -o $(BUILD_DIR)/test_ui_host
 	./$(BUILD_DIR)/test_mm
 	./$(BUILD_DIR)/test_mmu
 	./$(BUILD_DIR)/test_irq_storm
@@ -179,6 +194,8 @@ test: | $(BUILD_DIR)
 	./$(BUILD_DIR)/test_rtc
 	./$(BUILD_DIR)/test_kernel_edge
 	./$(BUILD_DIR)/test_audio
+	./$(BUILD_DIR)/test_wifi
+	./$(BUILD_DIR)/test_net
 	./$(BUILD_DIR)/test_shell
 	cd . && ./$(BUILD_DIR)/test_ui_host
 

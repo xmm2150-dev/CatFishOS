@@ -21,7 +21,7 @@ split `ui.c`, removed `ui_shade.c` `__aeabi_idivmod` and the `4.6 KiB` battery-h
 and kept the `512 KiB` SDRAM budget (`100.0 KiB` headroom) intact. Later on
 `2026-12-23`, Voice Recorder (`app_recorder.c`, ISR RX capture), authentic
 Apache 2.0 Android 4.x icons (`SoundRecorder`/`FM Radio`), and on-die FM Radio
-(`src/drivers/fmr/{fmr.c,fmr.h,fmr_fw.c}`, LZSS `12 KiB -> 7,374 B` FW,
+(`src/drivers/fmr/{fmr.c,h}` + `vendor/fmr/fmr_fw.c`, LZSS `12 KiB -> 7,374 B` FW,
 `LOG_RING_BYTES` `16 KiB -> 8 KiB`, `4.0 KiB` headroom) were added and confirmed
 playing live stations (`docs/FMR.md`).
 
@@ -63,9 +63,13 @@ CatFishOS/
       tsp/  tsp.{c,h}         # capacitive touch (0x20), PMU VTOUCH_2.9V (0x25), EINT id=9 (ICU 30)
       pmu/  pmu.{c,h}         # MAX8985 charger/PMIC (0x25) + PMB8815 ADC VBAT, pmu_battery_present/pmu_chg_name
       audio/audio.{c,h}       # TeakLite DSP (0xE3300000) & AFE SPK/RCV/HS/MIC1/MIC2 + PCM
-            audio_dsp_v3.c    # embedded TeakLite DSP v3 binary (12366 B) & 163-word filter table
             audio_nand.c      # optional read-only OneNAND part_3 DSP v3 & filter table loader
-      fmr/  fmr.{c,h}, fmr_fw.c # PMB8815 FM radio (0xE1600000): LZSS FW (7,374 B), RF mode/EMI/DCDC spur tables, VCO SAR, LO auto-select
+      fmr/  fmr.{c,h}         # PMB8815 FM radio (0xE1600000): RF mode/EMI/DCDC spur tables, VCO SAR, LO auto-select
+      wifi/ wifi.{c,h}, wifi_hw.{c,h}, wifi_wpa.{c,h}, ath6kl_proto.h # AR6005G SPI + WPA2-PSK
+  vendor/                     # separate git repo (branch star3, gitignored from CatFishOS)
+      audio/audio_dsp_v3.c    # proprietary TeakLite DSP v3 binary (12366 B) & 163-word filter table
+      fmr/  fmr_fw.c          # proprietary FM radio LZSS FW (7,374 B) & v25/v23 RF curves
+      wifi/ wifi_fw.{c,h}     # proprietary AR6005G athwlan, hw3_0 patch & Cal_6003_V3 board data
     kernel/
       main.c          # kmain: kernel/driver init, IPC/syscall wiring, sched_start(), ipc_run()
       cred.h          # uid/gid and least-privilege capability bitmasks (CAP_*)

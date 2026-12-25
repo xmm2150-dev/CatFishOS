@@ -56,6 +56,7 @@ src/kernel/         main.c, ipc.{c,h}, shell.{c,h}, log.{c,h}, time.{c,h}, mm.{c
 src/ui/             gfx.{c,h}, ui_assets.{c,h}, ui_widgets.{c,h}, ui_apps.c, ui.{c,h}, ui_priv.h
 tests/              test_mm.c, test_mmu.c, test_ui_host.c (host ASan/UBSan + PPM render)
 host/               usb_log_reader.py — host log reader (EP 0x81) and shell client (-i, EP 0x02)
+vendor/             separate git repo (branch star3, gitignored): proprietary DSP/FMR/Wi-Fi firmware blobs
 ```
 
 Dependencies point downward only: `kernel -> drivers -> platform/arch`;

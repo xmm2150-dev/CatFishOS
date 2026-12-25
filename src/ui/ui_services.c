@@ -6,6 +6,7 @@
 #include "audio.h"
 #include "build_info.h"
 #include "dwc2.h"
+#include "fmr.h"
 #include "icu.h"
 #include "kpd.h"
 #include "lcd.h"
@@ -17,6 +18,20 @@
 #include "thread.h"
 #include "time.h"
 #include "tsp.h"
+#ifndef CATFISHOS_HOST_TEST
+#include "net.h"
+#include "wifi.h"
+#include "wifi_svc.h"
+#endif
+
+#ifdef CATFISHOS_HOST_TEST
+#include <stdlib.h>
+#define UI_HEAP_ALLOC(n) malloc(n)
+#define UI_HEAP_FREE(p)  free(p)
+#else
+#define UI_HEAP_ALLOC(n) kmalloc(n)
+#define UI_HEAP_FREE(p)  kfree(p)
+#endif
 
 _Static_assert(sizeof(struct ui_bat_sample) == sizeof(struct pm_bat_sample),
                "ui_bat_sample and pm_bat_sample layout must match for zero-copy");
@@ -309,7 +324,8 @@ int ui_srv_audio_set_mute(int mute) {
 
 int ui_srv_audio_beep(void) {
     int rc = audio_play_chime(AUDIO_CHIME_BEEP);
-    if (rc != AUDIO_OK) {
+    if (rc != AUDIO_OK && rc != AUDIO_ERR_STATE &&
+        rc != AUDIO_ERR_TIMEOUT && rc != AUDIO_ERR_NOMEM) {
         rc = audio_tone_start(880U, 0U, 200U, 80U);
     }
     return rc;
@@ -325,3 +341,584 @@ int ui_srv_audio_mic_toggle(uint8_t mic) {
 int ui_srv_audio_set_loopback(int enable) {
     return audio_set_loopback(enable);
 }
+
+const char *ui_srv_audio_err_str(int rc) {
+    switch (rc) {
+    case AUDIO_ERR_TIMEOUT: return "DSP timeout";
+    case AUDIO_ERR_NOMEM:   return "Audio OOM";
+    default:                return "DSP not booted";
+    }
+}
+
+/* ---------- RAM-backed Voice Recorder Service ---------- */
+
+struct rec_clip {
+    int16_t *pcm;
+    uint32_t samples;
+    uint8_t  mic;
+};
+
+static struct rec_clip s_rec_clips[UI_REC_MAX_CLIPS];
+static uint8_t         s_rec_count;
+static uint8_t         s_rec_active;
+static uint8_t         s_rec_playing;
+static uint8_t         s_rec_mic = 1U;
+static int16_t        *s_rec_buf;
+static uint32_t        s_rec_pos;
+static uint8_t         s_play_idx;
+static uint32_t        s_play_pos;
+
+static void rec_free_slot(uint32_t idx) {
+    if (idx >= UI_REC_MAX_CLIPS) {
+        return;
+    }
+    if (s_rec_clips[idx].pcm != NULL) {
+        UI_HEAP_FREE(s_rec_clips[idx].pcm);
+        s_rec_clips[idx].pcm = NULL;
+    }
+    s_rec_clips[idx].samples = 0U;
+    s_rec_clips[idx].mic = 0U;
+}
+
+void ui_srv_rec_get_state(struct ui_rec_state *out) {
+    if (out == NULL) {
+        return;
+    }
+    uint32_t total = 0U;
+    for (uint32_t i = 0U; i < s_rec_count; i++) {
+        total += s_rec_clips[i].samples * (uint32_t)sizeof(int16_t);
+    }
+    out->recording = s_rec_active;
+    out->playing = s_rec_playing;
+    out->mic = s_rec_mic;
+    out->clip_count = s_rec_count;
+    out->cur_samples = s_rec_active ? s_rec_pos : 0U;
+    out->play_pos = s_rec_playing ? s_play_pos : 0U;
+    out->play_len = (s_rec_playing && s_play_idx < s_rec_count)
+                  ? s_rec_clips[s_play_idx].samples : 0U;
+    out->total_bytes = total;
+}
+
+int ui_srv_rec_get_clip(uint32_t idx, struct ui_rec_clip_info *out) {
+    if (out == NULL || idx >= s_rec_count) {
+        return -1;
+    }
+    out->samples = s_rec_clips[idx].samples;
+    out->sec = (out->samples + UI_REC_RATE_HZ / 2U) / UI_REC_RATE_HZ;
+    out->mic = s_rec_clips[idx].mic;
+    return 0;
+}
+
+static uint32_t s_rec_last_render_ms;
+
+int ui_srv_rec_start(uint8_t mic) {
+    ui_srv_rec_stop();
+    if (s_rec_count >= UI_REC_MAX_CLIPS) {
+        return -1;
+    }
+    int16_t *buf = (int16_t *)UI_HEAP_ALLOC((size_t)UI_REC_MAX_SAMPLES * sizeof(int16_t));
+    if (buf == NULL) {
+        return AUDIO_ERR_NOMEM;
+    }
+    uint8_t m = (mic == 2U) ? 2U : 1U;
+    int rc = audio_pcm_rx_start((enum audio_mic)m);
+    if (rc != AUDIO_OK) {
+        UI_HEAP_FREE(buf);
+        return rc;
+    }
+    s_rec_buf = buf;
+    s_rec_pos = 0U;
+    s_rec_mic = m;
+    s_rec_active = 1U;
+    s_rec_last_render_ms = uptime_ms();
+    ui_request_anim();
+    return 0;
+}
+
+void ui_srv_rec_stop(void) {
+    if (s_rec_active) {
+        s_rec_active = 0U;
+        (void)audio_pcm_rx_stop();
+        if (s_rec_buf != NULL && s_rec_pos >= 800U && s_rec_count < UI_REC_MAX_CLIPS) {
+            s_rec_clips[s_rec_count].pcm = s_rec_buf;
+            s_rec_clips[s_rec_count].samples = s_rec_pos;
+            s_rec_clips[s_rec_count].mic = s_rec_mic;
+            s_rec_count++;
+        } else if (s_rec_buf != NULL) {
+            UI_HEAP_FREE(s_rec_buf);
+        }
+        s_rec_buf = NULL;
+        s_rec_pos = 0U;
+    }
+    if (s_rec_playing) {
+        s_rec_playing = 0U;
+        (void)audio_pcm_tx_stop();
+    }
+}
+
+int ui_srv_rec_play(uint32_t idx) {
+    ui_srv_rec_stop();
+    if (idx >= s_rec_count || s_rec_clips[idx].pcm == NULL || s_rec_clips[idx].samples == 0U) {
+        return -1;
+    }
+    s_play_idx = (uint8_t)idx;
+    s_play_pos = 0U;
+    uint32_t chunk = (s_rec_clips[idx].samples > 1024U) ? 1024U : s_rec_clips[idx].samples;
+    (void)audio_pcm_tx_write(s_rec_clips[idx].pcm, chunk);
+    s_play_pos = chunk;
+    int rc = audio_pcm_tx_start();
+    if (rc != AUDIO_OK) {
+        s_play_pos = 0U;
+        return rc;
+    }
+    s_rec_playing = 1U;
+    s_rec_last_render_ms = uptime_ms();
+    ui_request_anim();
+    return 0;
+}
+
+void ui_srv_rec_delete(uint32_t idx) {
+    if (idx >= s_rec_count) {
+        return;
+    }
+    if (s_rec_playing && s_play_idx == (uint8_t)idx) {
+        ui_srv_rec_stop();
+    }
+    rec_free_slot(idx);
+    for (uint32_t j = idx; j + 1U < s_rec_count; j++) {
+        s_rec_clips[j] = s_rec_clips[j + 1U];
+    }
+    s_rec_clips[s_rec_count - 1U].pcm = NULL;
+    s_rec_clips[s_rec_count - 1U].samples = 0U;
+    s_rec_clips[s_rec_count - 1U].mic = 0U;
+    s_rec_count--;
+}
+
+void ui_srv_rec_clear_all(void) {
+    ui_srv_rec_stop();
+    for (uint32_t i = 0U; i < UI_REC_MAX_CLIPS; i++) {
+        rec_free_slot(i);
+    }
+    s_rec_count = 0U;
+}
+
+void ui_srv_rec_pump(void) {
+    uint32_t now = uptime_ms();
+    if (s_rec_active && s_rec_buf != NULL) {
+        uint32_t rem = UI_REC_MAX_SAMPLES - s_rec_pos;
+        if (rem > 0U) {
+            uint32_t n = audio_pcm_rx_read(s_rec_buf + s_rec_pos, (rem > 1024U) ? 1024U : rem);
+            s_rec_pos += n;
+        }
+        if (s_rec_pos >= UI_REC_MAX_SAMPLES) {
+            ui_srv_rec_stop();
+            ui_request_render();
+        } else {
+            ui_request_anim();
+            /* Throttle LCD redraws to 4 Hz so 12 ms GRA DMA never starves 200 Hz DSP audio. */
+            if ((uint32_t)(now - s_rec_last_render_ms) >= 250U) {
+                s_rec_last_render_ms = now;
+                ui_request_render();
+            }
+        }
+    } else if (s_rec_playing) {
+        if (s_play_idx >= s_rec_count || s_rec_clips[s_play_idx].pcm == NULL) {
+            ui_srv_rec_stop();
+            ui_request_render();
+            return;
+        }
+        uint32_t len = s_rec_clips[s_play_idx].samples;
+        if (s_play_pos < len) {
+            uint32_t rem = len - s_play_pos;
+            uint32_t wrote = audio_pcm_tx_write(s_rec_clips[s_play_idx].pcm + s_play_pos,
+                                                (rem > 1024U) ? 1024U : rem);
+            s_play_pos += wrote;
+            ui_request_anim();
+        } else {
+            struct audio_state ast;
+            audio_get_state(&ast);
+            if (!ast.pcm_tx_active || ast.tx_buffered == 0U) {
+                ui_srv_rec_stop();
+                ui_request_render();
+                return;
+            }
+            ui_request_anim();
+        }
+        if ((uint32_t)(now - s_rec_last_render_ms) >= 250U) {
+            s_rec_last_render_ms = now;
+            ui_request_render();
+        }
+    }
+}
+
+/* ---------- On-die FM Radio Service ---------- */
+
+void ui_srv_fmr_get(struct ui_fmr_stats *out) {
+    if (out == NULL) {
+        return;
+    }
+    struct fmr_state st;
+    fmr_get_state(&st);
+    out->hw_present = st.hw_present;
+    out->powered = st.powered;
+    out->muted = st.muted;
+    out->speaker = st.speaker;
+    out->band = st.band;
+    out->hw_tuned = st.hw_tuned;
+    out->rssi = st.rssi;
+    out->freq_10khz = st.freq_10khz;
+    out->raw_id = st.raw_2fa8;
+}
+
+int ui_srv_fmr_set_power(int on) {
+    return fmr_set_power(on);
+}
+
+int ui_srv_fmr_set_freq(uint32_t freq_10khz) {
+    return fmr_set_freq(freq_10khz);
+}
+
+int ui_srv_fmr_seek(int dir) {
+    return fmr_seek(dir);
+}
+
+int ui_srv_fmr_set_mute(int mute) {
+    return fmr_set_mute(mute);
+}
+
+int ui_srv_fmr_set_speaker(int spk) {
+    return fmr_set_speaker(spk);
+}
+
+int ui_srv_fmr_set_band(uint8_t band) {
+    return fmr_set_band(band);
+}
+
+/* ---------- AR6005G Wi-Fi & IPv4 Network Service ---------- */
+
+static void ui_fmt_ip_u8(uint8_t v, char *buf, size_t cap, size_t *pos) {
+    char tmp[4];
+    size_t n = 0U;
+    if (v == 0U) {
+        tmp[n++] = '0';
+    } else {
+        while (v > 0U && n < 3U) {
+            tmp[n++] = (char)('0' + (v % 10U));
+            v = (uint8_t)(v / 10U);
+        }
+    }
+    while (n > 0U && *pos + 1U < cap) {
+        buf[(*pos)++] = tmp[--n];
+    }
+}
+
+void ui_srv_fmt_ip4(uint32_t ip, char *buf, size_t cap) {
+    if (buf == NULL || cap == 0U) {
+        return;
+    }
+    size_t pos = 0U;
+    for (int i = 3; i >= 0; i--) {
+        ui_fmt_ip_u8((uint8_t)((ip >> (i * 8)) & 0xFFU), buf, cap, &pos);
+        if (i > 0 && pos + 1U < cap) {
+            buf[pos++] = '.';
+        }
+    }
+    buf[pos] = '\0';
+}
+
+#ifndef CATFISHOS_HOST_TEST
+void ui_srv_wifi_get(struct ui_wifi_stats *out) {
+    if (out == NULL) {
+        return;
+    }
+    struct wifi_state wst;
+    struct net_state nst;
+    wifi_get_state(&wst);
+    net_get_state(&nst);
+    out->link_state = wst.link_state;
+    out->busy = wifi_svc_is_busy() ? 1U : 0U;
+    out->scanning = wst.scanning;
+    out->assoc_ok = wst.assoc_ok;
+    out->eapol_state = wst.eapol_state;
+    out->dhcp_state = nst.dhcp_state;
+    out->ping_ok = nst.last_ping_ok;
+    for (uint32_t i = 0U; i < 6U; i++) {
+        out->mac[i] = wst.mac_addr[i];
+    }
+    out->freq_mhz = wst.conn_freq_mhz;
+    out->rssi_dbm = wst.conn_rssi_dbm;
+    out->bss_count = wst.bss_count;
+    out->ip = nst.ip;
+    out->mask = nst.mask;
+    out->gw = nst.gw;
+    out->dns = nst.dns;
+    out->rx_pkts = nst.rx_ip;
+    out->tx_pkts = nst.tx_ip;
+    out->ping_rtt_ms = nst.last_ping_rtt_ms;
+    for (uint32_t i = 0U; i < 32U; i++) {
+        out->ssid[i] = wst.conn_ssid[i];
+        if (wst.conn_ssid[i] == '\0') {
+            break;
+        }
+    }
+    out->ssid[32] = '\0';
+}
+
+uint32_t ui_srv_wifi_get_bss(struct ui_wifi_bss *out, uint32_t max_entries) {
+    if (out == NULL || max_entries == 0U) {
+        return 0U;
+    }
+    static struct wifi_bss raw[WIFI_MAX_BSS];
+    uint32_t n = wifi_get_bss_list(raw, WIFI_MAX_BSS);
+    if (n > max_entries) {
+        n = max_entries;
+    }
+    for (uint32_t i = 0U; i < n; i++) {
+        for (uint32_t k = 0U; k < 32U; k++) {
+            out[i].ssid[k] = raw[i].ssid[k];
+            if (raw[i].ssid[k] == '\0') {
+                break;
+            }
+        }
+        out[i].ssid[32] = '\0';
+        for (uint32_t k = 0U; k < 6U; k++) {
+            out[i].bssid[k] = raw[i].bssid[k];
+        }
+        out[i].freq_mhz = raw[i].freq_mhz;
+        out[i].rssi_dbm = raw[i].rssi_dbm;
+        out[i].sec_flags = raw[i].sec_flags;
+        out[i].saved = wifi_svc_has_saved_cred(raw[i].ssid) ? 1U : 0U;
+    }
+    return n;
+}
+
+uint32_t ui_srv_wifi_get_saved(struct ui_wifi_saved *out, uint32_t max_entries) {
+    if (out == NULL || max_entries == 0U) {
+        return 0U;
+    }
+    char ssids[4][33];
+    uint8_t has_pass[4];
+    uint32_t cap = (max_entries < 4U) ? max_entries : 4U;
+    uint32_t n = wifi_svc_get_saved(ssids, has_pass, cap);
+    for (uint32_t i = 0U; i < n; i++) {
+        for (uint32_t k = 0U; k < 32U; k++) {
+            out[i].ssid[k] = ssids[i][k];
+            if (ssids[i][k] == '\0') {
+                break;
+            }
+        }
+        out[i].ssid[32] = '\0';
+        out[i].has_pass = has_pass[i];
+    }
+    return n;
+}
+
+int ui_srv_wifi_forget(const char *ssid) {
+    return wifi_svc_forget_cred(ssid);
+}
+
+int ui_srv_wifi_dhcp_renew(void) {
+    return wifi_svc_dhcp();
+}
+
+int ui_srv_wifi_set_power(int on) {
+    return on ? wifi_svc_boot(0U) : wifi_svc_off();
+}
+
+int ui_srv_wifi_scan(void) {
+    return wifi_svc_scan(NULL);
+}
+
+int ui_srv_wifi_connect(const char *ssid, const char *passphrase) {
+    return wifi_svc_connect(ssid, passphrase);
+}
+
+int ui_srv_wifi_disconnect(void) {
+    return wifi_svc_disconnect();
+}
+
+int ui_srv_wifi_ping_gw(void) {
+    struct net_state nst;
+    net_get_state(&nst);
+    if (nst.gw == 0U) {
+        return -1;
+    }
+    char sgw[16];
+    net_fmt_ip4(nst.gw, sgw, sizeof(sgw));
+    return wifi_svc_ping(sgw, 1U);
+}
+#else
+static struct ui_wifi_stats s_host_wifi;
+static struct ui_wifi_saved s_host_saved[4];
+static struct ui_wifi_bss   s_host_bss[2] = {
+    { "TP-Link_Guest_1A60", { 0xBE, 0x07, 0x1D, 0xBC, 0x1A, 0x5F }, 2422U, -58,
+      UI_WIFI_SEC_WPA2 | UI_WIFI_SEC_WPA3, 0U },
+    { "OpenLab",            { 0x02, 0x16, 0x78, 0x24, 0x0F, 0x38 }, 2447U, -72,
+      0U, 0U }
+};
+
+static int host_str_eq(const char *a, const char *b) {
+    size_t i = 0U;
+    while (a[i] != '\0' && b[i] != '\0') {
+        if (a[i] != b[i]) return 0;
+        i++;
+    }
+    return (a[i] == b[i]) ? 1 : 0;
+}
+
+void ui_srv_wifi_get(struct ui_wifi_stats *out) {
+    if (out != NULL) {
+        *out = s_host_wifi;
+    }
+}
+
+uint32_t ui_srv_wifi_get_bss(struct ui_wifi_bss *out, uint32_t max_entries) {
+    if (out == NULL || max_entries == 0U || s_host_wifi.link_state < 4U) {
+        return 0U;
+    }
+    uint32_t n = (max_entries < 2U) ? max_entries : 2U;
+    for (uint32_t i = 0U; i < n; i++) {
+        out[i] = s_host_bss[i];
+        out[i].saved = 0U;
+        for (uint32_t s = 0U; s < 4U; s++) {
+            if (s_host_saved[s].ssid[0] != '\0' &&
+                s_host_saved[s].has_pass &&
+                host_str_eq(s_host_saved[s].ssid, out[i].ssid)) {
+                out[i].saved = 1U;
+                break;
+            }
+        }
+    }
+    return n;
+}
+
+uint32_t ui_srv_wifi_get_saved(struct ui_wifi_saved *out, uint32_t max_entries) {
+    if (out == NULL || max_entries == 0U) {
+        return 0U;
+    }
+    uint32_t n = 0U;
+    for (uint32_t i = 0U; i < 4U && n < max_entries; i++) {
+        if (s_host_saved[i].ssid[0] != '\0') {
+            out[n++] = s_host_saved[i];
+        }
+    }
+    return n;
+}
+
+int ui_srv_wifi_forget(const char *ssid) {
+    if (ssid == NULL || ssid[0] == '\0') {
+        return -1;
+    }
+    for (uint32_t i = 0U; i < 4U; i++) {
+        if (s_host_saved[i].ssid[0] != '\0' && host_str_eq(s_host_saved[i].ssid, ssid)) {
+            s_host_saved[i].ssid[0] = '\0';
+            s_host_saved[i].has_pass = 0U;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int ui_srv_wifi_dhcp_renew(void) {
+    if (s_host_wifi.link_state != 7U) {
+        return -1;
+    }
+    s_host_wifi.ip = 0xC0A80064U;
+    s_host_wifi.mask = 0xFFFFFF00U;
+    s_host_wifi.gw = 0xC0A80001U;
+    s_host_wifi.dns = 0xC0A80001U;
+    s_host_wifi.dhcp_state = 3U;
+    return 0;
+}
+
+int ui_srv_wifi_set_power(int on) {
+    if (on) {
+        s_host_wifi.link_state = 4U;
+        s_host_wifi.bss_count = 2U;
+        s_host_wifi.mac[0] = 0x00U; s_host_wifi.mac[1] = 0x03U; s_host_wifi.mac[2] = 0x7FU;
+        s_host_wifi.mac[3] = 0x05U; s_host_wifi.mac[4] = 0xC0U; s_host_wifi.mac[5] = 0x06U;
+    } else {
+        s_host_wifi.link_state = 0U;
+        s_host_wifi.bss_count = 0U;
+        s_host_wifi.ip = 0U;
+        s_host_wifi.gw = 0U;
+        s_host_wifi.dhcp_state = 0U;
+        s_host_wifi.ssid[0] = '\0';
+    }
+    return 0;
+}
+
+int ui_srv_wifi_scan(void) {
+    if (s_host_wifi.link_state < 4U) {
+        return -1;
+    }
+    s_host_wifi.bss_count = 2U;
+    return 0;
+}
+
+int ui_srv_wifi_connect(const char *ssid, const char *passphrase) {
+    if (ssid == NULL || ssid[0] == '\0' || s_host_wifi.link_state < 4U) {
+        return -1;
+    }
+    if (passphrase != NULL) {
+        size_t n = 0U;
+        while (passphrase[n] != '\0') {
+            n++;
+        }
+        if (n < 8U) {
+            return -1;
+        }
+    }
+    size_t i = 0U;
+    while (ssid[i] != '\0' && i < 32U) {
+        s_host_wifi.ssid[i] = ssid[i];
+        i++;
+    }
+    s_host_wifi.ssid[i] = '\0';
+    int slot = -1;
+    for (int s = 0; s < 4; s++) {
+        if (s_host_saved[s].ssid[0] != '\0' && host_str_eq(s_host_saved[s].ssid, ssid)) {
+            slot = s;
+            break;
+        }
+        if (s_host_saved[s].ssid[0] == '\0' && slot < 0) {
+            slot = s;
+        }
+    }
+    if (slot >= 0) {
+        for (size_t k = 0U; k <= i; k++) {
+            s_host_saved[slot].ssid[k] = s_host_wifi.ssid[k];
+        }
+        s_host_saved[slot].has_pass = (passphrase != NULL) ? 1U : 0U;
+    }
+    s_host_wifi.link_state = 7U;
+    s_host_wifi.assoc_ok = 1U;
+    s_host_wifi.eapol_state = 3U;
+    s_host_wifi.freq_mhz = 2422U;
+    s_host_wifi.rssi_dbm = -58;
+    s_host_wifi.ip = 0xC0A80064U;
+    s_host_wifi.mask = 0xFFFFFF00U;
+    s_host_wifi.gw = 0xC0A80001U;
+    s_host_wifi.dns = 0xC0A80001U;
+    s_host_wifi.dhcp_state = 3U;
+    return 0;
+}
+
+int ui_srv_wifi_disconnect(void) {
+    s_host_wifi.link_state = 4U;
+    s_host_wifi.ip = 0U;
+    s_host_wifi.gw = 0U;
+    s_host_wifi.dhcp_state = 0U;
+    s_host_wifi.ssid[0] = '\0';
+    return 0;
+}
+
+int ui_srv_wifi_ping_gw(void) {
+    if (s_host_wifi.gw == 0U) {
+        return -1;
+    }
+    s_host_wifi.ping_ok = 1U;
+    s_host_wifi.ping_rtt_ms = 12U;
+    return 0;
+}
+#endif

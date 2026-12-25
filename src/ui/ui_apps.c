@@ -18,6 +18,8 @@ static const struct app_reg_entry s_app_reg[] = {
     { &g_app_console,  UI_SCR_CONSOLE },
     { &g_app_calc,     UI_SCR_CALC },
     { &g_app_touch,    UI_SCR_TOUCH },
+    { &g_app_recorder, UI_SCR_RECORDER },
+    { &g_app_fmradio,  UI_SCR_FMRADIO },
 };
 
 #define APP_REG_COUNT ((uint32_t)(sizeof(s_app_reg) / sizeof(s_app_reg[0])))

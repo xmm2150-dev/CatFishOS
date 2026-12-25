@@ -63,15 +63,6 @@ enum ui_screen_cmd {
     UI_CMD_CLOCK_OPEN_SW   = 3
 };
 
-enum ui_wallpaper_id {
-    UI_WP_AUTO = 0,
-    UI_WP_NEXUS,
-    UI_WP_HOLO,
-    UI_WP_AMBER,
-    UI_WP_GRID,
-    UI_WP_COUNT
-};
-
 struct ui_theme {
     const char *name;
     uint16_t    accent;
@@ -255,9 +246,11 @@ void     ui_srv_set_charging(int enable);
 void     ui_srv_set_auto_dim_ms(uint32_t ms);
 void     ui_srv_set_auto_sleep_ms(uint32_t ms);
 void     ui_srv_set_dvfs_sched(int on);
-enum ui_wallpaper_id ui_srv_get_wallpaper(void);
-void     ui_srv_set_wallpaper(enum ui_wallpaper_id wp);
-const char *ui_srv_wallpaper_name(enum ui_wallpaper_id wp);
+uint32_t    ui_srv_wallpaper_count(void);
+uint32_t    ui_srv_get_wallpaper(void);
+void        ui_srv_set_wallpaper(uint32_t idx);
+const char *ui_srv_wallpaper_name(uint32_t idx);
+const char *ui_srv_wallpaper_license(uint32_t idx);
 void     ui_srv_open_wallpaper_picker(void);
 void     ui_srv_open_settings_page(int page_id);
 uint32_t ui_srv_get_bat_history(struct ui_bat_sample *out, uint32_t max,
@@ -283,6 +276,115 @@ int      ui_srv_audio_set_mute(int mute);
 int      ui_srv_audio_beep(void);
 int      ui_srv_audio_mic_toggle(uint8_t mic);
 int      ui_srv_audio_set_loopback(int enable);
+const char *ui_srv_audio_err_str(int rc);
+
+/* RAM-backed voice recorder service (heap PCM clips, 0 B in 512 KiB image) */
+#define UI_REC_MAX_CLIPS   4U
+#define UI_REC_MAX_SEC     30U
+#define UI_REC_RATE_HZ     8000U
+#define UI_REC_MAX_SAMPLES (UI_REC_MAX_SEC * UI_REC_RATE_HZ)
+
+struct ui_rec_clip_info {
+    uint32_t samples;
+    uint32_t sec;
+    uint8_t  mic;
+};
+
+struct ui_rec_state {
+    uint8_t  recording;
+    uint8_t  playing;
+    uint8_t  mic;
+    uint8_t  clip_count;
+    uint32_t cur_samples;
+    uint32_t play_pos;
+    uint32_t play_len;
+    uint32_t total_bytes;
+};
+
+void     ui_srv_rec_get_state(struct ui_rec_state *out);
+int      ui_srv_rec_get_clip(uint32_t idx, struct ui_rec_clip_info *out);
+int      ui_srv_rec_start(uint8_t mic);
+void     ui_srv_rec_stop(void);
+int      ui_srv_rec_play(uint32_t idx);
+void     ui_srv_rec_delete(uint32_t idx);
+void     ui_srv_rec_clear_all(void);
+void     ui_srv_rec_pump(void);
+
+/* On-die X-GOLD 215 FM Radio (0xE1600000) service */
+struct ui_fmr_stats {
+    uint8_t  hw_present;
+    uint8_t  powered;
+    uint8_t  muted;
+    uint8_t  speaker;
+    uint8_t  band;
+    uint8_t  hw_tuned;
+    uint8_t  rssi;
+    uint32_t freq_10khz;
+    uint32_t raw_id;
+};
+
+void ui_srv_fmr_get(struct ui_fmr_stats *out);
+int  ui_srv_fmr_set_power(int on);
+int  ui_srv_fmr_set_freq(uint32_t freq_10khz);
+int  ui_srv_fmr_seek(int dir);
+int  ui_srv_fmr_set_mute(int mute);
+int  ui_srv_fmr_set_speaker(int spk);
+int  ui_srv_fmr_set_band(uint8_t band);
+
+/* AR6005G Wi-Fi & IPv4 network service */
+#define UI_WIFI_MAX_BSS   16U
+#define UI_WIFI_SEC_PRIV  (1U << 0)
+#define UI_WIFI_SEC_WPA   (1U << 1)
+#define UI_WIFI_SEC_WPA2  (1U << 2)
+#define UI_WIFI_SEC_WPA3  (1U << 3)
+
+struct ui_wifi_stats {
+    uint8_t  link_state; /* 0=OFF, 4=READY, 5=SCANNING, 6=CONNECTING, 7=CONNECTED */
+    uint8_t  busy;
+    uint8_t  scanning;
+    uint8_t  assoc_ok;
+    uint8_t  eapol_state;
+    uint8_t  dhcp_state; /* 0=IDLE, 1=DISC, 2=REQ, 3=BOUND, 4=FAIL */
+    uint8_t  ping_ok;
+    uint8_t  mac[6];
+    uint16_t freq_mhz;
+    int16_t  rssi_dbm;
+    uint32_t bss_count;
+    uint32_t ip;
+    uint32_t mask;
+    uint32_t gw;
+    uint32_t dns;
+    uint32_t rx_pkts;
+    uint32_t tx_pkts;
+    uint32_t ping_rtt_ms;
+    char     ssid[33];
+};
+
+struct ui_wifi_bss {
+    char     ssid[33];
+    uint8_t  bssid[6];
+    uint16_t freq_mhz;
+    int16_t  rssi_dbm;
+    uint8_t  sec_flags;
+    uint8_t  saved;
+};
+
+struct ui_wifi_saved {
+    char    ssid[33];
+    uint8_t has_pass;
+};
+
+void     ui_srv_wifi_get(struct ui_wifi_stats *out);
+uint32_t ui_srv_wifi_get_bss(struct ui_wifi_bss *out, uint32_t max_entries);
+uint32_t ui_srv_wifi_get_saved(struct ui_wifi_saved *out, uint32_t max_entries);
+int      ui_srv_wifi_forget(const char *ssid);
+int      ui_srv_wifi_set_power(int on);
+int      ui_srv_wifi_scan(void);
+int      ui_srv_wifi_connect(const char *ssid, const char *passphrase);
+int      ui_srv_wifi_disconnect(void);
+int      ui_srv_wifi_dhcp_renew(void);
+int      ui_srv_wifi_ping_gw(void);
+void     ui_srv_fmt_ip4(uint32_t ip, char *buf, size_t cap);
 
 /* Application Lifecycle & Compositor Services */
 const struct ui_theme *ui_theme_cur(void);

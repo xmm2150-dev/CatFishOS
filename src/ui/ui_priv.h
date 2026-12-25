@@ -36,6 +36,8 @@ enum ui_screen {
     UI_SCR_CONSOLE,
     UI_SCR_CALC,
     UI_SCR_TOUCH,
+    UI_SCR_RECORDER,
+    UI_SCR_FMRADIO,
     UI_SCR_RECENTS,
     UI_SCR_LOCK,
     UI_SCR_WALLPAPER,
@@ -70,15 +72,33 @@ extern const struct ui_app_manifest g_app_sysmon;
 extern const struct ui_app_manifest g_app_console;
 extern const struct ui_app_manifest g_app_calc;
 extern const struct ui_app_manifest g_app_touch;
+extern const struct ui_app_manifest g_app_recorder;
+extern const struct ui_app_manifest g_app_fmradio;
 
 const struct ui_screen_ops *ui_get_screen_ops(enum ui_screen scr);
+
+/* Photo wallpaper asset (4-color BC1, 0.5 B/px; scaled aspect-fill to any LCD) */
+struct ui_wallpaper_photo {
+    const char    *name;
+    const char    *short_name;
+    const char    *license;
+    uint16_t       width;
+    uint16_t       height;
+    uint16_t       swatch;
+    const uint8_t *bc1;
+};
+
+extern const struct ui_wallpaper_photo g_ui_wallpapers[];
+extern const uint32_t                  g_ui_wallpaper_count;
 
 /* Internal OS Compositor / SystemUI services */
 struct gfx_ctx *ui_ctx(void);
 void            ui_draw_wallpaper_band(int16_t y0, int16_t y1);
-void            ui_render_wallpaper_id_to(struct gfx_ctx *ctx, enum ui_wallpaper_id wp);
+void            ui_render_wallpaper_id_to(struct gfx_ctx *ctx, uint32_t idx);
+void            ui_draw_wallpaper_thumb(struct gfx_ctx *ctx, int16_t x, int16_t y,
+                                        int16_t w, int16_t h, uint32_t idx);
+const char     *ui_wallpaper_short_name(uint32_t idx);
 void            ui_wallpaper_init_fb(uint16_t *fb);
-void            ui_wallpaper_on_theme_change(void);
 void            ui_render_all(void);
 void            ui_sync_anim_timer(void);
 void            ui_invalidate_status_clock(void);

@@ -76,6 +76,7 @@ struct audio_state {
     uint8_t  pcm_tx_active;
     uint8_t  pcm_rx_active;
     uint8_t  loopback;
+    uint8_t  fm_bypass;     /* 1 = analog FM-radio bypass (cmd20 w6 |= 0x0100) */
     uint16_t chip_rev;
     uint16_t dsp_id;
     uint16_t dsp_ver;
@@ -134,6 +135,8 @@ int audio_set_mic(enum audio_mic mic);
 int audio_set_volume(uint8_t pct);
 int audio_set_mic_gain(uint8_t pct);
 int audio_set_mute(int mute);
+int audio_set_fm_bypass(int enable);
+int audio_set_fm_cmd23_w4(uint16_t w4);
 
 /* Hardware DSP single/dual tone generator (uses DSP tone_buf 0xE330180A + cmd 41/42). */
 int audio_tone_start(uint16_t freq_hz, uint16_t freq2_hz,

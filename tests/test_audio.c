@@ -552,6 +552,12 @@ int main(void) {
     assert(audio_set_loopback(0) == AUDIO_OK);
     audio_get_debug(&adbg);
     assert(adbg.cmd28[0] == 0U && adbg.cmd28[1] == 0U && adbg.cmd32[0] == 1U);
+    assert(audio_set_fm_bypass(1) == AUDIO_OK);
+    audio_get_debug(&adbg);
+    assert((adbg.cmd20[6] & 0x0100U) != 0U &&
+           adbg.cmd28[0] == 1U && adbg.cmd28[8] == 0x7FFFU &&
+           g_dsp_last_cmd33[0] == 0x2000U && g_dsp_last_cmd33[1] == 7915U);
+    assert(audio_set_fm_bypass(0) == AUDIO_OK);
     audio_stop_all();
     audio_get_debug(&adbg);
     assert(adbg.dsp_audio_en == 0U && adbg.cmd28[0] == 0U && adbg.cmd32[0] == 0U &&
@@ -579,7 +585,9 @@ int main(void) {
     audio_get_state(&st);
     assert(st.tx_frames == tx0 + 1U && st.rx_frames == rx0);
     audio_dsp_irq_handler(DSP_ICU_BASE + 7U);
-    assert(g_evt_pcm_tx == 1U && g_evt_pcm_rx == 1U);
+    assert(g_evt_pcm_tx == 1U && g_evt_pcm_rx == 0U);
+    audio_get_state(&st);
+    assert(st.tx_frames == tx0 + 1U && st.rx_frames == rx0 + 1U);
     audio_handle_event(AUDIO_EVT_PCM_RX);
     audio_get_state(&st);
     assert(st.tx_frames == tx0 + 1U && st.rx_frames == rx0 + 1U);

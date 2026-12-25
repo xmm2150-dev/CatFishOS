@@ -92,6 +92,7 @@ extern const uint16_t g_audio_dsp_v3_init_tbl[DSP_FILTER_TBL_WORDS];
 #define DSP_CMD_MIX_INIT      40U
 #define DSP_CMD_TONE_START    41U
 #define DSP_CMD_TONE_STOP     42U
+#define DSP_CMD_FILTER_GAIN   48U
 #define DSP_CMD_PATH_TONE     52U
 #define DSP_CMD_PCM_CFG       58U
 #define DSP_CMD_PCM_CTRL      59U

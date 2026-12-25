@@ -43,6 +43,7 @@ static struct {
     struct audio_state st;
     struct audio_debug dbg;
     uint8_t  rate_active;
+    uint16_t fm_cmd23_w4; /* Stock sub_4014F9F0 / cmd 23[4] per-channel FM value (0 = default) */
     uint16_t pcm_cfg_words[6];
     volatile uint32_t pcm_irqs;
     volatile uint32_t isr_dsp_irqs;
@@ -533,15 +534,28 @@ static int dsp_send_cmd(uint16_t cmd, const uint16_t *args, uint32_t n_args) {
         return AUDIO_ERR_STATE;
     }
 
+    uint32_t d2a = rd32(DSP_D2A_STAT);
     uint32_t slot;
     if (cmd == DSP_CMD_BOOT_INFO || cmd == DSP_CMD_INIT_2 ||
         cmd == DSP_CMD_INIT_5 || cmd == DSP_CMD_EQ_COEF) {
         /* Boot/init mailbox commands use Slot 0/1 (CODE FUN_40146B6C) */
-        slot = ((rd32(DSP_D2A_STAT) & 1U) != 0U) ? 1U : 0U;
+        if ((d2a & 3U) == 3U) {
+            s_aud.st.cmd_errors++;
+            s_aud.st.last_d2a_stat = d2a;
+            return AUDIO_ERR_TIMEOUT;
+        }
+        slot = ((d2a & 1U) != 0U) ? 1U : 0U;
     } else {
-        /* Runtime AFE/Tone/PCM commands use Slot 2 (CODE FUN_40146A88) */
-        slot = ((rd32(DSP_D2A_STAT) & 4U) == 0U) ? 2U
-             : (((rd32(DSP_D2A_STAT) & 1U) == 0U) ? 0U : 1U);
+        /* Runtime AFE/Tone/PCM commands use Slot 2 (CODE FUN_40146A88).
+         * Fast-fail if all 3 slots are busy so a hung DSP never stalls the UI
+         * for 400 ms per command or gets its busy slot overwritten. */
+        if ((d2a & 7U) == 7U) {
+            s_aud.st.cmd_errors++;
+            s_aud.st.last_d2a_stat = d2a;
+            return AUDIO_ERR_TIMEOUT;
+        }
+        slot = ((d2a & 4U) == 0U) ? 2U
+             : (((d2a & 1U) == 0U) ? 0U : 1U);
     }
     uint32_t base = (slot == 0U) ? DSP_SLOT0_BASE
                   : ((slot == 1U) ? DSP_SLOT1_BASE : DSP_SLOT2_BASE);
@@ -557,6 +571,7 @@ static int dsp_send_cmd(uint16_t cmd, const uint16_t *args, uint32_t n_args) {
     int rc = dsp_wait_slot_idle(slot, cmd);
     if (rc != AUDIO_OK) {
         s_aud.st.cmd_errors++;
+        s_aud.st.last_d2a_stat = rd32(DSP_D2A_STAT);
     }
     return rc;
 }
@@ -668,11 +683,20 @@ static int dsp_afe_apply_mixers_and_gains(const uint16_t cmd23[9],
      * AND DSP-native mic loopback across SPK/RCV/HS (0..0x1FEC <= Q13 unity 0x2000).
      * Keep cmd 34[2] and cmd 33[0..1] at unity 0x2000 to avoid double-squaring the curve. */
     uint16_t dac_gain = rx_on ? (uint16_t)(dl_gain >> 1) : 0U;
-    uint16_t adc_gain = mic_on ? 0x2000U : 0U;
+    uint16_t adc_gain0 = (mic_on || s_aud.st.fm_bypass) ? 0x2000U : 0U;
+    uint16_t adc_gain1 = s_aud.st.fm_bypass ? 7915U : (mic_on ? 0x2000U : 0U);
     uint16_t active33[16] = {
-        adc_gain, adc_gain, dac_gain, dac_gain, 0x2000U, 0U, 0x2000U, 0U,
+        adc_gain0, adc_gain1, dac_gain, dac_gain, 0x2000U, 0U, 0x2000U, 0U,
         0x2000U, 0U, 0x2000U, 0U, 0x2000U, 0U, 0x2000U, 0U
     };
+    if (s_aud.st.fm_bypass != 0U) {
+        /* CODE sub_4011394C: cmd 48 (15 words, w[0]=0x7FFF) enables FM DSP path. */
+        uint16_t fm48[15];
+        memset(fm48, 0, sizeof(fm48));
+        fm48[0] = 0x7FFFU;
+        rc = dsp_send_cmd(DSP_CMD_FILTER_GAIN, fm48, 15U);
+        if (rc != AUDIO_OK) return rc;
+    }
     rc = dsp_send_cmd(DSP_CMD_GAIN_BLK1, active33, 16U);
     if (rc != AUDIO_OK) return rc;
     rc = dsp_send_cmd(DSP_CMD_GAIN_BLK2, cmd34, 8U);
@@ -691,9 +715,11 @@ static int dsp_apply_afe(void) {
     uint16_t cmd23[9];
     int want_pa = (s_aud.st.route == AUDIO_ROUTE_HS && !s_aud.st.muted &&
                    s_aud.st.volume > 0U &&
-                   (s_aud.st.tone_active || s_aud.st.pcm_tx_active || s_aud.st.loopback));
+                   (s_aud.st.tone_active || s_aud.st.pcm_tx_active ||
+                    s_aud.st.loopback || s_aud.st.fm_bypass));
     int want_ldo = (s_aud.st.tone_active || s_aud.st.pcm_tx_active ||
-                    s_aud.st.pcm_rx_active || s_aud.st.loopback);
+                    s_aud.st.pcm_rx_active || s_aud.st.loopback ||
+                    s_aud.st.fm_bypass);
     aud_notify(AUDIO_EVT_SYNC, want_ldo ? 1U : 0U);
 
     audio_hw_pmu_ldo_set(want_ldo);
@@ -716,6 +742,14 @@ static int dsp_apply_afe(void) {
                           (enum audio_mic)s_aud.st.mic,
                           s_aud.st.volume, s_aud.st.mic_gain, s_aud.st.muted,
                           cmd20, cmd23);
+    if (s_aud.st.fm_bypass != 0U) {
+        /* CODE sub_40101E78 0x401022FC..0x40102320: analog FM-radio bypass bit. */
+        cmd20[6] |= 0x0100U;
+        if (s_aud.fm_cmd23_w4 != 0U) {
+            /* CODE sub_4014F9F0 -> sub_40148C3A: per-channel FM cmd 23[4] value. */
+            cmd23[4] = s_aud.fm_cmd23_w4;
+        }
+    }
     /* CODE sub_40101304 / sub_40101E78: cmd20[0]=3 on 0->1 AFE power-up, then 2 on updates. */
     if (cmd20[0] != 0U && !was_active) {
         cmd20[0] = 3U;
@@ -725,13 +759,18 @@ static int dsp_apply_afe(void) {
     uint16_t cmd32[11];
     memset(cmd28, 0, sizeof(cmd28));
     memset(cmd32, 0, sizeof(cmd32));
-    if (rx_on && (s_aud.st.tone_active || tx_stream || s_aud.st.loopback)) {
+    if (rx_on && (s_aud.st.tone_active || tx_stream || s_aud.st.loopback ||
+                  s_aud.st.fm_bypass)) {
         cmd28[0] = 1U;
         if (s_aud.st.tone_active) {
             cmd28[9] = 0x7FFFU; /* src 5 Tone -> dest 0 AFE DAC */
         }
         if (tx_stream) {
             cmd28[6] = 0x7FFFU; /* src 6 PCM TX -> dest 0 AFE DAC */
+        }
+        if (s_aud.st.fm_bypass) {
+            /* CODE sub_4011394C (0x60997DC8 + 0x10): FM radio input -> dest 0 AFE DAC */
+            cmd28[8] = 0x7FFFU;
         }
         if (s_aud.st.loopback && mic_on) {
             /* DSP-native direct MIC -> DAC bypass (cmd 27/28/76 w[1]=0x7FFF, src 0 AFE MIC):
@@ -881,18 +920,22 @@ static void pump_pcm_tx_frame(void) {
         dsp_write_pcm_tx_buf(frame, AUDIO_PCM_FRAME_SAMPLES);
         /* CODE sub_401EE99C -> sub_401EF548(0, 2) -> cmd 58 w0=2 pushes TX frame */
         static const uint16_t ack_tx[6] = { 2U, 0U, 0U, 0U, 0U, 0U };
-        (void)dsp_send_cmd(DSP_CMD_PCM_CFG, ack_tx, 6U);
+        if (dsp_send_cmd(DSP_CMD_PCM_CFG, ack_tx, 6U) != AUDIO_OK) {
+            s_aud.st.pcm_tx_active = 0U;
+            aud_notify(AUDIO_EVT_SYNC, 0U);
+        }
     }
     s_aud.st.tx_frames++;
 }
 
-static void pump_pcm_rx_frame(void) {
+static void isr_capture_rx_frame(void) {
     if (!s_aud.st.pcm_rx_active && !s_aud.st.loopback) {
         return;
     }
     int16_t frame[AUDIO_PCM_FRAME_SAMPLES];
     if (s_aud.st.dsp_booted) {
-        /* CODE sub_401ED370 / sub_401EE3B0: 0xE330274A holds sample count at DSP_PCM_RX_BUF */
+        /* CODE sub_401ED370 / sub_401EE3B0: read sample count at 0xE330274A
+         * immediately in ISR before the next 5 ms DSP frame overwrites DSP_PCM_RX_BUF. */
         uint16_t cnt = rd16(DSP_PCM_STAT_REG);
         uint32_t n = (cnt >= 1U && cnt <= AUDIO_PCM_FRAME_SAMPLES)
                    ? (uint32_t)cnt
@@ -919,6 +962,16 @@ static void pump_pcm_rx_frame(void) {
                               frame, AUDIO_PCM_FRAME_SAMPLES, 1);
     }
     s_aud.st.rx_frames++;
+}
+
+static void pump_pcm_rx_frame(void) {
+    /* When DSP_INT7 is active, isr_capture_rx_frame() already drains DSP_PCM_RX_BUF
+     * directly in ISR so LCD DMA never drops/duplicates frames. Keep this path only
+     * for the timer fallback and host unit tests (pcm_irqs == 0). */
+    if (s_aud.pcm_irqs != 0U) {
+        return;
+    }
+    isr_capture_rx_frame();
 }
 
 void audio_set_ops(const struct audio_ops *ops) {
@@ -1090,6 +1143,7 @@ static int audio_prepare_hw(void) {
     s_aud.st.mic_gain = 70U;
     s_aud.st.chip_rev = (uint16_t)(rd32(SCU_CHIP_REV) & 0xFFFFU);
 
+    audio_hw_clocks_enable();
     audio_hw_headset_pa_set(0);
     return AUDIO_OK;
 }
@@ -1129,12 +1183,18 @@ int audio_init_nand(void) {
     return rc;
 }
 
+static int audio_is_idle(void) {
+    return (!s_aud.st.afe_active && !s_aud.st.tone_active &&
+            !s_aud.st.pcm_tx_active && !s_aud.st.pcm_rx_active &&
+            !s_aud.st.loopback && !s_aud.st.fm_bypass);
+}
+
 int audio_set_route(enum audio_route route) {
     if ((uint32_t)route > (uint32_t)AUDIO_ROUTE_HS) {
         return AUDIO_ERR_INVAL;
     }
     s_aud.st.route = (uint8_t)route;
-    return dsp_apply_afe();
+    return audio_is_idle() ? AUDIO_OK : dsp_apply_afe();
 }
 
 int audio_set_mic(enum audio_mic mic) {
@@ -1142,7 +1202,7 @@ int audio_set_mic(enum audio_mic mic) {
         return AUDIO_ERR_INVAL;
     }
     s_aud.st.mic = (uint8_t)mic;
-    return dsp_apply_afe();
+    return audio_is_idle() ? AUDIO_OK : dsp_apply_afe();
 }
 
 int audio_set_volume(uint8_t pct) {
@@ -1150,7 +1210,7 @@ int audio_set_volume(uint8_t pct) {
         pct = 100U;
     }
     s_aud.st.volume = pct;
-    return dsp_apply_afe();
+    return audio_is_idle() ? AUDIO_OK : dsp_apply_afe();
 }
 
 int audio_set_mic_gain(uint8_t pct) {
@@ -1158,12 +1218,39 @@ int audio_set_mic_gain(uint8_t pct) {
         pct = 100U;
     }
     s_aud.st.mic_gain = pct;
-    return dsp_apply_afe();
+    return audio_is_idle() ? AUDIO_OK : dsp_apply_afe();
 }
 
 int audio_set_mute(int mute) {
     s_aud.st.muted = mute ? 1U : 0U;
+    return audio_is_idle() ? AUDIO_OK : dsp_apply_afe();
+}
+
+int audio_set_fm_bypass(int enable) {
+    if (!s_aud.st.dsp_booted) {
+        return AUDIO_ERR_STATE;
+    }
+    s_aud.st.fm_bypass = enable ? 1U : 0U;
+    if (!enable) {
+        s_aud.fm_cmd23_w4 = 0U;
+    }
     return dsp_apply_afe();
+}
+
+int audio_set_fm_cmd23_w4(uint16_t w4) {
+    s_aud.fm_cmd23_w4 = w4;
+    if (!s_aud.st.dsp_booted || !s_aud.st.fm_bypass || !s_aud.st.afe_active) {
+        return AUDIO_OK;
+    }
+    uint16_t cmd23[9];
+    memcpy(cmd23, s_aud.dbg.cmd23, sizeof(cmd23));
+    if (w4 != 0U) {
+        cmd23[4] = w4;
+    } else {
+        cmd23[4] = (uint16_t)((s_aud.st.volume >= 100U) ? 150U : (50U + (uint32_t)s_aud.st.volume));
+    }
+    memcpy(s_aud.dbg.cmd23, cmd23, sizeof(cmd23));
+    return dsp_send_cmd(DSP_CMD_AFE_GAIN, cmd23, 9U);
 }
 
 int audio_tone_start(uint16_t freq_hz, uint16_t freq2_hz,
@@ -1280,6 +1367,8 @@ int audio_pcm_tx_start(void) {
 
 int audio_pcm_tx_stop(void) {
     s_aud.st.pcm_tx_active = 0U;
+    s_aud.tx_head = 0U;
+    s_aud.tx_tail = 0U;
     if (s_aud.st.dsp_booted) {
         /* Stop DSP PCM TX stream (CODE cmd 58 sub_401EF9EC -> sub_401EF548(0,0) -> {0,0,0,0,0,0}) */
         uint16_t cfg[6] = { 0U, 0U, 0U, 0U, 0U, 0U };
@@ -1328,8 +1417,10 @@ int audio_pcm_rx_start(enum audio_mic mic) {
     s_aud.st.mic = (uint8_t)mic;
     s_aud.st.pcm_rx_active = 1U;
     s_aud.pcm_irqs = 0U;
+    uint32_t flags = irq_save();
     s_aud.rx_head = 0U;
     s_aud.rx_tail = 0U;
+    irq_restore(flags);
     audio_reset_mic_meter();
 
     int rc = dsp_apply_afe();
@@ -1365,9 +1456,12 @@ uint32_t audio_pcm_rx_read(int16_t *out, uint32_t max_samples) {
     if (out == NULL || max_samples == 0U || s_aud.rx_ring == NULL) {
         return 0U;
     }
-    return audio_ring_pop(s_aud.rx_ring, AUDIO_RX_RING_SAMPLES,
-                          s_aud.rx_head, &s_aud.rx_tail,
-                          out, max_samples);
+    uint32_t flags = irq_save();
+    uint32_t got = audio_ring_pop(s_aud.rx_ring, AUDIO_RX_RING_SAMPLES,
+                                  s_aud.rx_head, &s_aud.rx_tail,
+                                  out, max_samples);
+    irq_restore(flags);
+    return got;
 }
 
 int audio_set_loopback(int enable) {
@@ -1401,6 +1495,7 @@ void audio_reset_mic_meter(void) {
 
 void audio_stop_all(void) {
     s_aud.st.loopback = 0U;
+    s_aud.st.fm_bypass = 0U;
     s_aud.st.tone_active = 0U;
     s_aud.st.tone_ms_left = 0U;
     s_aud.st.pcm_tx_active = 0U;
@@ -1481,9 +1576,10 @@ void audio_dsp_irq_handler(uint32_t icu_src) {
         s_aud.pcm_irqs++;
         aud_notify(AUDIO_EVT_PCM_TX, dsp_int);
     } else if (dsp_int == 7U && (s_aud.st.pcm_rx_active || s_aud.st.loopback)) {
-        /* ROM P:0x7885 (0x0080): PCM RX ready (200 Hz) */
+        /* ROM P:0x7885 (0x0080): PCM RX ready (200 Hz). Capture directly in ISR so
+         * blocking LCD DMA never causes frame overwrites/crackles. */
         s_aud.pcm_irqs++;
-        aud_notify(AUDIO_EVT_PCM_RX, dsp_int);
+        isr_capture_rx_frame();
     }
 }
 

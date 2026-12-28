@@ -193,6 +193,15 @@ int shell_cmd_sd(int argc, char *argv[]) {
     if (str_eq(argv[1], "init")) {
         sd_set_pinmux(1);
         int rc = sd_init();
+        if (rc == SD_OK) {
+            (void)sd_set_bus_width(4U);
+            (void)sd_set_dma_mode(1);
+            (void)sd_set_acmd12_mode(1);
+            (void)sd_set_irq_mode(1);
+            if (sd_set_high_speed(1) != SD_OK) {
+                (void)sd_set_clk_hz(24000000U);
+            }
+        }
         klogf("[SD] init rc=%d\n", rc);
         sd_print_info();
         return rc;

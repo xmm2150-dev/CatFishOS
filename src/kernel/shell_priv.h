@@ -110,6 +110,7 @@ int shell_cmd_bt(int argc, char *argv[]);
 #endif
 #if CATFISHOS_CONFIG_SD
 int shell_cmd_sd(int argc, char *argv[]);
+int shell_cmd_fs(int argc, char *argv[]);
 #endif
 
 #endif /* CATFISHOS_SHELL_PRIV_H */

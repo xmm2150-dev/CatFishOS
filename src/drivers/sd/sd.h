@@ -1,10 +1,9 @@
 /*
  * sd.h - Standard SDHCI host controller driver (SDMMC1 @ 0xE1400000, ICU 96).
  *
- * Derived from stock CODE (sub_401CDE50, sub_401CD28C, sub_401CDD0C,
- * sub_401CF574, sub_401CFAC4). Live hardware verification is pending:
- * start with sd_probe() (read-only) before calling sd_set_pinmux(1) or
- * sd_init().
+ * Verified live on GT-S5222 hardware in PIO mode (4-bit / 24 MHz, SDXC v2).
+ * Supports optional SDMA transfers (32-byte aligned bounce buffer with ARMv6
+ * D-cache clean/invalidate) and storm-proof ICU 96 IRQ wait with WFI sleep.
  */
 #ifndef CATFISHOS_SD_H
 #define CATFISHOS_SD_H
@@ -80,11 +79,45 @@ struct sd_info {
     uint32_t last_pstate;
     uint8_t  last_cmd;
     uint8_t  vmmc_on;
+    uint8_t  dma_mode;
+    uint8_t  irq_mode;
+    uint8_t  card_present;
     uint32_t last_err;
 };
 
+struct sd_stats {
+    uint32_t cmd_count;
+    uint32_t rd_blocks;
+    uint32_t wr_blocks;
+    uint32_t pio_xfers;
+    uint32_t dma_xfers;
+    uint32_t irq_hits;
+    uint32_t errors;
+};
+
+/* Kernel hook to sleep in WFI until (*flag & mask) != 0 or timeout_ms passes. */
+typedef void (*sd_irq_wait_fn_t)(volatile const uint32_t *flag, uint32_t mask,
+                                 uint32_t timeout_ms);
+
 /* Strictly read-only register snapshot (SDHCI + SCU + PMU_AFE + PCL). */
 void sd_probe(struct sd_regs *out);
+
+/* Register IRQ wait hook (call from kernel boot before enabling IRQ mode). */
+void sd_set_irq_wait(sd_irq_wait_fn_t fn);
+
+/* ICU source 96 interrupt handler (ack + mask completed bits + latch). */
+void sd_irq_handler(uint32_t src);
+
+/* Enable/disable SDMA mode (PIO fallback when disabled) or ICU 96 IRQ mode. */
+int  sd_set_dma_mode(int enable);
+int  sd_set_irq_mode(int enable);
+
+/* Read-only card presence check (PRESENT_STATE bit 16). */
+int  sd_card_present(void);
+
+/* Statistics accessors. */
+void sd_get_stats(struct sd_stats *out);
+void sd_reset_stats(void);
 
 /* Save/apply or restore stock SDMMC1 PCL[11..16] and PCL[63] pinmux. */
 void sd_set_pinmux(int on);

@@ -414,10 +414,38 @@ void net_fmt_ip4(uint32_t ip, char *buf, size_t cap) {
 void bt_usif3_dump_regs(struct bt_usif3_regs *out) { memset(out, 0, sizeof(*out)); }
 void bt_get_state(struct bt_state *out) { memset(out, 0, sizeof(*out)); }
 
+#include "fs.h"
 #include "sd.h"
 void sd_probe(struct sd_regs *out) { memset(out, 0, sizeof(*out)); }
 void sd_set_pinmux(int on) { (void)on; }
 void sd_set_vmmc(int on) { (void)on; }
+int  sd_set_dma_mode(int enable) { (void)enable; return SD_OK; }
+int  sd_set_irq_mode(int enable) { (void)enable; return SD_OK; }
+int  sd_card_present(void) { return 1; }
+void sd_get_stats(struct sd_stats *out) { memset(out, 0, sizeof(*out)); }
+void sd_reset_stats(void) {}
+void sd_set_irq_wait(sd_irq_wait_fn_t fn) { (void)fn; }
+void sd_irq_handler(uint32_t src) { (void)src; }
+int  fs_mount(const struct blk_dev *dev) { (void)dev; return 0; }
+void fs_unmount(void) {}
+int  fs_is_mounted(void) { return 0; }
+void fs_get_info(struct fs_info *out) { memset(out, 0, sizeof(*out)); }
+const char *fs_type_name(uint8_t type) { (void)type; return "none"; }
+int  fs_last_err(void) { return 0; }
+int  fs_readdir(const char *p, struct fs_dirent *out, uint32_t m, uint32_t *c) {
+    (void)p; (void)out; (void)m; if (c) *c = 0U; return 0;
+}
+int  fs_stat(const char *p, struct fs_dirent *out) {
+    (void)p; memset(out, 0, sizeof(*out)); return 0;
+}
+int  fs_read(const char *p, uint32_t off, void *b, uint32_t l, uint32_t *r) {
+    (void)p; (void)off; (void)b; (void)l; if (r) *r = 0U; return 0;
+}
+int  fs_write(const char *p, const void *b, uint32_t l, int a) {
+    (void)p; (void)b; (void)l; (void)a; return 0;
+}
+int  fs_mkdir(const char *p) { (void)p; return 0; }
+int  fs_unlink(const char *p) { (void)p; return 0; }
 int  sd_hw_init(void) { return SD_OK; }
 int  sd_set_clk_hz(uint32_t target_hz) { (void)target_hz; return SD_OK; }
 int  sd_raw_cmd(uint8_t idx, uint32_t arg, uint8_t rt, uint32_t out[4]) {

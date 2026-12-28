@@ -46,6 +46,9 @@
 #include "pm.h"
 #include "pmu.h"
 #include "rtc.h"
+#if CATFISHOS_CONFIG_SD
+#include "sd.h"
+#endif
 #include "shell.h"
 #include "syscall.h"
 #include "thread.h"
@@ -165,6 +168,26 @@ static void lcd_wait_dcc_irq(volatile const int *done_flag) {
         irq_restore(flags);
     }
 }
+
+#if CATFISHOS_CONFIG_SD
+static void sd_wait_irq(volatile const uint32_t *status, uint32_t mask,
+                        uint32_t timeout_ms) {
+    if (!irq_enabled()) {
+        return;
+    }
+    uint32_t start_ms = uptime_ms();
+    while ((*status & mask) == 0U) {
+        if ((uint32_t)(uptime_ms() - start_ms) >= timeout_ms) {
+            return;
+        }
+        uint32_t flags = irq_save();
+        if ((*status & mask) == 0U) {
+            time_cpu_idle_wfi();
+        }
+        irq_restore(flags);
+    }
+}
+#endif
 
 static const struct tsp_ops s_tsp_ops = {
     .tsp_bus_init   = tsp_bus_init,
@@ -553,6 +576,14 @@ static void boot_peripherals(void) {
     }
     if (wifi_svc_init() != WIFI_SVC_OK) {
         klog_err("[WIFI] wifi_svc_init failed (sync shell fallback)\n");
+    }
+#endif
+#if CATFISHOS_CONFIG_SD
+    sd_set_irq_wait(sd_wait_irq);
+    if (icu_register(ICU_SRC_SDMMC, sd_irq_handler, 6U) == 0) {
+        (void)icu_enable(ICU_SRC_SDMMC);
+    } else {
+        klog_err("[SD] icu96 register failed\n");
     }
 #endif
     if (lcd_framebuffer() != NULL && ui_init() != 0) {

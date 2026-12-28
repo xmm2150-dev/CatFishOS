@@ -31,7 +31,7 @@ INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel -Isrc/ui \
              -Isrc/drivers/lcd -Isrc/drivers/rtc -Isrc/drivers/kpd \
              -Isrc/drivers/i2c -Isrc/drivers/tsp -Isrc/drivers/pmu \
              -Isrc/drivers/audio -Isrc/drivers/fmr -Isrc/drivers/wifi -Isrc/drivers/bt \
-             -Isrc/drivers/sd \
+             -Isrc/drivers/sd -Ithird_party/fatfs \
              -I$(VENDOR_DIR)/wifi -I$(VENDOR_DIR)/bt
 
 # Device profile (configs/<name>_defconfig or explicit path).
@@ -150,7 +150,7 @@ _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
 VPATH := src/arch/arm1176 src/platform src/kernel src/ui src/ui/sys src/ui/apps src/drivers/usb src/drivers/icu \
          src/drivers/timer src/drivers/lcd src/drivers/rtc src/drivers/kpd \
          src/drivers/i2c src/drivers/tsp src/drivers/pmu src/drivers/audio src/drivers/fmr src/drivers/wifi src/drivers/bt \
-         src/drivers/sd \
+         src/drivers/sd third_party/fatfs \
          $(VENDOR_DIR)/audio $(VENDOR_DIR)/fmr $(VENDOR_DIR)/wifi $(VENDOR_DIR)/bt
 SRCS_S := src/arch/arm1176/start.S \
           src/arch/arm1176/ctx_switch.S \
@@ -209,7 +209,9 @@ SRCS_C += src/kernel/shell_bt.c src/drivers/bt/bt.c src/drivers/bt/bt_bcsp.c \
           src/drivers/bt/bt_bccmd.c $(VENDOR_DIR)/bt/bt_pskeys.c
 endif
 ifeq ($(CONFIG_SD),1)
-SRCS_C += src/kernel/shell_sd.c src/drivers/sd/sd.c
+SRCS_C += src/kernel/shell_sd.c src/kernel/shell_fs.c src/kernel/fs.c \
+          src/drivers/sd/sd.c \
+          third_party/fatfs/ff.c third_party/fatfs/ffunicode.c third_party/fatfs/diskio.c
 endif
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/board_power.o $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o $(BUILD_DIR)/onenand_ro.o \
@@ -252,7 +254,9 @@ OBJS += $(BUILD_DIR)/shell_bt.o $(BUILD_DIR)/bt.o $(BUILD_DIR)/bt_bcsp.o \
         $(BUILD_DIR)/bt_bccmd.o $(BUILD_DIR)/bt_pskeys.o
 endif
 ifeq ($(CONFIG_SD),1)
-OBJS += $(BUILD_DIR)/shell_sd.o $(BUILD_DIR)/sd.o
+OBJS += $(BUILD_DIR)/shell_sd.o $(BUILD_DIR)/shell_fs.o $(BUILD_DIR)/fs.o \
+        $(BUILD_DIR)/sd.o \
+        $(BUILD_DIR)/ff.o $(BUILD_DIR)/ffunicode.o $(BUILD_DIR)/diskio.o
 endif
 
 all: $(BUILD_DIR)/CatFishOS.bin
@@ -324,7 +328,7 @@ HOST_CFLAGS := -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
                -DCATFISHOS_COMPILER=\"$(notdir $(HOST_CC))\" -DCATFISHOS_OPT=\"-O2\" \
                $(INCDIRS)
 
-TEST_NAMES := mm mmu irq_storm pmu pm rtc kernel_edge audio wifi bt sd net shell ui_host
+TEST_NAMES := mm mmu irq_storm pmu pm rtc kernel_edge audio wifi bt sd fs net shell ui_host
 
 $(BUILD_DIR)/test_mm: tests/test_mm.c src/kernel/mm.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_mm.c src/kernel/mm.c -o $@
@@ -348,10 +352,12 @@ $(BUILD_DIR)/test_bt: tests/test_bt.c src/platform/board_power.c src/drivers/bt/
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_bt.c src/platform/board_power.c src/drivers/bt/bt.c src/drivers/bt/bt_bcsp.c src/drivers/bt/bt_bccmd.c $(VENDOR_DIR)/bt/bt_pskeys.c -o $@
 $(BUILD_DIR)/test_sd: tests/test_sd.c src/platform/delay.c src/drivers/sd/sd.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_sd.c src/platform/delay.c src/drivers/sd/sd.c -o $@
+$(BUILD_DIR)/test_fs: tests/test_fs.c src/kernel/fs.c third_party/fatfs/ff.c third_party/fatfs/ffunicode.c third_party/fatfs/diskio.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DFF_USE_MKFS=1 tests/test_fs.c src/kernel/fs.c third_party/fatfs/ff.c third_party/fatfs/ffunicode.c third_party/fatfs/diskio.c -o $@
 $(BUILD_DIR)/test_net: tests/test_net.c src/kernel/net.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c -o $@
-$(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_sd.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_sd.c -o $@
+$(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_sd.c src/kernel/shell_fs.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_sd.c src/kernel/shell_fs.c -o $@
 $(BUILD_DIR)/test_ui_host: tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) -o $@
 

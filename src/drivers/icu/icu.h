@@ -31,6 +31,8 @@
 #define ICU_SRC_KPD           71U
 /* DCC/GRA display controller ("DCCERRLR"=93, "DCCCMDLR"=98, "DCCCFRMI"=99 in CODE). */
 #define ICU_SRC_DCC_ERR       93U
+/* SDMMC1 SDHCI microSD host controller (CODE sub_401CDE50, 0x60997FD8 = 96). */
+#define ICU_SRC_SDMMC         96U
 #define ICU_SRC_DCC_CMD       98U
 #define ICU_SRC_DCC_FRM       99U
 /* AHB write error ("AHB write error lisr" in CODE sub_4007DDB4). */

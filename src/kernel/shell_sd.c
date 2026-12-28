@@ -1,15 +1,17 @@
 /*
- * shell_sd.c - Shell commands for SDHCI microSD bring-up (CONFIG_SD=1).
+ * shell_sd.c - Shell commands for SDHCI microSD (CONFIG_SD=1).
  */
 #include "shell_priv.h"
 
 #include "sd.h"
 #include "delay.h"
 #include "mmio.h"
+#include "time.h"
 
 static uint8_t s_sd_sec[SD_BLOCK_SIZE];
 static uint8_t s_sd_orig[SD_BLOCK_SIZE];
 static uint8_t s_sd_pat[SD_BLOCK_SIZE];
+static uint8_t s_sd_bench[8U * SD_BLOCK_SIZE];
 
 static void sd_dump_hex(uint32_t base_off, const uint8_t *buf, uint32_t len) {
     static const char lut[] = "0123456789abcdef";
@@ -63,19 +65,27 @@ static void sd_print_probe(void) {
 
 static void sd_print_info(void) {
     struct sd_info info;
+    struct sd_stats st;
     sd_get_info(&info);
-    uint32_t mb = info.block_count >> 11; /* blocks / 2048 */
-    klogf("[SD] init=%u mux=%u v2=%u sdhc=%u width=%u ver=%u rca=%x\n",
+    sd_get_stats(&st);
+    uint32_t mb = info.block_count >> 11;
+    klogf("[SD] init=%u mux=%u vmmc=%u v2=%u sdhc=%u width=%u dma=%u irq=%u cd=%u\n",
           (unsigned)info.initialized, (unsigned)info.pinmux_on,
-          (unsigned)info.is_v2, (unsigned)info.is_sdhc,
-          (unsigned)info.bus_width, (unsigned)info.host_ver,
-          (unsigned)info.rca);
-    klogf("  clk=%u/%uHz ocr=%x blocks=%u (~%u MiB)\n",
+          (unsigned)info.vmmc_on, (unsigned)info.is_v2,
+          (unsigned)info.is_sdhc, (unsigned)info.bus_width,
+          (unsigned)info.dma_mode, (unsigned)info.irq_mode,
+          (unsigned)info.card_present);
+    klogf("  ver=%u rca=%x clk=%u/%uHz ocr=%x blocks=%u (~%u MiB)\n",
+          (unsigned)info.host_ver, (unsigned)info.rca,
           (unsigned)info.cur_clk_hz, (unsigned)info.base_clk_hz,
           (unsigned)info.ocr, (unsigned)info.block_count, (unsigned)mb);
     klogf("  last_cmd=%u pstate=%x istat=%x err=%d\n",
           (unsigned)info.last_cmd, (unsigned)info.last_pstate,
           (unsigned)info.last_int_stat, (int)info.last_err);
+    klogf("  stats cmd=%u rd=%u wr=%u pio=%u dma=%u irqs=%u errs=%u\n",
+          (unsigned)st.cmd_count, (unsigned)st.rd_blocks, (unsigned)st.wr_blocks,
+          (unsigned)st.pio_xfers, (unsigned)st.dma_xfers,
+          (unsigned)st.irq_hits, (unsigned)st.errors);
     if (info.initialized) {
         klogf("  cid=%x %x %x %x\n",
               (unsigned)info.cid[3], (unsigned)info.cid[2],
@@ -84,7 +94,7 @@ static void sd_print_info(void) {
 }
 
 int shell_cmd_sd(int argc, char *argv[]) {
-    if (argc < 2 || str_eq(argv[1], "status")) {
+    if (argc < 2 || str_eq(argv[1], "status") || str_eq(argv[1], "stats")) {
         sd_print_info();
         return 0;
     }
@@ -92,79 +102,29 @@ int shell_cmd_sd(int argc, char *argv[]) {
         sd_print_probe();
         return 0;
     }
+    if (str_eq(argv[1], "detect")) {
+        klogf("[SD] card_present=%d\n", sd_card_present());
+        return 0;
+    }
     if (str_eq(argv[1], "mux")) {
-        if (argc < 3) {
-            klogf("[SD] usage: sd mux <0|1>\n");
-            return -1;
-        }
         uint32_t on = 0U;
-        if (parse_u32_dec(argv[2], &on) != 0 || on > 1U) {
+        if (argc < 3 || parse_u32_dec(argv[2], &on) != 0 || on > 1U) {
+            klogf("[SD] usage: sd mux <0|1>\n");
             return -1;
         }
         sd_set_pinmux((int)on);
         klogf("[SD] pinmux=%u\n", (unsigned)on);
         return 0;
     }
-    if (str_eq(argv[1], "hwinit")) {
-        int rc = sd_hw_init();
-        klogf("[SD] hwinit rc=%d\n", rc);
-        sd_print_probe();
-        return rc;
-    }
-    if (str_eq(argv[1], "init")) {
-        sd_set_pinmux(1);
-        int rc = sd_init();
-        klogf("[SD] init rc=%d\n", rc);
-        sd_print_info();
-        return rc;
-    }
-    if (str_eq(argv[1], "rd")) {
-        uint32_t off = 0U;
-        if (argc < 3 || parse_u32_hex(argv[2], &off) != 0 || off >= 0x100U) {
-            klogf("[SD] usage: sd rd <off_hex>\n");
+    if (str_eq(argv[1], "vmmc")) {
+        uint32_t on = 0U;
+        if (argc < 3 || parse_u32_dec(argv[2], &on) != 0 || on > 1U) {
+            klogf("[SD] usage: sd vmmc <0|1>\n");
             return -1;
         }
-        klogf("[SD] +0x%x = %x\n", (unsigned)off, (unsigned)rd32(SDMMC_BASE + off));
-        return 0;
-    }
-    if (str_eq(argv[1], "wr")) {
-        uint32_t off = 0U, val = 0U;
-        if (argc < 4 || parse_u32_hex(argv[2], &off) != 0 ||
-            parse_u32_hex(argv[3], &val) != 0 || off >= 0x100U) {
-            klogf("[SD] usage: sd wr <off_hex> <val_hex>\n");
-            return -1;
-        }
-        wr32(SDMMC_BASE + off, val);
-        klogf("[SD] +0x%x <- %x (rd=%x)\n", (unsigned)off, (unsigned)val,
-              (unsigned)rd32(SDMMC_BASE + off));
-        return 0;
-    }
-    if (str_eq(argv[1], "pcl")) {
-        uint32_t idx = 0U, val = 0U;
-        if (argc < 3 || parse_u32_dec(argv[2], &idx) != 0 || idx >= 0x4BU) {
-            klogf("[SD] usage: sd pcl <0..74> [val_hex]\n");
-            return -1;
-        }
-        if (argc >= 4) {
-            if (parse_u32_hex(argv[3], &val) != 0) {
-                return -1;
-            }
-            wr32(PCL_REG(idx), val);
-        }
-        klogf("[SD] pcl[%u] @%x = %x\n", (unsigned)idx,
-              (unsigned)PCL_REG(idx), (unsigned)rd32(PCL_REG(idx)));
-        return 0;
-    }
-    if (str_eq(argv[1], "wr16")) {
-        uint32_t off = 0U, val = 0U;
-        if (argc < 4 || parse_u32_hex(argv[2], &off) != 0 ||
-            parse_u32_hex(argv[3], &val) != 0 || off >= 0x100U) {
-            klogf("[SD] usage: sd wr16 <off_hex> <val_hex>\n");
-            return -1;
-        }
-        wr16(SDMMC_BASE + off, (uint16_t)val);
-        klogf("[SD] +0x%x.h <- %x (rd=%x)\n", (unsigned)off,
-              (unsigned)(val & 0xFFFFU), (unsigned)rd32(SDMMC_BASE + (off & ~3U)));
+        sd_set_vmmc((int)on);
+        klogf("[SD] vmmc=%u afe220=%x\n", (unsigned)on,
+              (unsigned)rd32(PMU_AFE_BASE + 0x220U));
         return 0;
     }
     if (str_eq(argv[1], "afe")) {
@@ -181,122 +141,38 @@ int shell_cmd_sd(int argc, char *argv[]) {
               (unsigned)rd32(PMU_AFE_BASE + 0x224U));
         return 0;
     }
-    if (str_eq(argv[1], "vmmc")) {
+    if (str_eq(argv[1], "dma")) {
         uint32_t on = 0U;
         if (argc < 3 || parse_u32_dec(argv[2], &on) != 0 || on > 1U) {
-            klogf("[SD] usage: sd vmmc <0|1>\n");
+            klogf("[SD] usage: sd dma <0|1>\n");
             return -1;
         }
-        sd_set_vmmc((int)on);
-        klogf("[SD] vmmc=%u afe220=%x\n", (unsigned)on,
-              (unsigned)rd32(PMU_AFE_BASE + 0x220U));
-        return 0;
+        int rc = sd_set_dma_mode((int)on);
+        klogf("[SD] dma=%u rc=%d\n", (unsigned)on, rc);
+        return rc;
     }
-    if (str_eq(argv[1], "scu")) {
-        uint32_t off = 0U, val = 0U;
-        if (argc < 3 || parse_u32_hex(argv[2], &off) != 0 || off >= 0x2200U) {
-            klogf("[SD] usage: sd scu <off_hex> [val_hex]\n");
+    if (str_eq(argv[1], "irq")) {
+        uint32_t on = 0U;
+        if (argc < 3 || parse_u32_dec(argv[2], &on) != 0 || on > 1U) {
+            klogf("[SD] usage: sd irq <0|1>\n");
             return -1;
         }
-        if (argc >= 4) {
-            if (parse_u32_hex(argv[3], &val) != 0) {
-                return -1;
-            }
-            wr32(SCU_BASE + off, val);
-        }
-        klogf("[SD] scu+%x = %x\n", (unsigned)off, (unsigned)rd32(SCU_BASE + off));
-        return 0;
+        int rc = sd_set_irq_mode((int)on);
+        klogf("[SD] irq=%u rc=%d\n", (unsigned)on, rc);
+        return rc;
     }
-    if (str_eq(argv[1], "diag")) {
-        klogf("[SD] diag scu 10a0=%x 20b0=%x 20b4=%x 0018=%x\n",
-              (unsigned)rd32(SCU_BASE + 0x10A0U),
-              (unsigned)rd32(SCU_BASE + 0x20B0U),
-              (unsigned)rd32(SCU_BASE + 0x20B4U),
-              (unsigned)rd32(SCU_BASE + 0x0018U));
-        /* Dump SDHCI vendor/extra regs 0x48..0x7F */
-        for (uint32_t off = 0x48U; off <= 0x7CU; off += 16U) {
-            klogf("  sd+%x: %x %x %x %x\n", (unsigned)off,
-                  (unsigned)rd32(SDMMC_BASE + off),
-                  (unsigned)rd32(SDMMC_BASE + off + 4U),
-                  (unsigned)rd32(SDMMC_BASE + off + 8U),
-                  (unsigned)rd32(SDMMC_BASE + off + 12U));
-        }
-        /* Binary search: test CMD0 with pins DISCONNECTED (0xC100) vs 0x0011,
-         * and across power-of-2 dividers (0x80, 0x40, 0x01) + 3.0V power. */
-        static const uint32_t tests[5][3] = {
-            /* { pcl_val, clk_div_byte, pwr_byte } */
-            { 0xC100U, 0x80U, 0x0FU }, /* pins OFF, 187 kHz, 3.3V */
-            { 0x0011U, 0x80U, 0x0FU }, /* pins ON,  187 kHz, 3.3V */
-            { 0x0011U, 0x40U, 0x0FU }, /* pins ON,  375 kHz, 3.3V */
-            { 0x0011U, 0x01U, 0x0FU }, /* pins ON,   24 MHz, 3.3V */
-            { 0x0011U, 0x80U, 0x0DU }, /* pins ON,  187 kHz, 3.0V */
-        };
-        for (uint32_t t = 0U; t < 5U; t++) {
-            for (uint32_t i = 0U; i < 6U; i++) {
-                wr32(PCL_REG(11U + i), tests[t][0]);
-            }
-            wr32(PCL_REG(63U), (tests[t][0] == 0xC100U) ? 0xC100U : 0x0002U);
-            /* Full reset (with int clk untouched first, then byte write) */
-            wr32(SDMMC_BASE + 0x2CU, rd32(SDMMC_BASE + 0x2CU) | 0x02000000U);
-            for (uint32_t k = 0U; k < 100000U; k++) {
-                if ((rd32(SDMMC_BASE + 0x2CU) & 0x02000000U) == 0U) {
-                    break;
-                }
-            }
-            wr8(SDMMC_BASE + 0x2FU, 0x01U);
-            for (uint32_t k = 0U; k < 100000U; k++) {
-                if ((rd8(SDMMC_BASE + 0x2FU) & 0x01U) == 0U) {
-                    break;
-                }
-            }
-            wr32(SDMMC_BASE + 0x28U, (tests[t][2] << 8));
-            uint32_t clk = (0x0EU << 16) | (tests[t][1] << 8) | 1U;
-            wr32(SDMMC_BASE + 0x2CU, clk);
-            for (uint32_t k = 0U; k < 100000U; k++) {
-                if ((rd32(SDMMC_BASE + 0x2CU) & 2U) != 0U) {
-                    break;
-                }
-            }
-            wr32(SDMMC_BASE + 0x2CU, clk | 6U);
-            wr32(SDMMC_BASE + 0x34U, 0xFFFFFE7FU);
-            wr32(SDMMC_BASE + 0x38U, 0U);
-            wr32(SDMMC_BASE + 0x30U, 0xFFFFFFFFU);
-            platform_mdelay(2U);
-            uint32_t ps0 = rd32(SDMMC_BASE + 0x24U);
-            wr32(SDMMC_BASE + 0x08U, 0U);
-            wr16(SDMMC_BASE + 0x0CU, 0U);
-            wr16(SDMMC_BASE + 0x0EU, 0U);
-            platform_mdelay(5U);
-            klogf("  t%u pcl=%x div=%x pwr=%x ps0=%x ps1=%x ist=%x\n",
-                  (unsigned)t, (unsigned)tests[t][0], (unsigned)tests[t][1],
-                  (unsigned)tests[t][2], (unsigned)ps0,
-                  (unsigned)rd32(SDMMC_BASE + 0x24U),
-                  (unsigned)rd32(SDMMC_BASE + 0x30U));
-        }
-        /* Try stock CMD0 with CMD_INHIBIT check and PCL[11] = 0x1011, others 0x0011 */
-        wr32(SDMMC_BASE + 0x2CU, rd32(SDMMC_BASE + 0x2CU) | 0x02000000U); /* RST_CMD */
-        platform_mdelay(2U);
-        wr32(SDMMC_BASE + 0x30U, 0xFFFFFFFFU);
-        wr32(PCL_REG(11U), 0x1011U);
-        for (uint32_t i = 1U; i < 6U; i++) {
-            wr32(PCL_REG(11U + i), 0x0011U);
-        }
-        wr32(PCL_REG(63U), 0x0002U);
-        wr32(SDMMC_BASE + 0x08U, 0U);
-        wr16(SDMMC_BASE + 0x0CU, 0U);
-        wr16(SDMMC_BASE + 0x0EU, 0U);
-        platform_mdelay(5U);
-        klogf("  t5 pcl11=1011 ps=%x ist=%x clk=%x\n",
-              (unsigned)rd32(SDMMC_BASE + 0x24U),
-              (unsigned)rd32(SDMMC_BASE + 0x30U),
-              (unsigned)rd32(SDMMC_BASE + 0x2CU));
-        /* Also read E480004C..64 and 0xE14000E0..FC */
-        klogf("  sd+e0: %x %x %x %x %x %x %x %x\n",
-              (unsigned)rd32(SDMMC_BASE + 0xE0U), (unsigned)rd32(SDMMC_BASE + 0xE4U),
-              (unsigned)rd32(SDMMC_BASE + 0xE8U), (unsigned)rd32(SDMMC_BASE + 0xECU),
-              (unsigned)rd32(SDMMC_BASE + 0xF0U), (unsigned)rd32(SDMMC_BASE + 0xF4U),
-              (unsigned)rd32(SDMMC_BASE + 0xF8U), (unsigned)rd32(SDMMC_BASE + 0xFCU));
-        return 0;
+    if (str_eq(argv[1], "hwinit")) {
+        int rc = sd_hw_init();
+        klogf("[SD] hwinit rc=%d\n", rc);
+        sd_print_probe();
+        return rc;
+    }
+    if (str_eq(argv[1], "init")) {
+        sd_set_pinmux(1);
+        int rc = sd_init();
+        klogf("[SD] init rc=%d\n", rc);
+        sd_print_info();
+        return rc;
     }
     if (str_eq(argv[1], "off")) {
         sd_deinit(1);
@@ -410,6 +286,42 @@ int shell_cmd_sd(int argc, char *argv[]) {
               (unsigned)lba, match, rrc);
         return (match && rrc == SD_OK) ? 0 : -1;
     }
-    klogf("[SD] usage: sd [status|probe|diag|mux|hwinit|init|off|clk|width|cmd|rd|wr|wr16|pcl|scu|afe|vmmc|read|mbr|wrtest]\n");
+    if (str_eq(argv[1], "bench")) {
+        uint32_t blocks = 128U;
+        if (argc >= 3 && (parse_u32_dec(argv[2], &blocks) != 0 || blocks == 0U)) {
+            klogf("[SD] usage: sd bench [blocks]\n");
+            return -1;
+        }
+        if (blocks > 4096U) {
+            blocks = 4096U;
+        }
+        struct sd_info info;
+        sd_get_info(&info);
+        struct sd_stats before, after;
+        sd_get_stats(&before);
+        uint32_t t0 = uptime_ms();
+        uint32_t left = blocks;
+        uint32_t lba = 0U;
+        while (left > 0U) {
+            uint32_t chunk = (left > 8U) ? 8U : left;
+            int rc = sd_read_blocks(lba, chunk, s_sd_bench);
+            if (rc != SD_OK) {
+                klogf("[SD] bench read lba=%u rc=%d\n", (unsigned)lba, rc);
+                return rc;
+            }
+            lba += chunk;
+            left -= chunk;
+        }
+        uint32_t dt = uptime_ms() - t0;
+        sd_get_stats(&after);
+        uint32_t kb = blocks >> 1;
+        uint32_t kbps = (dt > 0U) ? ((kb * 1000U) / dt) : 0U;
+        klogf("[SD] bench %u blk (%u KiB) in %ums -> %u KiB/s (dma=%u irq=%u dirqs=%u)\n",
+              (unsigned)blocks, (unsigned)kb, (unsigned)dt, (unsigned)kbps,
+              (unsigned)info.dma_mode, (unsigned)info.irq_mode,
+              (unsigned)(after.irq_hits - before.irq_hits));
+        return 0;
+    }
+    klogf("[SD] usage: sd [status|probe|detect|mux|vmmc|afe|dma|irq|hwinit|init|off|clk|width|cmd|read|mbr|wrtest|bench]\n");
     return -1;
 }

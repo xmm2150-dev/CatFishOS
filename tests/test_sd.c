@@ -26,6 +26,19 @@ static uint32_t s_last_cmd;
 static uint32_t s_last_arg;
 static uint32_t s_force_timeout;
 static uint32_t s_force_crc;
+static uint32_t s_irq_cb_hits;
+
+static void mock_irq_wait(volatile const uint32_t *flag, uint32_t mask,
+                          uint32_t timeout_ms) {
+    (void)timeout_ms;
+    /* Simulate ICU 96 firing immediately after host arming SIGNAL_ENABLE. */
+    uint32_t sig = s_regs[0x38U / 4U];
+    if ((s_regs[0x30U / 4U] & sig) != 0U) {
+        s_irq_cb_hits++;
+        sd_irq_handler(96U);
+    }
+    assert((*flag & mask) != 0U);
+}
 
 static void mock_reset(void) {
     memset(s_regs, 0, sizeof(s_regs));
@@ -43,8 +56,8 @@ static void mock_reset(void) {
     s_force_timeout = 0U;
     s_force_crc = 0U;
 
-    /* Host v2.00 (0x01), base clock 48 MHz (0x30 << 8). */
-    s_regs[0x40U / 4U] = (48U << 8);
+    /* Host v2.00 (0x01), base clock 48 MHz (0x30 << 8), SDMA capable (bit 22). */
+    s_regs[0x40U / 4U] = (48U << 8) | (1U << 22);
     s_regs[0xFCU / 4U] = (0x0001U << 16);
     /* Card inserted + stable */
     s_regs[0x24U / 4U] = (1U << 16) | (1U << 17);
@@ -233,7 +246,7 @@ int main(void) {
     /* 1. Read-only probe must not modify any PCL or SDHCI register. */
     struct sd_regs regs;
     sd_probe(&regs);
-    assert(regs.capabilities == (48U << 8));
+    assert(regs.capabilities == ((48U << 8) | (1U << 22)));
     assert(regs.pmu_afe_220 == 0x1234U);
     assert(regs.pcl_11_16[0] == 0xAAA0U && regs.pcl_63 == 0x5555U);
 
@@ -298,7 +311,20 @@ int main(void) {
     s_force_crc = 1U;
     assert(sd_raw_cmd(17U, 0U, SD_RESP_R1, resp) == SD_ERR_CMD_CRC);
 
-    /* 8. Arg validation & deinit */
+    /* 8. Arg validation, SDMA/IRQ checks, stats & deinit */
+    assert(sd_card_present() == 1);
+    assert(sd_set_irq_mode(1) == SD_ERR_UNSUP);
+    sd_set_irq_wait(mock_irq_wait);
+    assert(sd_set_irq_mode(1) == SD_OK);
+    s_irq_cb_hits = 0U;
+    assert(sd_raw_cmd(13U, 0x12340000U, SD_RESP_R1, resp) == SD_OK);
+    assert(sd_set_irq_mode(0) == SD_OK);
+    struct sd_stats st;
+    sd_get_stats(&st);
+    assert(st.cmd_count > 0U && st.rd_blocks == 4U && st.wr_blocks == 4U);
+    assert(st.pio_xfers == 4U && st.errors >= 2U);
+    assert(sd_set_dma_mode(1) == SD_OK);
+    assert(sd_set_dma_mode(0) == SD_OK);
     assert(sd_read_blocks(0U, 0U, mrd) == SD_ERR_ARG);
     sd_deinit(1);
     assert(s_pcl[11U] == 0xAAA0U);

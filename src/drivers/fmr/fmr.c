@@ -291,9 +291,11 @@ static inline void fmr_set_bits(uint32_t off, uint8_t shift, uint8_t width, uint
     fmr_rmw32(off, mask, (val << shift) & mask);
 }
 
+static uint8_t s_fmr_lzss_win[4096];
+
 /* Stream LZSS-compressed fmr_fw.c directly to 0xE1600000..0xE1602FFF via a 4 KiB window. */
 static void fmr_load_embedded_fw(void) {
-    uint8_t win[4096];
+    uint8_t *win = s_fmr_lzss_win;
     uint32_t p = 0U, out_pos = 0U, wpos = 0U, acc = 0U;
     while (out_pos < FMR_FW_LEN && p < g_fmr_fw_lzss_len) {
         uint8_t flag = g_fmr_fw_lzss[p++];

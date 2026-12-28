@@ -777,7 +777,12 @@ void usb_irq_handler(uint32_t src) {
         };
         if (ipc_send_from_isr(s_evt_port, &ev) != IPC_OK) {
             s_irq_pending = 0U;
+            wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) | GAHBCFG_GLBLINTR);
+            mmio_barrier();
         }
+    } else if (s_evt_port == IPC_PORT_NONE) {
+        wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) | GAHBCFG_GLBLINTR);
+        mmio_barrier();
     }
 }
 

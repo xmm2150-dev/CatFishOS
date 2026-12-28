@@ -1079,7 +1079,10 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
     }
 
     uint16_t c2 = 21U;
-    (void)dsp_send_cmd(DSP_CMD_INIT_2, &c2, 1U);
+    int crc = dsp_send_cmd(DSP_CMD_INIT_2, &c2, 1U);
+    if (crc != AUDIO_OK) {
+        return crc;
+    }
 
     if (init_tbl != NULL && init_words > 0U) {
         uint32_t n = (init_words > DSP_FILTER_TBL_WORDS) ? DSP_FILTER_TBL_WORDS : init_words;
@@ -1088,8 +1091,10 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
         }
     }
 
-    (void)dsp_send_cmd(DSP_CMD_INIT_5, NULL, 0U);
-    (void)dsp_send_cmd(DSP_CMD_EQ_COEF, k_dsp_eq_defaults, 15U);
+    if ((crc = dsp_send_cmd(DSP_CMD_INIT_5, NULL, 0U)) != AUDIO_OK ||
+        (crc = dsp_send_cmd(DSP_CMD_EQ_COEF, k_dsp_eq_defaults, 15U)) != AUDIO_OK) {
+        return crc;
+    }
 
     /* Release post-init DSP run mode (CODE 0x40148948(0) -> DSP_CTRL = 0x100) */
     wr32(DSP_CTRL, 0x0100U);
@@ -1098,24 +1103,34 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
      * Send cmd 40 (P:0x6ABC) FIRST because it zeroes X:0x5DB0..0x5DCB and X:0x350B..0x3523! */
     s_aud.dbg.dsp_audio_en = 0U;
     s_aud.rate_active = 0U;
-    (void)dsp_send_cmd(DSP_CMD_MIX_INIT, NULL, 0U);
+    if ((crc = dsp_send_cmd(DSP_CMD_MIX_INIT, NULL, 0U)) != AUDIO_OK) {
+        return crc;
+    }
     uint16_t ramp_init = 22937U;
-    (void)dsp_send_cmd(DSP_CMD_GAIN_RAMP, &ramp_init, 1U);
+    if ((crc = dsp_send_cmd(DSP_CMD_GAIN_RAMP, &ramp_init, 1U)) != AUDIO_OK) {
+        return crc;
+    }
     static const uint16_t k_gain_blk1[16] = {
         0x2000U, 0x2000U, 0x2000U, 0x2000U, 0x2000U, 0U, 0x2000U, 0U,
         0x2000U, 0U, 0x2000U, 0U, 0x2000U, 0U, 0x2000U, 0U
     };
-    (void)dsp_send_cmd(DSP_CMD_GAIN_BLK1, k_gain_blk1, 16U);
+    if ((crc = dsp_send_cmd(DSP_CMD_GAIN_BLK1, k_gain_blk1, 16U)) != AUDIO_OK) {
+        return crc;
+    }
     static const uint16_t k_gain_blk2[8] = {
         0x2000U, 0x2000U, 12287U, 0x4000U, 12287U, 12288U, 6200U, 0U
     };
-    (void)dsp_send_cmd(DSP_CMD_GAIN_BLK2, k_gain_blk2, 8U);
+    if ((crc = dsp_send_cmd(DSP_CMD_GAIN_BLK2, k_gain_blk2, 8U)) != AUDIO_OK) {
+        return crc;
+    }
     static const uint16_t k_gain_blk3[4] = { 0U, 0U, 0x2000U, 0U };
-    (void)dsp_send_cmd(DSP_CMD_GAIN_BLK3, k_gain_blk3, 4U);
+    if ((crc = dsp_send_cmd(DSP_CMD_GAIN_BLK3, k_gain_blk3, 4U)) != AUDIO_OK) {
+        return crc;
+    }
 
     /* Unmask DSP INT2/INT3/INT6/INT7 in SCU after clearing stale latched IRQs. */
     wr32(SCU_DSP_ICLR, 0xFF00U);
-    wr32(SCU_DSP_IEN, rd32(SCU_DSP_IEN) | 0xCC00U);
+    (void)mmio_rmw32(SCU_DSP_IEN, 0U, 0xCC00U);
 
     return AUDIO_OK;
 }
@@ -1494,6 +1509,7 @@ void audio_reset_mic_meter(void) {
 }
 
 void audio_stop_all(void) {
+    uint32_t flags = irq_save();
     s_aud.st.loopback = 0U;
     s_aud.st.fm_bypass = 0U;
     s_aud.st.tone_active = 0U;
@@ -1502,6 +1518,7 @@ void audio_stop_all(void) {
     s_aud.st.pcm_rx_active = 0U;
     s_aud.tx_head = s_aud.tx_tail = 0U;
     s_aud.rx_head = s_aud.rx_tail = 0U;
+    irq_restore(flags);
     if (s_aud.st.dsp_booted) {
         (void)dsp_send_cmd(DSP_CMD_TONE_STOP, NULL, 0U);
         uint16_t cfg[6] = { 0U, 0U, 0U, 0U, 0U, 0U };

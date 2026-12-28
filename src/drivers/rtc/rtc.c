@@ -214,14 +214,11 @@ int rtc_init(void) {
 
     int warm_osc = rtc_is_ticking();
     if (warm_osc && rtc_time_bases_ok()) {
-        int set_rc = rtc_set_datetime(bi->year, bi->month, bi->day, bi->hh, bi->mm, bi->ss);
         uint32_t s0 = rd32(RTC_SUBSEC);
         platform_udelay(5000U);
         uint32_t s1 = rd32(RTC_SUBSEC);
-        klog_info("[RTC] ready (warm osc32k rc=%d sub=%x->%x ctrl=%x stat=%x build=%s)\n",
-                  set_rc, (unsigned)s0, (unsigned)s1,
-                  (unsigned)rd32(RTC_CTRL), (unsigned)rd32(RTC_STAT), bi->build_datetime);
         if (s1 != s0) {
+            klog_info("[RTC] ready (warm osc32k preserved)\n");
             return RTC_OK;
         }
     }

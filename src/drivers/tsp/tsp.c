@@ -386,22 +386,18 @@ void tsp_irq_enable(int on) {
          * sub_40228C7C(1) -> sub_40079568(0x15, 4)): mask first, program
          * active-LOW level on SCU+0x500 bits[11:10]=2 with edge/debounce=0,
          * clear any pending status, then unmask bit 5 (0x20) in SCU+0x2100. */
-        wr32(EINT_MASK_REG, cur & ~TSP_EINT9_BIT);
-        wr32(EINT_TRIG_LEVEL_REG,
-                 (rd32(EINT_TRIG_LEVEL_REG) & ~TSP_EINT9_TRIG_MASK) |
-                 TSP_EINT9_LEVEL_LOW);
-        wr32(EINT_TRIG_EDGE_REG,
-                 rd32(EINT_TRIG_EDGE_REG) & ~TSP_EINT9_TRIG_MASK);
-        wr32(EINT_TRIG_DEBOUNCE_REG,
-                 rd32(EINT_TRIG_DEBOUNCE_REG) & ~TSP_EINT9_TRIG_MASK);
+        (void)mmio_rmw32(EINT_MASK_REG, TSP_EINT9_BIT, 0U);
+        (void)mmio_rmw32(EINT_TRIG_LEVEL_REG, TSP_EINT9_TRIG_MASK, TSP_EINT9_LEVEL_LOW);
+        (void)mmio_rmw32(EINT_TRIG_EDGE_REG, TSP_EINT9_TRIG_MASK, 0U);
+        (void)mmio_rmw32(EINT_TRIG_DEBOUNCE_REG, TSP_EINT9_TRIG_MASK, 0U);
         if (s_state.present) {
             (void)tsp_clear_int();
         }
         wr32(EINT_CLR_REG, TSP_EINT9_BIT);
-        wr32(EINT_MASK_REG, cur | TSP_EINT9_BIT);
+        (void)mmio_rmw32(EINT_MASK_REG, 0U, TSP_EINT9_BIT);
         s_state.irq_enabled = 1U;
     } else {
-        wr32(EINT_MASK_REG, cur & ~TSP_EINT9_BIT);
+        (void)mmio_rmw32(EINT_MASK_REG, TSP_EINT9_BIT, 0U);
         s_state.irq_enabled = 0U;
         s_state.pressed = 0U;
         s_state.tkey_mask = 0U;
@@ -445,8 +441,10 @@ void tsp_irq_handler(uint32_t src) {
 
 void tsp_get_state(struct tsp_state *out) {
     if (out != NULL) {
+        uint32_t flags = irq_save();
         s_state.irq_hits = s_isr_hits;
         *out = s_state;
+        irq_restore(flags);
     }
 }
 

@@ -162,7 +162,7 @@ int main(void) {
     assert(hh == 9U && mm == 8U && ss == 7U);
     assert((g_hw.days_init & 0xFFFFU) == (65536U - 365U));
 
-    /* 4. Warm boot skips 1s crystal wait and resets system clock to firmware build time */
+    /* 4. Warm boot skips 1s crystal wait and preserves the running clock */
     g_hw.delay_ms_calls = 0U;
     assert(rtc_init() == RTC_OK);
     assert(g_hw.delay_ms_calls == 0U);
@@ -171,8 +171,8 @@ int main(void) {
     uint32_t sub_b = rtc_subsec();
     assert(sub_b != sub_a);
     rtc_get_datetime(&yr, &mo, &dy, &wd, &hh, &mm, &ss);
-    assert(yr == bi->year && mo == bi->month && dy == bi->day);
-    assert(hh == bi->hh && mm == bi->mm && ss == bi->ss);
+    assert(yr == 2027U && mo == 7U && dy == 4U && wd == 0U);
+    assert(hh == 9U && mm == 8U && ss == 7U);
 
     /* 5. Invalid inputs rejected cleanly */
     assert(rtc_set_datetime(2026U, 2U, 29U, 12U, 0U, 0U) < 0);

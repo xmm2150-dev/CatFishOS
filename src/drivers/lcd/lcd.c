@@ -1005,6 +1005,9 @@ static int gra_exec_cmd(const uint32_t *words, uint32_t count) {
         }
     }
     wr32(LCD_DBI_GRA_CLR, rd32(LCD_DBI_GRA_CLR) | (1U << 9));
+    if (!ok) {
+        wr32(LCD_DBI_GRA_CTRL, rd32(LCD_DBI_GRA_CTRL) & ~(1U << 10));
+    }
     mmio_barrier();
     return ok ? LCD_OK : LCD_ERR_TIMEOUT;
 }
@@ -1025,6 +1028,7 @@ static int lcd_dma_blit_impl(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
     }
     uintptr_t phys = (uintptr_t)src_base;
     if (src_base == NULL || (phys & 3U) != 0U || phys < 0x60000000U ||
+        phys >= 0x64000000U ||
         w == 0U || h == 0U || stride_px < (uint16_t)(src_x0 + w) ||
         (uint32_t)x + (uint32_t)w > LCD_WIDTH ||
         (uint32_t)y + (uint32_t)h > LCD_HEIGHT) {
@@ -1168,6 +1172,10 @@ int lcd_present(void) {
         int rc = lcd_dma_blit_impl(0U, y0, LCD_WIDTH, h,
                                    s_framebuffer, LCD_WIDTH, 0U, y0);
         if (rc != LCD_OK) {
+            /* Re-queue any unblitted bands so they are never silently dropped. */
+            for (uint8_t j = i; j < count; j++) {
+                lcd_mark_dirty(bands[j].y0, bands[j].y1);
+            }
             return rc;
         }
     }

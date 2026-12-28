@@ -4,11 +4,16 @@
 
 #include "shell_priv.h"
 
+#if CATFISHOS_CONFIG_AUDIO
 #include "audio.h"
+#endif
+#if CATFISHOS_CONFIG_FMR
 #include "fmr.h"
+#endif
 #include "icu.h"
 #include "mmio.h"
 
+#if CATFISHOS_CONFIG_AUDIO
 static const char *audio_route_name(uint8_t r) {
     switch (r) {
     case AUDIO_ROUTE_SPK: return "spk";
@@ -297,7 +302,9 @@ int shell_cmd_audio(int argc, char *argv[]) {
     klogf("[SHELL] err: usage: audio [status|dbg|load|route|vol|mute|beep|chime|mic|loop|cmd|stop]\n");
     return -1;
 }
+#endif /* CATFISHOS_CONFIG_AUDIO */
 
+#if CATFISHOS_CONFIG_FMR
 int shell_cmd_fmr(int argc, char *argv[]) {
     if (argc == 2 && str_eq(argv[1], "on")) {
         int rc = fmr_set_power(1);
@@ -397,3 +404,4 @@ int shell_cmd_fmr(int argc, char *argv[]) {
           (unsigned)st.powered);
     return 0;
 }
+#endif /* CATFISHOS_CONFIG_FMR */

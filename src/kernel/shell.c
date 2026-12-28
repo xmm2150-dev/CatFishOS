@@ -991,9 +991,15 @@ static const struct shell_cmd s_cmds[] = {
     { "pmu",     "pmu [status|regs|chg <on|off>|adc|ch <0..15>]", "MAX8985 charger & VBAT ADC",                  cmd_pmu,     1U, 3U },
     { "ui",      "ui [0|1|gb|holo]",                            "toggle UI vs fbcon, or switch theme",             cmd_ui,      1U, 2U },
     { "pm",      "pm [dim|sleep|wake|timeout <s> [d]|dim <s>]", "power state & auto dim/sleep timers",             cmd_pm,      1U, 4U },
+#if CATFISHOS_CONFIG_AUDIO
     { "audio",   "audio [status|dbg|diag|load|route|vol|mute|beep|chime|mic|loop|cmd|stop]", "DSP audio & mic",  shell_cmd_audio,   1U, SHELL_MAX_TOKENS },
+#endif
+#if CATFISHOS_CONFIG_FMR
     { "fmr",     "fmr [probe|on|off|freq|mute|spk|vol|rssi]",   "FM radio (0xE1600000) control & probe",           shell_cmd_fmr,     1U, 3U },
+#endif
+#if CATFISHOS_CONFIG_WIFI
     { "wifi",    "wifi [status|diag|ip|dhcp|ping|dns|http|scan|bss|connect|disconnect|boot|wmi|off|...]", "AR6005G WiFi & IPv4 control", shell_cmd_wifi, 1U, SHELL_MAX_TOKENS },
+#endif
 #if CATFISHOS_CONFIG_BT
     { "bt",      "bt [status|diag|up|off|debug|varscan [full|lo hi]|radiotest <id> [p1 p2 p3]|patchtest|wrsttest [0..11]|psget <hex>|scan|vis|name|...]", "CSR8810 BT (USIF3 0xE2100000)", shell_cmd_bt, 1U, SHELL_MAX_TOKENS },
 #endif

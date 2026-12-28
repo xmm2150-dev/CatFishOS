@@ -3,10 +3,14 @@
  */
 #include "ui_priv.h"
 
+#if CATFISHOS_CONFIG_AUDIO
 #include "audio.h"
+#endif
 #include "build_info.h"
 #include "dwc2.h"
+#if CATFISHOS_CONFIG_FMR
 #include "fmr.h"
+#endif
 #include "icu.h"
 #include "kpd.h"
 #include "lcd.h"
@@ -18,7 +22,7 @@
 #include "thread.h"
 #include "time.h"
 #include "tsp.h"
-#ifndef CATFISHOS_HOST_TEST
+#if !defined(CATFISHOS_HOST_TEST) && CATFISHOS_CONFIG_WIFI
 #include "net.h"
 #include "wifi.h"
 #include "wifi_svc.h"
@@ -313,6 +317,7 @@ size_t ui_srv_log_tail(char *dst, size_t cap, uint32_t *out_seq) {
     return (size_t)n;
 }
 
+#if CATFISHOS_CONFIG_AUDIO
 static uint8_t q15_to_pct(uint16_t v) {
     uint32_t pct = ((uint32_t)v * 100U + 16384U) >> 15;
     return (uint8_t)((pct > 100U) ? 100U : pct);
@@ -582,8 +587,40 @@ void ui_srv_rec_pump(void) {
     }
 }
 
+#else
+void ui_srv_audio_get(struct ui_audio_stats *out) {
+    if (out == NULL) {
+        return;
+    }
+    *out = (struct ui_audio_stats){ 0 };
+}
+int ui_srv_audio_set_route(uint8_t route) { (void)route; return -1; }
+int ui_srv_audio_set_volume(uint8_t pct) { (void)pct; return -1; }
+int ui_srv_audio_set_mute(int mute) { (void)mute; return -1; }
+int ui_srv_audio_beep(void) { return -1; }
+int ui_srv_audio_mic_toggle(uint8_t mic) { (void)mic; return -1; }
+int ui_srv_audio_set_loopback(int enable) { (void)enable; return -1; }
+const char *ui_srv_audio_err_str(int rc) { (void)rc; return "Audio disabled"; }
+void ui_srv_rec_get_state(struct ui_rec_state *out) {
+    if (out == NULL) {
+        return;
+    }
+    *out = (struct ui_rec_state){ 0 };
+}
+int ui_srv_rec_get_clip(uint32_t idx, struct ui_rec_clip_info *out) {
+    (void)idx; (void)out; return -1;
+}
+int ui_srv_rec_start(uint8_t mic) { (void)mic; return -1; }
+void ui_srv_rec_stop(void) {}
+int ui_srv_rec_play(uint32_t idx) { (void)idx; return -1; }
+void ui_srv_rec_delete(uint32_t idx) { (void)idx; }
+void ui_srv_rec_clear_all(void) {}
+void ui_srv_rec_pump(void) {}
+#endif /* CATFISHOS_CONFIG_AUDIO */
+
 /* ---------- On-die FM Radio Service ---------- */
 
+#if CATFISHOS_CONFIG_FMR
 void ui_srv_fmr_get(struct ui_fmr_stats *out) {
     if (out == NULL) {
         return;
@@ -624,6 +661,20 @@ int ui_srv_fmr_set_speaker(int spk) {
 int ui_srv_fmr_set_band(uint8_t band) {
     return fmr_set_band(band);
 }
+#else
+void ui_srv_fmr_get(struct ui_fmr_stats *out) {
+    if (out == NULL) {
+        return;
+    }
+    *out = (struct ui_fmr_stats){ 0 };
+}
+int ui_srv_fmr_set_power(int on) { (void)on; return -1; }
+int ui_srv_fmr_set_freq(uint32_t freq_10khz) { (void)freq_10khz; return -1; }
+int ui_srv_fmr_seek(int dir) { (void)dir; return -1; }
+int ui_srv_fmr_set_mute(int mute) { (void)mute; return -1; }
+int ui_srv_fmr_set_speaker(int spk) { (void)spk; return -1; }
+int ui_srv_fmr_set_band(uint8_t band) { (void)band; return -1; }
+#endif /* CATFISHOS_CONFIG_FMR */
 
 /* ---------- AR6005G Wi-Fi & IPv4 Network Service ---------- */
 
@@ -657,7 +708,7 @@ void ui_srv_fmt_ip4(uint32_t ip, char *buf, size_t cap) {
     buf[pos] = '\0';
 }
 
-#ifndef CATFISHOS_HOST_TEST
+#if !defined(CATFISHOS_HOST_TEST) && CATFISHOS_CONFIG_WIFI
 void ui_srv_wifi_get(struct ui_wifi_stats *out) {
     if (out == NULL) {
         return;
@@ -778,6 +829,28 @@ int ui_srv_wifi_ping_gw(void) {
     net_fmt_ip4(nst.gw, sgw, sizeof(sgw));
     return wifi_svc_ping(sgw, 1U);
 }
+#elif !defined(CATFISHOS_HOST_TEST)
+void ui_srv_wifi_get(struct ui_wifi_stats *out) {
+    if (out == NULL) {
+        return;
+    }
+    *out = (struct ui_wifi_stats){ 0 };
+}
+uint32_t ui_srv_wifi_get_bss(struct ui_wifi_bss *out, uint32_t max_entries) {
+    (void)out; (void)max_entries; return 0U;
+}
+uint32_t ui_srv_wifi_get_saved(struct ui_wifi_saved *out, uint32_t max_entries) {
+    (void)out; (void)max_entries; return 0U;
+}
+int ui_srv_wifi_forget(const char *ssid) { (void)ssid; return -1; }
+int ui_srv_wifi_dhcp_renew(void) { return -1; }
+int ui_srv_wifi_set_power(int on) { (void)on; return -1; }
+int ui_srv_wifi_scan(void) { return -1; }
+int ui_srv_wifi_connect(const char *ssid, const char *passphrase) {
+    (void)ssid; (void)passphrase; return -1;
+}
+int ui_srv_wifi_disconnect(void) { return -1; }
+int ui_srv_wifi_ping_gw(void) { return -1; }
 #else
 static struct ui_wifi_stats s_host_wifi;
 static struct ui_wifi_saved s_host_saved[4];

@@ -96,9 +96,15 @@ static inline int parse_u32_dec(const char *s, uint32_t *out) {
     return 0;
 }
 
+#if CATFISHOS_CONFIG_AUDIO
 int shell_cmd_audio(int argc, char *argv[]);
+#endif
+#if CATFISHOS_CONFIG_FMR
 int shell_cmd_fmr(int argc, char *argv[]);
+#endif
+#if CATFISHOS_CONFIG_WIFI
 int shell_cmd_wifi(int argc, char *argv[]);
+#endif
 #if CATFISHOS_CONFIG_BT
 int shell_cmd_bt(int argc, char *argv[]);
 #endif

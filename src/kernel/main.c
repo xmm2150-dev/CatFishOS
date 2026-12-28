@@ -15,16 +15,22 @@
  *   7. Driver init & IPC port bindings -> ipc_run() event-driven dispatcher
  */
 
+#if CATFISHOS_CONFIG_AUDIO
 #include "audio.h"
+#endif
 #include "board_power.h"
 #include "delay.h"
 #include "dwc2.h"
 #include "fbcon.h"
+#if CATFISHOS_CONFIG_FMR
 #include "fmr.h"
+#endif
+#if CATFISHOS_CONFIG_WIFI
 #include "wifi.h"
 #include "wifi_hw.h"
 #include "net.h"
 #include "wifi_svc.h"
+#endif
 #include "i2c.h"
 #include "icu.h"
 #include "ipc.h"
@@ -60,7 +66,9 @@ struct usb_svc_state {
 };
 
 static uint32_t s_pmu_timer_id;
+#if CATFISHOS_CONFIG_AUDIO
 static uint32_t s_audio_timer_id;
+#endif
 
 static void on_input_event(const struct ipc_msg *msg, void *ctx) {
     (void)ctx;
@@ -175,6 +183,7 @@ static const struct pmu_ops s_pmu_ops = {
     .delay_ms        = msleep
 };
 
+#if CATFISHOS_CONFIG_AUDIO
 static void audio_sync_timer(void) {
     struct audio_state st;
     audio_get_state(&st);
@@ -213,21 +222,6 @@ static void audio_log_cb(const char *tag, uint32_t a, uint32_t b, uint32_t c) {
     klogf("[AUDIO] %s %x %x %x\n", tag, (unsigned)a, (unsigned)b, (unsigned)c);
 }
 
-static int fmr_audio_cb(int on, int speaker) {
-    if (on) {
-        (void)audio_set_route(speaker ? AUDIO_ROUTE_SPK : AUDIO_ROUTE_HS);
-    }
-    return audio_set_fm_bypass(on);
-}
-
-static const struct fmr_ops s_fmr_ops = {
-    .msleep        = msleep,
-    .udelay        = udelay,
-    .set_audio_fm  = fmr_audio_cb,
-    .set_dsp_w4    = audio_set_fm_cmd23_w4,
-    .set_dvfs_hold = time_dvfs_hold
-};
-
 static const struct audio_ops s_audio_ops = {
     .msleep   = msleep,
     .udelay   = udelay,
@@ -251,6 +245,39 @@ static void on_audio_event(const struct ipc_msg *msg, void *ctx) {
         audio_sync_timer();
     }
 }
+#endif /* CATFISHOS_CONFIG_AUDIO */
+
+#if CATFISHOS_CONFIG_FMR
+static int fmr_audio_cb(int on, int speaker) {
+#if CATFISHOS_CONFIG_AUDIO
+    if (on) {
+        (void)audio_set_route(speaker ? AUDIO_ROUTE_SPK : AUDIO_ROUTE_HS);
+    }
+    return audio_set_fm_bypass(on);
+#else
+    (void)on;
+    (void)speaker;
+    return 0;
+#endif
+}
+
+static int fmr_dsp_w4_cb(uint16_t w4) {
+#if CATFISHOS_CONFIG_AUDIO
+    return audio_set_fm_cmd23_w4(w4);
+#else
+    (void)w4;
+    return 0;
+#endif
+}
+
+static const struct fmr_ops s_fmr_ops = {
+    .msleep        = msleep,
+    .udelay        = udelay,
+    .set_audio_fm  = fmr_audio_cb,
+    .set_dsp_w4    = fmr_dsp_w4_cb,
+    .set_dvfs_hold = time_dvfs_hold
+};
+#endif /* CATFISHOS_CONFIG_FMR */
 
 static void on_usb_event(const struct ipc_msg *msg, void *ctx) {
     struct usb_svc_state *st = (struct usb_svc_state *)ctx;
@@ -409,6 +436,7 @@ static void boot_display(void) {
     log_flush_sync(200000U);
 }
 
+#if CATFISHOS_CONFIG_AUDIO
 static void boot_audio(void) {
     int aud_bind_rc = ipc_port_bind(IPC_PORT_AUDIO, on_audio_event, NULL);
     if (aud_bind_rc != IPC_OK) {
@@ -438,6 +466,7 @@ static void boot_audio(void) {
                   (unsigned)ast.fail_ram_probe);
     }
 }
+#endif /* CATFISHOS_CONFIG_AUDIO */
 
 static void boot_peripherals(void) {
     (void)ipc_port_bind(IPC_PORT_INPUT, on_input_event, NULL);
@@ -484,7 +513,10 @@ static void boot_peripherals(void) {
     } else {
         klog_err("[PMU] init failed (%d)\n", pmu_rc);
     }
+#if CATFISHOS_CONFIG_AUDIO
     boot_audio();
+#endif
+#if CATFISHOS_CONFIG_FMR
     fmr_set_ops(&s_fmr_ops);
     int fmr_rc = fmr_init();
     {
@@ -501,6 +533,8 @@ static void boot_peripherals(void) {
                       fmr_rc, (unsigned)fst.hw_present, (unsigned)fst.raw_2fa8);
         }
     }
+#endif
+#if CATFISHOS_CONFIG_WIFI
     int wifi_rc = wifi_init(wifi_ar6k_get_ops());
     net_init();
     {
@@ -520,6 +554,7 @@ static void boot_peripherals(void) {
     if (wifi_svc_init() != WIFI_SVC_OK) {
         klog_err("[WIFI] wifi_svc_init failed (sync shell fallback)\n");
     }
+#endif
     if (lcd_framebuffer() != NULL && ui_init() != 0) {
         if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
             klog_info("[FBCON] 30x40 console active\n");
@@ -570,6 +605,7 @@ void kmain(void) {
     boot_peripherals();
     boot_power_and_timers(&usb_state);
 
+#if CATFISHOS_CONFIG_AUDIO
     /* Start boot chime only after ui_init()/pm_init() so IPC immediately paces
      * 5 ms INT6 PCM TX frames instead of bursting queued frames into DSP. */
     struct audio_state ast;
@@ -578,6 +614,7 @@ void kmain(void) {
         (void)audio_play_chime(AUDIO_CHIME_BOOT);
         audio_sync_timer();
     }
+#endif
 
     klog_info("[BOOT] CatFishOS ready\n");
     ipc_run();

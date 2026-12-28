@@ -345,15 +345,21 @@ void pm_record_battery_sample(uint32_t now_ms, uint8_t pct, uint8_t valid, uint8
     }
 
     if (s_bat_count >= PM_BAT_HIST_MAX) {
-        /* Compact older entries (keep index 0 and every odd slot in first half) */
-        uint16_t w = 1U;
-        for (uint16_t i = 1U; i < 64U; i += 2U) {
-            s_bat_hist[w++] = s_bat_hist[i];
+        /* Drop the densest interior sample so history retains uniform
+         * temporal coverage instead of repeatedly decimating the oldest bin. */
+        uint16_t victim = 1U;
+        uint32_t best_span = 0xFFFFFFFFU;
+        for (uint16_t i = 1U; i + 1U < s_bat_count; i++) {
+            uint32_t span = s_bat_hist[i + 1U].uptime_s - s_bat_hist[i - 1U].uptime_s;
+            if (span < best_span) {
+                best_span = span;
+                victim = i;
+            }
         }
-        for (uint16_t i = 64U; i < s_bat_count; i++) {
-            s_bat_hist[w++] = s_bat_hist[i];
+        for (uint16_t i = victim; i + 1U < s_bat_count; i++) {
+            s_bat_hist[i] = s_bat_hist[i + 1U];
         }
-        s_bat_count = w;
+        s_bat_count--;
     }
 
     s_bat_hist[s_bat_count].uptime_s = now_s;

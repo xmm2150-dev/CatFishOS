@@ -47,12 +47,9 @@ static uint32_t advance_ticks_from_26m_locked(uint32_t now_26m, int is_capcom_ir
         return 0U;
     }
 
-    if (s_deep_idle != 0U || !is_capcom_irq) {
-        s_last_tick_26m += dt_ticks * TIME_POLL_PER_TICK;
-        if ((int32_t)(now_26m - s_last_tick_26m) < 0) {
-            s_last_tick_26m = now_26m;
-        }
-    } else {
+    s_last_tick_26m += dt_ticks * TIME_POLL_PER_TICK;
+    if ((int32_t)(now_26m - s_last_tick_26m) < 0 ||
+        (int32_t)(now_26m - s_last_tick_26m) > (int32_t)(TIME_POLL_PER_TICK * TIME_HZ)) {
         s_last_tick_26m = now_26m;
     }
 
@@ -113,6 +110,9 @@ static uint32_t __attribute__((noinline)) bench_alu16(uint32_t iters) {
     uint32_t res;
     __asm__ volatile(
         "mov r1, #0\n"
+        "mov r2, #0\n"
+        "mov r3, #0\n"
+        "mov r12, #0\n"
         ".balign 32\n"
         "1:\n"
         "add r1, r1, #1\n"
@@ -145,6 +145,9 @@ static uint32_t __attribute__((noinline)) bench_alu32(uint32_t iters) {
     uint32_t res;
     __asm__ volatile(
         "mov r1, #0\n"
+        "mov r2, #0\n"
+        "mov r3, #0\n"
+        "mov r12, #0\n"
         ".balign 32\n"
         "1:\n"
         "add r1, r1, #1\n"

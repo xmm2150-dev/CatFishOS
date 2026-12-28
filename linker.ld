@@ -22,52 +22,7 @@ SECTIONS
         KEEP(*(.text.boot))
     } > SDRAM
 
-    /* Public API sections are link-time roots.  --gc-sections otherwise
-     * silently drops a documented module interface (icu_read_*,
-     * timer_poll_*, capcom_*, kmalloc*, msleep/udelay, log_*,
-     * dwc2_ep0_*) as soon as the current build has no caller for it,
-     * contradicting the "drivers expose their public .h, kernel wires
-     * them" contract in docs/ARCHITECTURE.md.  With -ffunction-sections
-     * each function is its own .text.<name> section, so the prefixes
-     * below pin exactly the documented API (one-shot keep-all of
-     * .text.* would defeat --gc-sections entirely). */
     .text : ALIGN(4) {
-        KEEP(*(.text.icu_*))
-        KEEP(*(.text.timer_*))
-        KEEP(*(.text.capcom_*))
-        KEEP(*(.text.usb_*))
-        KEEP(*(.text.dwc2_*))
-        KEEP(*(.text.mm_*))
-        KEEP(*(.text.mmu_*))
-        KEEP(*(.text.dcache_*))
-        KEEP(*(.text.kmalloc*))
-        KEEP(*(.text.kzalloc*))
-        KEEP(*(.text.krealloc))
-        KEEP(*(.text.kfree*))
-        KEEP(*(.text.ctx_switch))
-        KEEP(*(.text.thread_*))
-        KEEP(*(.text.sched_*))
-        KEEP(*(.text.log_*))
-        KEEP(*(.text.klog*))
-        KEEP(*(.text.kvlog*))
-        KEEP(*(.text.ipc_*))
-        KEEP(*(.text.shell_*))
-        KEEP(*(.text.time_*))
-        KEEP(*(.text.uptime_*))
-        KEEP(*(.text.lcd_*))
-        KEEP(*(.text.fbcon_*))
-        KEEP(*(.text.rtc_*))
-        KEEP(*(.text.kpd_*))
-        KEEP(*(.text.i2c_*))
-        KEEP(*(.text.tsp_*))
-        KEEP(*(.text.pmu_*))
-        KEEP(*(.text.audio_*))
-        KEEP(*(.text.fmr_*))
-        KEEP(*(.text.udelay))
-        KEEP(*(.text.msleep))
-        KEEP(*(.text.panic*))
-        KEEP(*(.text.exc_*))
-        KEEP(*(.text.syscall_*))
         *(.text*)
     } > SDRAM
 
@@ -127,16 +82,14 @@ SECTIONS
         _stack_abt_top = .;
         . += 0x1000;
         _stack_und_top = .;
-        . += 0x2000;
-        _stack_sys_top = .;
         . += 0x8000;
         _stack_svc_top = .;
     } > SDRAM
 
-    /* 16 KiB-aligned L1 page table placed at the top of the 512 KiB window
-     * to avoid wasting up to 16 KiB of alignment padding between .bss and
-     * .stacks (mmu_build_tables() zeroes every entry explicitly). */
+    /* 16 KiB-aligned L1 page table placed above .stacks within the 1 MiB
+     * kernel window (mmu_build_tables() zeroes every entry explicitly). */
     .mmu_l1 (NOLOAD) : ALIGN(16384) {
+        __mmu_l1_start__ = .;
         *(.mmu_l1)
         . = ALIGN(4);
         __mmu_l1_end__ = .;

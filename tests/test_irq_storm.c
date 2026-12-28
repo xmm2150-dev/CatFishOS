@@ -25,7 +25,8 @@ uint32_t time_ticks(void) { return g_ticks; }
 uint32_t uptime_ms(void) { return g_ticks * TIME_TICK_MS; }
 
 thread_id_t thread_current_id(void) { return THREAD_MAIN_ID; }
-const struct cred *thread_current_cred(void) { return NULL; }
+static const struct cred g_root_cred = { CRED_UID_ROOT, CRED_GID_ROOT, CAP_ALL };
+const struct cred *thread_current_cred(void) { return &g_root_cred; }
 int sched_is_running(void) { return 0; }
 void sched_wake_ipc_port(uint16_t port) { (void)port; }
 void sched_wake_thread(thread_id_t id) { (void)id; }

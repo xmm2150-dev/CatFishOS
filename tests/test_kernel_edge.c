@@ -74,7 +74,8 @@ static uint32_t g_cur_tid = THREAD_MAIN_ID;
 thread_id_t thread_current_id(void) { return g_cur_tid; }
 void thread_sleep_ms(uint32_t ms) { (void)ms; }
 uint32_t thread_reap(void) { return 0U; }
-const struct cred *thread_current_cred(void) { return NULL; }
+static const struct cred g_root_cred = { CRED_UID_ROOT, CRED_GID_ROOT, CAP_ALL };
+const struct cred *thread_current_cred(void) { return &g_root_cred; }
 
 int main(void) {
     /* 1. time_ms_to_ticks() must never overflow to 1 tick on large values */

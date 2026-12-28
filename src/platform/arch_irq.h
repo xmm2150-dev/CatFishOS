@@ -13,6 +13,7 @@
 static inline uint32_t irq_save(void) { return 0U; }
 static inline void irq_restore(uint32_t cpsr) { (void)cpsr; }
 static inline void irq_disable(void) {}
+static inline void irq_fiq_disable(void) {}
 static inline void irq_enable(void) {}
 static inline int irq_enabled(void) { return 1; }
 #else
@@ -42,6 +43,17 @@ static inline void irq_restore(uint32_t cpsr) {
 
 static inline void irq_disable(void) {
     (void)irq_save();
+}
+
+static inline void irq_fiq_disable(void) {
+    uint32_t cpsr;
+    __asm__ volatile (
+        "mrs %0, CPSR\n\t"
+        "orr %0, %0, #0xC0\n\t"
+        "msr CPSR_c, %0\n\t"
+        : "=&r" (cpsr)
+        :
+        : "memory");
 }
 
 static inline void irq_enable(void) {

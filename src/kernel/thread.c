@@ -384,7 +384,11 @@ static int thread_create_common(const char *name, thread_fn_t entry, void *arg,
         *out_id = tid;
     }
     if (s_running && s_current != NULL && slot->prio < s_current->prio) {
-        sched_switch_locked(flags, 0);
+        if (s_preempt_lock != 0U) {
+            s_deferred_resched = 1;
+        } else {
+            sched_switch_locked(flags, 0);
+        }
     }
     irq_restore(flags);
     return 0;
@@ -446,15 +450,21 @@ uint32_t thread_reap(void) {
         uint32_t kstack_slot = THREAD_KSTACK_NONE;
         uint8_t is_user = 0U;
         struct mmu_user_as as_copy;
+        uint32_t slot_idx = THREAD_MAX;
         uint32_t flags = irq_save();
         for (uint32_t i = 0U; i < THREAD_MAX; i++) {
             struct thread_tcb *t = &s_threads[i];
-            if (t->state == THREAD_ZOMBIE && t->detached != 0U && t != s_current) {
+            if (t->state == THREAD_ZOMBIE && t->detached != 0U && t != s_current &&
+                (s_reserved_mask & (1U << i)) == 0U) {
                 tid = t->id;
                 stack_to_free = t->stack_base;
                 kstack_slot = t->kstack_slot;
                 is_user = t->is_user;
                 as_copy = t->user_as;
+                slot_idx = i;
+                /* Hold slot reservation until kstack/AS teardown completes so
+                 * a concurrent thread_create cannot reuse and lose its stack. */
+                s_reserved_mask |= (1U << i);
                 mm_zero(t, sizeof(*t));
                 break;
             }
@@ -464,6 +474,11 @@ uint32_t thread_reap(void) {
             break;
         }
         release_thread_resources(tid, stack_to_free, kstack_slot, is_user, &as_copy);
+        if (slot_idx < THREAD_MAX) {
+            flags = irq_save();
+            s_reserved_mask &= ~(1U << slot_idx);
+            irq_restore(flags);
+        }
         reaped++;
     }
     return reaped;
@@ -485,6 +500,11 @@ int thread_join(thread_id_t id, int32_t *out_code, uint32_t timeout_ms) {
             return -1;
         }
         if (t->state == THREAD_ZOMBIE) {
+            uint32_t slot_idx = (uint32_t)(t - s_threads);
+            if ((s_reserved_mask & (1U << slot_idx)) != 0U) {
+                irq_restore(flags);
+                return -1;
+            }
             if (out_code != NULL) {
                 *out_code = t->exit_code;
             }
@@ -493,9 +513,13 @@ int thread_join(thread_id_t id, int32_t *out_code, uint32_t timeout_ms) {
             uint32_t kstack_slot = t->kstack_slot;
             uint8_t is_user = t->is_user;
             struct mmu_user_as as_copy = t->user_as;
+            s_reserved_mask |= (1U << slot_idx);
             mm_zero(t, sizeof(*t));
             irq_restore(flags);
             release_thread_resources(tid, stack_to_free, kstack_slot, is_user, &as_copy);
+            flags = irq_save();
+            s_reserved_mask &= ~(1U << slot_idx);
+            irq_restore(flags);
             return 0;
         }
         if (s_current == NULL || s_current->id == id) {

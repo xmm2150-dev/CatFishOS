@@ -45,6 +45,7 @@ void exc_report(uint32_t kind, uint32_t spsr, uint32_t lr, uint32_t far) {
     if (exc_seen != 0U) {
         for (;;) {}
     }
+    irq_fiq_disable();
     exc_seen = 1U;
     exc_info[0] = kind;
     exc_info[1] = spsr;
@@ -73,7 +74,7 @@ static int ends_with_newline(const char *s) {
 }
 
 void __attribute__((noreturn)) panic(const char *fmt, ...) {
-    irq_disable();
+    irq_fiq_disable();
     klogf("[PANIC] ");
     if (fmt != NULL) {
         va_list ap;

@@ -20,7 +20,11 @@ void platform_udelay(uint32_t us) {
         return;
     }
 #ifndef CATFISHOS_HOST_TEST
-    for (volatile uint32_t i = 0U; i < us * 40U; i++) {
+    while (us > 0U) {
+        uint32_t chunk = (us > 1000000U) ? 1000000U : us;
+        for (volatile uint32_t i = 0U; i < chunk * 40U; i++) {
+        }
+        us -= chunk;
     }
 #else
     (void)us;

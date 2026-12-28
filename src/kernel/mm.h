@@ -1,7 +1,7 @@
 /*
  * mm.h - SDRAM physical heap (with kfree/coalescing) and uncached DMA pool.
  *
- * Main heap: [__heap_start__, __heap_end__] (0x60100000..0x63E00000, 61 MiB,
+ * Main heap: [__heap_start__, __heap_end__] (0x60100000..0x63D00000, 60 MiB,
  * Write-Back cached 0xC1E once mmu_init() runs).
  * DMA pool:  [MMU_DMA_UNCACHED_BASE, +1 MiB) (0x63E00000..0x63EFFFFF,
  * non-cacheable 0xC12), suitable for zero-maintenance DMA descriptors and

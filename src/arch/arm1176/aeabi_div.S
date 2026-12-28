@@ -33,23 +33,24 @@ __aeabi_uidivmod:
     moveq   r0, #0
     moveq   r1, #0
     bxeq    lr
+    cmp     r0, r1
+    movlo   r1, r0
+    movlo   r0, #0
+    bxlo    lr
+    clz     r2, r0              /* ARMv5 CLZ fast path (shift = clz(den)-clz(num)) */
+    clz     r3, r1
+    sub     ip, r3, r2          /* ip = shift (0..31) */
+    mov     r3, r1, lsl ip      /* r3 = aligned denominator */
     mov     r2, #0              /* r2 = quot */
-    mov     r3, #0              /* r3 = rem */
-    mov     ip, #1
-    mov     ip, ip, lsl #31     /* ip = bit mask, 0x80000000 .. 1 */
 .Laeabi_loop:
-    mov     r3, r3, lsl #1
-    orr     r3, r3, r0, lsr #31 /* rem = (rem << 1) | top numerator bit */
-    mov     r0, r0, lsl #1      /* shift numerator copy */
-    cmp     r3, r1
-    blo     .Laeabi_next        /* rem < den (unsigned): no subtract */
-    sub     r3, r3, r1
-    orr     r2, r2, ip          /* quot |= mask */
-.Laeabi_next:
-    movs    ip, ip, lsr #1
-    bne     .Laeabi_loop
+    cmp     r0, r3
+    subhs   r0, r0, r3
+    adc     r2, r2, r2          /* quot = (quot << 1) | (rem >= aligned_den) */
+    mov     r3, r3, lsr #1
+    subs    ip, ip, #1
+    bge     .Laeabi_loop
+    mov     r1, r0              /* rem */
     mov     r0, r2              /* quot */
-    mov     r1, r3              /* rem */
     bx      lr
 
 __aeabi_uidiv:

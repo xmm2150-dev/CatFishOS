@@ -47,35 +47,40 @@ int onenand_ro_read_page(uint32_t block, uint32_t page,
     wr16(ONENAND_REG_START_ADDR8, (uint16_t)((page & 0x3FU) << 2));
     wr16(ONENAND_REG_START_BUFFER, 0x0800U);
 
-    uint16_t cfg = rd16(ONENAND_REG_SYS_CFG1);
-    wr16(ONENAND_REG_SYS_CFG1, (uint16_t)(cfg & ONENAND_SYS_CFG1_ECC_MASK));
+    uint16_t cfg_orig = rd16(ONENAND_REG_SYS_CFG1);
+    wr16(ONENAND_REG_SYS_CFG1, (uint16_t)(cfg_orig & ONENAND_SYS_CFG1_ECC_MASK));
     wr16(ONENAND_REG_INT_STATUS, 0x0000U);
     wr16(ONENAND_REG_COMMAND, ONENAND_CMD_READ_PAGE);
 
+    int rc = ONENAND_RO_TIMEOUT;
     for (uint32_t spins = ONENAND_TMO_SPINS; spins > 0U; spins--) {
         if ((rd16(ONENAND_REG_INT_STATUS) & ONENAND_INT_MASTER) != 0U) {
             uint16_t cst = rd16(ONENAND_REG_CTRL_STATUS);
             if ((cst & ONENAND_STAT_ONGO) == 0U) {
                 if ((cst & ONENAND_STAT_ECC_ERR) != 0U) {
-                    return ONENAND_RO_IO;
+                    rc = ONENAND_RO_IO;
+                    break;
                 }
                 for (uint32_t i = 0U; i < ONENAND_RO_PAGE_SIZE / 2U; i++) {
                     uint16_t w = rd16(ONENAND_DATA_RAM0 + i * 2U);
                     out[i * 2U] = (uint8_t)(w & 0xFFU);
                     out[i * 2U + 1U] = (uint8_t)(w >> 8);
                 }
-                return ONENAND_RO_OK;
+                rc = ONENAND_RO_OK;
+                break;
             }
         }
     }
-    return ONENAND_RO_TIMEOUT;
+    wr16(ONENAND_REG_SYS_CFG1, cfg_orig);
+    return rc;
 #endif
 }
+
+static uint8_t s_ro_pg_buf[ONENAND_RO_PAGE_SIZE];
 
 int onenand_ro_read_stream(uint32_t block, uint32_t page, uint32_t in_page_off,
                            uint8_t *dst, uint32_t len, uint32_t max_block,
                            onenand_ro_page_cb_t override_cb) {
-    uint8_t pg_buf[ONENAND_RO_PAGE_SIZE];
     uint32_t copied = 0U;
 
     if (dst == NULL || in_page_off >= ONENAND_RO_PAGE_SIZE ||
@@ -87,7 +92,7 @@ int onenand_ro_read_stream(uint32_t block, uint32_t page, uint32_t in_page_off,
         if (block > max_block) {
             return ONENAND_RO_IO;
         }
-        int rc = reader(block, page, pg_buf);
+        int rc = reader(block, page, s_ro_pg_buf);
         if (rc != ONENAND_RO_OK) {
             return rc;
         }
@@ -96,7 +101,7 @@ int onenand_ro_read_stream(uint32_t block, uint32_t page, uint32_t in_page_off,
         if (take > avail) {
             take = avail;
         }
-        memcpy(dst + copied, pg_buf + in_page_off, take);
+        memcpy(dst + copied, s_ro_pg_buf + in_page_off, take);
         copied += take;
         in_page_off = 0U;
         if (++page >= ONENAND_RO_PAGES_PER_BLOCK) {

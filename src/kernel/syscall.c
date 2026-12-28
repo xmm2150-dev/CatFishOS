@@ -81,7 +81,7 @@ static int sys_ipc_send(uint32_t dst_port, uint32_t msg_ptr) {
         !ipc_port_is_owner(kmsg.src, thread_current_id())) {
         kmsg.src = IPC_PORT_NONE;
     }
-    kmsg.flags &= ~IPC_FLAG_FROM_ISR;
+    kmsg.flags &= ~(IPC_FLAG_FROM_ISR | IPC_FLAG_REPLY | IPC_FLAG_EXPECT_REPLY);
     return ipc_send((ipc_port_t)dst_port, &kmsg);
 }
 

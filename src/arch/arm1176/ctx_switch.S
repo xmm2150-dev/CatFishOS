@@ -1,14 +1,9 @@
 /*
  * ctx_switch.S - Cooperative SVC32 context switch for CatFishOS (ARM1176JZF-S).
  *
- * Saved register frame (16 words = 64 bytes, 8-byte aligned on SVC stack),
+ * Saved register frame (18 words = 72 bytes, 8-byte aligned on SVC stack),
  * identical to the IRQ preemption frame built in icu_dispatch.S:
- *   [sp +  0] CPSR
- *   [sp +  4] r0
- *   ...
- *   [sp + 52] r12
- *   [sp + 56] lr
- *   [sp + 60] pc
+ *   (see full 18-word layout below)
  */
 
     .section .text.ctx_switch, "ax"

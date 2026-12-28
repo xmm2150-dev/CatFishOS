@@ -369,7 +369,7 @@ static void boot_core_platform(struct usb_svc_state *usb_state,
     uint32_t cpu_khz = time_cpu_khz();
     uint32_t cpu_mhz = (cpu_khz + 500U) / 1000U;
     uint32_t scu_mhz = (time_scu_cpu_khz() + 500U) / 1000U;
-    klog_info("[BOOT] CatFishOS ready (vec=%x, mmu=%u, dc=%u, cpu=%uMHz, %uHz tick, ipc=on, sched=on, usb_irq=%u, heap=%u MiB)\n",
+    klog_info("[BOOT] core up (vec=%x, mmu=%u, dc=%u, cpu=%uMHz, %uHz tick, usb_irq=%u, heap=%u MiB)\n",
               (unsigned)vec_base,
               (unsigned)mmu_is_enabled(),
               (unsigned)mmu_dcache_enabled(),
@@ -484,27 +484,36 @@ static void boot_peripherals(void) {
     }
     boot_audio();
     fmr_set_ops(&s_fmr_ops);
-    (void)fmr_init();
+    int fmr_rc = fmr_init();
     {
         struct fmr_state fst;
         fmr_get_state(&fst);
-        klog_info("[FMR] probe ok present=%u id=%x 2f92=%x 2f9e=%x 2fa0=%x\n",
-                  (unsigned)fst.hw_present,
-                  (unsigned)fst.raw_2fa8,
-                  (unsigned)fst.raw_2f92,
-                  (unsigned)fst.raw_2f9e,
-                  (unsigned)fst.raw_2fa0);
+        if (fmr_rc == FMR_OK && fst.hw_present) {
+            klog_info("[FMR] present id=%x 2f92=%x 2f9e=%x 2fa0=%x\n",
+                      (unsigned)fst.raw_2fa8,
+                      (unsigned)fst.raw_2f92,
+                      (unsigned)fst.raw_2f9e,
+                      (unsigned)fst.raw_2fa0);
+        } else {
+            klog_info("[FMR] unprobed/absent rc=%d present=%u id=%x\n",
+                      fmr_rc, (unsigned)fst.hw_present, (unsigned)fst.raw_2fa8);
+        }
     }
-    (void)wifi_init(wifi_ar6k_get_ops());
+    int wifi_rc = wifi_init(wifi_ar6k_get_ops());
     net_init();
     {
         struct wifi_usif_probe wp;
-        (void)wifi_probe_usif(&wp);
-        klog_info("[WIFI] AR6005G ath6kl ready (USIF2=%x ok=%u id=%x clc=%x)\n",
-                  (unsigned)WIFI_USIF_BASE,
-                  (unsigned)wp.bus_ok,
-                  (unsigned)wp.id,
-                  (unsigned)wp.clc);
+        int wprc = wifi_probe_usif(&wp);
+        if (wifi_rc == WIFI_OK && wprc == WIFI_OK && wp.bus_ok) {
+            klog_info("[WIFI] USIF2=%x ok clc_stat=%x clc=%x (powered=0)\n",
+                      (unsigned)WIFI_USIF_BASE,
+                      (unsigned)wp.id,
+                      (unsigned)wp.clc);
+        } else {
+            klog_err("[WIFI] USIF2 probe failed init_rc=%d probe_rc=%d ok=%u clc_stat=%x clc=%x\n",
+                     wifi_rc, wprc, (unsigned)wp.bus_ok,
+                     (unsigned)wp.id, (unsigned)wp.clc);
+        }
     }
     if (wifi_svc_init() != WIFI_SVC_OK) {
         klog_err("[WIFI] wifi_svc_init failed (sync shell fallback)\n");
@@ -568,5 +577,6 @@ void kmain(void) {
         audio_sync_timer();
     }
 
+    klog_info("[BOOT] CatFishOS ready\n");
     ipc_run();
 }

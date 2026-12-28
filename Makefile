@@ -179,10 +179,11 @@ check: $(BUILD_DIR)/CatFishOS.elf $(BUILD_DIR)/CatFishOS.bin
 		|| echo "[+] check: src/drivers/ layer isolation clean"
 	@size $<
 	@top=$$($(CROSS_COMPILE)nm $< | awk '$$3 == "__mmu_l1_end__" { print "0x" $$1 }'); \
+	 l1s=$$($(CROSS_COMPILE)nm $< | awk '$$3 == "__mmu_l1_start__" { print "0x" $$1 }'); \
 	 used=$$(( top - 0x60000000 )); \
 	 free=$$(( 0x60100000 - top )); \
 	 stk=$$($(CROSS_COMPILE)nm $< | awk '$$3 == "_stack_svc_top" { print "0x" $$1 }'); \
-	 gap=$$(( 0x600FC000 - stk )); \
+	 gap=$$(( l1s - stk )); \
 	 printf "[+] check: SDRAM budget used=%d B / 1048576 B, headroom=%d B (%.1f KiB), pre-L1 gap=%d B (%.1f KiB)\n" "$$used" "$$free" "$$(awk -v f="$$free" 'BEGIN{print f/1024}')" "$$gap" "$$(awk -v g="$$gap" 'BEGIN{print g/1024}')"
 
 dis: $(BUILD_DIR)/CatFishOS.elf

@@ -187,7 +187,12 @@ static int arena_free(struct mm_arena *a, void *ptr) {
     uint32_t flags = irq_save();
     struct mm_block *b = (struct mm_block *)(p - sizeof(struct mm_block));
     if (b->magic != MM_MAGIC_USED || b->size < sizeof(struct mm_block) ||
-        (uintptr_t)b + b->size > a->end) {
+        (b->size & (MM_MIN_ALIGN - 1U)) != 0U ||
+        (uintptr_t)b + b->size > a->end ||
+        (b->next != NULL && ((uintptr_t)b->next < a->start || (uintptr_t)b->next >= a->end ||
+                             b->next->prev != b)) ||
+        (b->prev != NULL && ((uintptr_t)b->prev < a->start || (uintptr_t)b->prev >= a->end ||
+                             b->prev->next != b))) {
         irq_restore(flags);
         klog_err("[MM] invalid/double kfree at %x\n", (unsigned)p);
         return -1;

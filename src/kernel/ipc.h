@@ -125,7 +125,7 @@ int ipc_timer_add(ipc_port_t dst, uint32_t interval_ms, int periodic,
                   uint32_t cookie, uint32_t *out_id);
 int ipc_timer_cancel(uint32_t timer_id);
 
-/* Hook called from CAPCOM 100Hz tick ISR (time.c). */
+/* Hook called from CAPCOM 250Hz tick ISR (time.c). */
 void ipc_on_tick_from_isr(uint32_t ticks);
 
 /* Idle/drain hook (log + USB EP0) + main event-driven dispatcher loop. */

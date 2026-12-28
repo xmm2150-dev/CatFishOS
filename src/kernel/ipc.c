@@ -114,14 +114,17 @@ static int ipc_caller_allowed(uint32_t req_caps) {
     }
     const struct cred *c = thread_current_cred();
     if (c == NULL) {
-        return 1;
+        return 0;
     }
     return cred_has(c, req_caps);
 }
 
 static int ipc_caller_owns(const struct ipc_port_slot *slot) {
     thread_id_t tid = thread_current_id();
-    if (slot->owner_tid == THREAD_INVALID_ID || slot->owner_tid == tid) {
+    if (slot->owner_tid == THREAD_INVALID_ID) {
+        return 0;
+    }
+    if (slot->owner_tid == tid) {
         return 1;
     }
     return ipc_caller_allowed(CAP_SYS_ADMIN);
@@ -232,7 +235,8 @@ int ipc_port_unbind(ipc_port_t port) {
     return IPC_OK;
 }
 
-static int ipc_enqueue(ipc_port_t dst, const struct ipc_msg *msg, uint32_t extra_flags) {
+static int ipc_enqueue_ex(ipc_port_t dst, const struct ipc_msg *msg,
+                          uint32_t extra_flags, uint32_t *out_seq) {
     if (msg == NULL) {
         return IPC_ERR_ARG;
     }
@@ -263,6 +267,9 @@ static int ipc_enqueue(ipc_port_t dst, const struct ipc_msg *msg, uint32_t extra
             s_next_seq = 1U;
         }
     }
+    if (out_seq != NULL) {
+        *out_seq = entry->seq;
+    }
     slot->head++;
     s_ready_mask |= (1U << dst);
     s_stats.sent++;
@@ -277,6 +284,10 @@ static int ipc_enqueue(ipc_port_t dst, const struct ipc_msg *msg, uint32_t extra
         sched_wake_thread(THREAD_MAIN_ID);
     }
     return IPC_OK;
+}
+
+static int ipc_enqueue(ipc_port_t dst, const struct ipc_msg *msg, uint32_t extra_flags) {
+    return ipc_enqueue_ex(dst, msg, extra_flags, NULL);
 }
 
 int ipc_send(ipc_port_t dst, const struct ipc_msg *msg) {
@@ -417,9 +428,25 @@ int ipc_call(ipc_port_t dst, const struct ipc_msg *req,
     outgoing.dst = dst;
     outgoing.flags |= IPC_FLAG_EXPECT_REPLY;
 
-    int rc = ipc_send(dst, &outgoing);
+    uint32_t expected_seq = 0U;
+    int rc = ipc_enqueue_ex(dst, &outgoing, 0U, &expected_seq);
     if (rc == IPC_OK) {
-        rc = ipc_recv(reply_port, reply_out, timeout_ms);
+        uint32_t start_ms = uptime_ms();
+        for (;;) {
+            uint32_t elapsed = uptime_ms() - start_ms;
+            if (elapsed >= timeout_ms) {
+                rc = IPC_ERR_TIMEOUT;
+                break;
+            }
+            rc = ipc_recv(reply_port, reply_out, timeout_ms - elapsed);
+            if (rc != IPC_OK) {
+                break;
+            }
+            if ((reply_out->flags & IPC_FLAG_REPLY) != 0U &&
+                reply_out->seq == expected_seq) {
+                break;
+            }
+        }
     }
 
     if (own_reply_port) {

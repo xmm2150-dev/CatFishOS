@@ -19,6 +19,7 @@
 #include <stddef.h>
 
 #define LOG_RING_BYTES   8192U
+#define LOG_RING_MASK    (LOG_RING_BYTES - 1U)
 #define LOG_DMA_BYTES    512U
 
 static uint8_t s_ring[LOG_RING_BYTES];
@@ -27,7 +28,8 @@ static uint32_t s_tail;
 static uint32_t s_fb_tail;
 static uint32_t s_dropped_bytes;
 
-static uint8_t s_dma_buf[LOG_DMA_BYTES] __attribute__((aligned(32)));
+static uint8_t s_dma_buf_fallback[LOG_DMA_BYTES] __attribute__((aligned(32)));
+static uint8_t *s_dma_buf = s_dma_buf_fallback;
 static uint32_t s_dma_len;
 static uint32_t s_dma_end;
 static int s_dma_busy;
@@ -62,6 +64,14 @@ void log_init(void) {
     s_usb_rx_pkts_seen = 0U;
     s_log_level = CATFISHOS_DEBUG ? (uint8_t)LOG_LEVEL_DBG : (uint8_t)LOG_LEVEL_INFO;
     s_input_trace = 0U;
+#ifndef CATFISHOS_HOST_TEST
+    if (s_dma_buf == s_dma_buf_fallback) {
+        uint8_t *unc = (uint8_t *)kmalloc_dma(LOG_DMA_BYTES, 32U);
+        if (unc != NULL) {
+            s_dma_buf = unc;
+        }
+    }
+#endif
 }
 
 void log_set_level(enum log_level lvl) {
@@ -90,6 +100,17 @@ uint32_t log_write_seq(void) {
     return s_head;
 }
 
+static void ring_copy_out(void *dst, uint32_t start, uint32_t len) {
+    uint32_t off = start & LOG_RING_MASK;
+    uint32_t first = LOG_RING_BYTES - off;
+    if (first >= len) {
+        mm_copy(dst, &s_ring[off], len);
+    } else {
+        mm_copy(dst, &s_ring[off], first);
+        mm_copy((uint8_t *)dst + first, &s_ring[0], len - first);
+    }
+}
+
 uint32_t log_copy_tail(char *dst, uint32_t cap) {
     if (dst == NULL || cap == 0U) {
         return 0U;
@@ -102,15 +123,7 @@ uint32_t log_copy_tail(char *dst, uint32_t cap) {
         irq_restore(flags);
         return 0U;
     }
-    uint32_t start = s_head - want;
-    uint32_t off = start % LOG_RING_BYTES;
-    uint32_t first = LOG_RING_BYTES - off;
-    if (first >= want) {
-        mm_copy(dst, &s_ring[off], want);
-    } else {
-        mm_copy(dst, &s_ring[off], first);
-        mm_copy(dst + first, &s_ring[0], want - first);
-    }
+    ring_copy_out(dst, s_head - want, want);
     dst[want] = '\0';
     irq_restore(flags);
     return want;
@@ -123,7 +136,7 @@ static void ring_putc(char c) {
         s_tail++;
         s_dropped_bytes++;
     }
-    s_ring[s_head % LOG_RING_BYTES] = (uint8_t)c;
+    s_ring[s_head & LOG_RING_MASK] = (uint8_t)c;
     s_head++;
 }
 
@@ -141,12 +154,20 @@ static void ring_put_u32(uint32_t v, unsigned base, int upper) {
         ring_putc('0');
         return;
     }
-    while (v != 0U) {
-        uint32_t digit = v % base;
-        tmp[n] = (char)((digit < 10U) ? ('0' + digit)
-                                     : ((upper ? 'A' : 'a') + (digit - 10U)));
-        n++;
-        v /= base;
+    if (base == 16U) {
+        char base_a = upper ? 'A' : 'a';
+        while (v != 0U) {
+            uint32_t digit = v & 0xFU;
+            tmp[n++] = (char)((digit < 10U) ? ('0' + digit) : (base_a + (digit - 10U)));
+            v >>= 4;
+        }
+    } else {
+        while (v != 0U) {
+            uint32_t digit = v % base;
+            tmp[n++] = (char)((digit < 10U) ? ('0' + digit)
+                                           : ((upper ? 'A' : 'a') + (digit - 10U)));
+            v /= base;
+        }
     }
     while (n != 0U) {
         n--;
@@ -244,14 +265,7 @@ static void log_drain_fbcon(void) {
             break;
         }
         uint32_t n = (avail < (uint32_t)sizeof(chunk)) ? avail : (uint32_t)sizeof(chunk);
-        uint32_t off = s_fb_tail % LOG_RING_BYTES;
-        uint32_t first = LOG_RING_BYTES - off;
-        if (first >= n) {
-            mm_copy(chunk, &s_ring[off], n);
-        } else {
-            mm_copy(chunk, &s_ring[off], first);
-            mm_copy(&chunk[first], &s_ring[0], n - first);
-        }
+        ring_copy_out(chunk, s_fb_tail, n);
         s_fb_tail += n;
         irq_restore(flags);
 
@@ -323,13 +337,18 @@ void log_flush_sync(uint32_t max_polls) {
 }
 
 void log_service_or_wfi(void) {
+    uint32_t flags = irq_save();
     if (log_has_pending()) {
+        irq_restore(flags);
         log_flush_poll();
         usb_poll_ep0();
-    } else {
-        usb_poll_ep0();
+        return;
+    }
+    usb_poll_ep0();
+    if (!log_has_pending()) {
         cpu_wfi();
     }
+    irq_restore(flags);
 }
 
 static void log_flush_poll_locked(void) {
@@ -399,14 +418,7 @@ static void log_flush_poll_locked(void) {
 
     uint32_t avail = s_head - s_tail;
     uint32_t n = (avail < LOG_DMA_BYTES) ? avail : LOG_DMA_BYTES;
-    uint32_t off = s_tail % LOG_RING_BYTES;
-    uint32_t first = LOG_RING_BYTES - off;
-    if (first >= n) {
-        mm_copy(s_dma_buf, &s_ring[off], n);
-    } else {
-        mm_copy(s_dma_buf, &s_ring[off], first);
-        mm_copy(&s_dma_buf[first], &s_ring[0], n - first);
-    }
+    ring_copy_out(s_dma_buf, s_tail, n);
     s_dma_len = n;
     s_dma_end = s_tail + n;
     irq_restore(flags);

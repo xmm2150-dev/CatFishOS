@@ -33,7 +33,26 @@ INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel -Isrc/ui \
              -Isrc/drivers/audio -Isrc/drivers/fmr -Isrc/drivers/wifi -Isrc/drivers/bt \
              -I$(VENDOR_DIR)/wifi -I$(VENDOR_DIR)/bt
 
+# Device profile (configs/<name>_defconfig or explicit path).
+# Precedence: CLI overrides > defconfig > fallback defaults below.
+DEFCONFIG ?= gt_s5222
+ifneq ($(wildcard $(DEFCONFIG)),)
+DEFCONFIG_FILE := $(DEFCONFIG)
+else ifneq ($(wildcard configs/$(DEFCONFIG)),)
+DEFCONFIG_FILE := configs/$(DEFCONFIG)
+else
+DEFCONFIG_FILE := configs/$(DEFCONFIG)_defconfig
+endif
+ifeq ($(filter clean list-configs test test-%,$(MAKECMDGOALS)),)
+ifeq ($(wildcard $(DEFCONFIG_FILE)),)
+$(error Missing defconfig '$(DEFCONFIG_FILE)'; run 'make list-configs')
+endif
+include $(DEFCONFIG_FILE)
+endif
+
 # Verbose debug logs & modular subsystem flags
+DEVICE_NAME ?= GT-S5222
+DEVICE_MODEL ?= Samsung GT-S5222
 DEBUG ?= 0
 OPT_FLAG ?= -O2
 CONFIG_WIFI ?= 1
@@ -80,6 +99,8 @@ CFLAGS    := $(CPUFLAGS) $(OPT_FLAG) -Wall -Wextra -Werror -ffreestanding -fno-b
              -DCATFISHOS_CONFIG_SELFTEST=$(CONFIG_SELFTEST) \
              -DCATFISHOS_CONFIG_DEVMEM=$(CONFIG_DEVMEM) \
              -DCATFISHOS_CONFIG_AUDIO_NAND=$(CONFIG_AUDIO_NAND) \
+             -DCATFISHOS_DEVICE_NAME=\"$(DEVICE_NAME)\" \
+             '-DCATFISHOS_DEVICE_MODEL="$(DEVICE_MODEL)"' \
              -DCATFISHOS_COMPILER=\"$(notdir $(CC))\" \
              -DCATFISHOS_OPT=\"$(OPT_FLAG)\" \
              -DLCD_PANEL_BOE_DEFAULT=$(LCD_PANEL_BOE) \
@@ -107,7 +128,8 @@ LINK_CMD  = $(LD) $(LDFLAGS) $(OBJS) -o $@
 endif
 
 BUILD_DIR := build
-BUILD_CFG := TOOLCHAIN=$(TOOLCHAIN) LTO=$(LTO) DEBUG=$(DEBUG) OPT_FLAG=$(OPT_FLAG) \
+BUILD_CFG := DEFCONFIG=$(DEFCONFIG) DEVICE_NAME=$(DEVICE_NAME) DEVICE_MODEL=$(DEVICE_MODEL) \
+             TOOLCHAIN=$(TOOLCHAIN) LTO=$(LTO) DEBUG=$(DEBUG) OPT_FLAG=$(OPT_FLAG) \
              CONFIG_WIFI=$(CONFIG_WIFI) CONFIG_FMR=$(CONFIG_FMR) CONFIG_AUDIO=$(CONFIG_AUDIO) \
              CONFIG_BT=$(CONFIG_BT) CONFIG_SELFTEST=$(CONFIG_SELFTEST) \
              CONFIG_DEVMEM=$(CONFIG_DEVMEM) CONFIG_AUDIO_NAND=$(CONFIG_AUDIO_NAND) \
@@ -324,10 +346,16 @@ $(addprefix test-,$(TEST_NAMES)): test-%: $(BUILD_DIR)/test_%
 
 test: $(addprefix test-,$(TEST_NAMES))
 
+list-configs:
+	@for f in configs/*_defconfig; do \
+		name=$$(basename "$$f" _defconfig); \
+		printf '%s\n' "$$name"; \
+	done
+
 clean:
 	rm -rf $(BUILD_DIR)
 
 DEPS := $(shell find $(BUILD_DIR) -name '*.d' 2>/dev/null)
 -include $(DEPS)
 
-.PHONY: all check dis test clean $(addprefix test-,$(TEST_NAMES))
+.PHONY: all check dis test list-configs clean $(addprefix test-,$(TEST_NAMES))

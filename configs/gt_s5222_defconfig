@@ -1,0 +1,15 @@
+# Default CatFishOS device configuration: Samsung GT-S5222 (PMB8815 / XMM2150)
+DEVICE_NAME        ?= GT-S5222
+DEVICE_MODEL       ?= Samsung GT-S5222
+
+# Subsystems
+CONFIG_WIFI        ?= 1
+CONFIG_FMR         ?= 1
+CONFIG_AUDIO       ?= 1
+CONFIG_BT          ?= 0
+CONFIG_SELFTEST    ?= 0
+CONFIG_AUDIO_NAND  ?= 0
+
+# Display options
+LCD_PANEL_BOE      ?= 0
+LCD_SKIP_BACKLIGHT ?= 0

@@ -27,17 +27,24 @@ Known issues / unfinished:
 Requirements: `arm-none-eabi-gcc` (or `clang` + `lld`), `gcc` for host tests, Python 3 + `pyusb` for the host reader.
 
 ```bash
-# Default build (gcc)
+# Default build (gcc, DEFCONFIG=gt_s5222)
 make all check test
+
+# List available device profiles (configs/*_defconfig)
+make list-configs
+
+# Minimal vendor-free build for another PMB8815 board
+make DEFCONFIG=pmb8815_minimal all check
 
 # Clang + LTO build
 make TOOLCHAIN=clang OPT_FLAG=-O2 LTO=1 all check test
 
-# Minimal build without optional wireless/audio subsystems
-make CONFIG_WIFI=0 CONFIG_FMR=0 CONFIG_AUDIO=0 all check
-
-# Optional flags: DEBUG=1, CONFIG_BT=1, CONFIG_SELFTEST=1, CONFIG_DEVMEM=1, CONFIG_AUDIO_NAND=1
+# Optional CLI overrides (CLI > defconfig > Makefile fallback):
+# DEBUG=1, CONFIG_WIFI=0, CONFIG_FMR=0, CONFIG_AUDIO=0, CONFIG_BT=1,
+# CONFIG_SELFTEST=1, CONFIG_DEVMEM=1, CONFIG_AUDIO_NAND=1, LCD_PANEL_BOE=1
 ```
+
+Device profiles live in `configs/*_defconfig`. Copy `configs/pmb8815_minimal_defconfig` to add a new PMB8815/XMM2150 device.
 
 `make check` verifies no forbidden ARMv6T2/ARMv7 instructions, no soft-float or 64-bit division helpers, and basic layer boundaries (`src/ui/`, `src/ui/apps/`, `src/drivers/`). `make test` runs the host ASan/UBSan test suite.
 

@@ -30,10 +30,10 @@ jobs:
       - name: Build and check (no proprietary vendor blobs)
         run: |
           make all check \
+            DEFCONFIG=pmb8815_minimal \
             TOOLCHAIN=${{ matrix.toolchain }} \
             OPT_FLAG=${{ matrix.opt }} \
-            LTO=1 \
-            CONFIG_WIFI=0 CONFIG_FMR=0 CONFIG_AUDIO=0 CONFIG_BT=0
+            LTO=1
 
   host-tests:
     runs-on: ubuntu-latest

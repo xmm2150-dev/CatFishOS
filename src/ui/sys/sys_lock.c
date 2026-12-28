@@ -12,6 +12,10 @@
 
 #include <stddef.h>
 
+#ifndef CATFISHOS_DEVICE_NAME
+#define CATFISHOS_DEVICE_NAME "GT-S5222"
+#endif
+
 #define LOCK_TAB_CY      256
 #define LOCK_TAB_R       24
 #define LOCK_KNOB_R      18
@@ -100,7 +104,7 @@ static void lock_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     gfx_draw_text_shadow(ctx, 18, 84, &g_font_ui_md, dbuf,
                          GFX_RGB(0xF2, 0xF2, 0xF2), GFX_RGB(0, 0, 0));
 
-    gfx_draw_text_shadow(ctx, 18, 102, &g_font_ui_sm, "GT-S5222",
+    gfx_draw_text_shadow(ctx, 18, 102, &g_font_ui_sm, CATFISHOS_DEVICE_NAME,
                          GFX_RGB(0xB8, 0xBE, 0xC6), GFX_RGB(0, 0, 0));
 
     struct ui_sys_stats st;

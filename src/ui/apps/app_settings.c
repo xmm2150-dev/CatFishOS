@@ -9,6 +9,13 @@
 
 #include <stddef.h>
 
+#ifndef CATFISHOS_DEVICE_NAME
+#define CATFISHOS_DEVICE_NAME "GT-S5222"
+#endif
+#ifndef CATFISHOS_DEVICE_MODEL
+#define CATFISHOS_DEVICE_MODEL "Samsung GT-S5222"
+#endif
+
 struct settings_cat {
     enum settings_page        page;
     const char               *title;
@@ -490,7 +497,7 @@ static void settings_render_main(struct gfx_ctx *ctx, int16_t ox,
             ui_fmt_2d(sub, sizeof(sub), &pos, ss);
             break;
         default:
-            ui_fmt_str(sub, sizeof(sub), &pos, "CatFishOS 0.2 | GT-S5222");
+            ui_fmt_str(sub, sizeof(sub), &pos, "CatFishOS 0.2 | " CATFISHOS_DEVICE_NAME);
             break;
         }
         ui_draw_icon_row(ctx, ox, ry, SET_CAT_H, s_set_cats[i].icon,
@@ -1009,7 +1016,7 @@ static void settings_render_about(struct gfx_ctx *ctx, int16_t ox,
     ui_draw_list_row(ctx, list, ox, 0U, "OS Version",
                      "CatFishOS 0.2", NULL, 1, UI_ROW_PLAIN, 0);
     ui_draw_list_row(ctx, list, ox, 1U, "Model",
-                     "Samsung GT-S5222", NULL, 0, UI_ROW_PLAIN, 0);
+                     CATFISHOS_DEVICE_MODEL, NULL, 0, UI_ROW_PLAIN, 0);
     ui_draw_list_row(ctx, list, ox, 2U, "Processor",
                      cpu_line, NULL, 0, UI_ROW_PLAIN, 0);
     pos = 0U;

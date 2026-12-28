@@ -1,0 +1,16 @@
+# Minimal vendor-free PMB8815 / XMM2150 bring-up profile (no private blobs).
+# Copy this file to configs/<device>_defconfig when porting to another board.
+DEVICE_NAME        ?= PMB8815
+DEVICE_MODEL       ?= PMB8815 Generic
+
+# Subsystems (disable vendor-blob drivers for clean initial bring-up)
+CONFIG_WIFI        ?= 0
+CONFIG_FMR         ?= 0
+CONFIG_AUDIO       ?= 0
+CONFIG_BT          ?= 0
+CONFIG_SELFTEST    ?= 0
+CONFIG_AUDIO_NAND  ?= 0
+
+# Display options
+LCD_PANEL_BOE      ?= 0
+LCD_SKIP_BACKLIGHT ?= 0

@@ -7,16 +7,24 @@
 # Layout rules: docs/ARCHITECTURE.md (layers, folder map, dependency rules).
 
 CROSS_COMPILE ?= arm-none-eabi-
-CC      := $(CROSS_COMPILE)gcc
-AS      := $(CROSS_COMPILE)as
-LD      := $(CROSS_COMPILE)ld
+TOOLCHAIN ?= gcc
+LTO ?= 0
 OBJCOPY := $(CROSS_COMPILE)objcopy
 OBJDUMP := $(CROSS_COMPILE)objdump
+ifeq ($(TOOLCHAIN),clang)
+CC      := clang
+LD      := ld.lld
+TARGET_FLAGS := --target=arm-none-eabi
+else
+CC      := $(CROSS_COMPILE)gcc
+LD      := $(CROSS_COMPILE)ld
+TARGET_FLAGS :=
+endif
 
 # Core: ARM1176JZF-S ARMv6KZ (r0p7, MIDR=0x410FB767) - hardware confirmed.
 # Same flags as open_psi, plus -Werror (clean-build rule for this tree).
 ARCH_FLAGS := -mcpu=arm1176jzf-s -marm -march=armv6zk
-CPUFLAGS  := $(ARCH_FLAGS) -mfloat-abi=soft
+CPUFLAGS  := $(TARGET_FLAGS) $(ARCH_FLAGS) -mfloat-abi=soft
 VENDOR_DIR ?= vendor
 INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel -Isrc/ui \
              -Isrc/drivers/usb -Isrc/drivers/icu -Isrc/drivers/timer \
@@ -64,10 +72,28 @@ CFLAGS    := $(CPUFLAGS) $(OPT_FLAG) -Wall -Wextra -Werror -ffreestanding -fno-b
              -DLCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT) \
              $(INCDIRS) -MMD -MP
 ASFLAGS   := $(CPUFLAGS) $(INCDIRS) -MMD -MP
+ifeq ($(LTO),1)
+CFLAGS    += -flto
+endif
+ifeq ($(TOOLCHAIN),clang)
+# LLD links LLVM bitcode objects directly when LTO=1.
+LDFLAGS   := -T linker.ld -nostdlib --gc-sections
+ifeq ($(LTO),1)
+LDFLAGS   += -mllvm -mcpu=arm1176jzf-s
+endif
+LINK_CMD  = $(LD) $(LDFLAGS) $(OBJS) -o $@
+else ifeq ($(LTO),1)
+# GCC LTO requires driving the link through $(CC) with -Wl, flags.
+LDFLAGS   := $(CPUFLAGS) $(OPT_FLAG) -flto=auto -T linker.ld -nostdlib -ffreestanding \
+             -fno-builtin -Wl,--gc-sections -Wl,--no-warn-rwx-segments
+LINK_CMD  = $(CC) $(LDFLAGS) $(OBJS) -o $@
+else
 LDFLAGS   := -T linker.ld -nostdlib --gc-sections --no-warn-rwx-segments
+LINK_CMD  = $(LD) $(LDFLAGS) $(OBJS) -o $@
+endif
 
 BUILD_DIR := build
-BUILD_CFG := DEBUG=$(DEBUG) OPT_FLAG=$(OPT_FLAG) \
+BUILD_CFG := TOOLCHAIN=$(TOOLCHAIN) LTO=$(LTO) DEBUG=$(DEBUG) OPT_FLAG=$(OPT_FLAG) \
              CONFIG_BT=$(CONFIG_BT) CONFIG_SELFTEST=$(CONFIG_SELFTEST) \
              CONFIG_DEVMEM=$(CONFIG_DEVMEM) CONFIG_AUDIO_NAND=$(CONFIG_AUDIO_NAND) \
              LCD_PANEL_BOE=$(LCD_PANEL_BOE) LCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT)
@@ -183,7 +209,7 @@ $(BUILD_DIR)/build_info.o: src/platform/build_info.c $(filter-out $(BUILD_DIR)/b
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/CatFishOS.elf: $(OBJS) linker.ld
-	$(LD) $(LDFLAGS) $(OBJS) -o $@
+	$(LINK_CMD)
 
 $(BUILD_DIR)/CatFishOS.bin: $(BUILD_DIR)/CatFishOS.elf
 	$(OBJCOPY) -O binary $< $@

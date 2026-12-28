@@ -360,9 +360,14 @@ size_t mm_dma_total_bytes(void) {
     return s_dma.total_bytes;
 }
 
+#if defined(__clang__)
+#define MM_NO_BUILTIN __attribute__((no_builtin("memset", "memcpy", "memmove")))
+#else
+#define MM_NO_BUILTIN
 #pragma GCC push_options
 #pragma GCC optimize("no-tree-loop-distribute-patterns")
-static void mm_fill_bytes(void *dst, uint8_t v, size_t len) {
+#endif
+static MM_NO_BUILTIN void mm_fill_bytes(void *dst, uint8_t v, size_t len) {
     uint8_t *d = (uint8_t *)dst;
     while (len != 0U && (((uintptr_t)d) & 3U) != 0U) {
         *d++ = v;
@@ -432,17 +437,17 @@ void mm_copy(void *dst, const void *src, size_t len) {
 }
 
 #ifndef CATFISHOS_HOST_TEST
-void *memset(void *dst, int c, size_t len) {
+__attribute__((used)) MM_NO_BUILTIN void *memset(void *dst, int c, size_t len) {
     mm_fill_bytes(dst, (uint8_t)c, len);
     return dst;
 }
 
-void *memcpy(void *dst, const void *src, size_t len) {
+__attribute__((used)) MM_NO_BUILTIN void *memcpy(void *dst, const void *src, size_t len) {
     mm_copy_fwd(dst, src, len);
     return dst;
 }
 
-void *memmove(void *dst, const void *src, size_t len) {
+__attribute__((used)) MM_NO_BUILTIN void *memmove(void *dst, const void *src, size_t len) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
     if (d == s || len == 0U) {
@@ -474,5 +479,44 @@ void *memmove(void *dst, const void *src, size_t len) {
     }
     return dst;
 }
+
+#if defined(__clang__)
+/* AEABI memory/unaligned shims emitted by Clang/LLVM under arm-none-eabi. */
+__attribute__((used)) void __aeabi_memcpy(void *dst, const void *src, size_t n) {
+    mm_copy_fwd(dst, src, n);
+}
+__attribute__((used)) void __aeabi_memcpy4(void *dst, const void *src, size_t n) {
+    mm_copy_fwd(dst, src, n);
+}
+__attribute__((used)) void __aeabi_memcpy8(void *dst, const void *src, size_t n) {
+    mm_copy_fwd(dst, src, n);
+}
+__attribute__((used)) void __aeabi_memclr4(void *dst, size_t n) {
+    mm_fill_bytes(dst, 0U, n);
+}
+__attribute__((used)) void __aeabi_memclr8(void *dst, size_t n) {
+    mm_fill_bytes(dst, 0U, n);
+}
+__attribute__((used)) uint32_t __aeabi_uread4(const void *src) {
+    uint32_t v;
+    mm_copy_fwd(&v, src, 4U);
+    return v;
+}
+__attribute__((used)) uint32_t __aeabi_uwrite4(uint32_t val, void *dst) {
+    mm_copy_fwd(dst, &val, 4U);
+    return val;
+}
+__attribute__((used)) uint64_t __aeabi_uread8(const void *src) {
+    uint64_t v;
+    mm_copy_fwd(&v, src, 8U);
+    return v;
+}
+__attribute__((used)) uint64_t __aeabi_uwrite8(uint64_t val, void *dst) {
+    mm_copy_fwd(dst, &val, 8U);
+    return val;
+}
 #endif
+#endif
+#if !defined(__clang__)
 #pragma GCC pop_options
+#endif

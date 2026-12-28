@@ -43,7 +43,6 @@ static struct ipc_port_slot  s_ports[IPC_MAX_PORTS];
 static struct ipc_timer_slot s_timers[IPC_MAX_TIMERS];
 static struct ipc_stats      s_stats;
 
-static uint32_t s_used_mask;
 static uint32_t s_bound_mask;
 static uint32_t s_ready_mask;
 static uint32_t s_dispatching_mask;
@@ -76,7 +75,6 @@ static void init_well_known_port(ipc_port_t port, const char *name, uint32_t req
     s_ports[port].owner_tid = THREAD_MAIN_ID;
     s_ports[port].req_caps = req_caps;
     copy_port_name(s_ports[port].name, name);
-    s_used_mask |= (1U << port);
 }
 
 void ipc_init(void) {
@@ -85,7 +83,6 @@ void ipc_init(void) {
     mm_zero(s_timers, sizeof(s_timers));
     mm_zero(&s_stats, sizeof(s_stats));
 
-    s_used_mask = 0U;
     s_bound_mask = 0U;
     s_ready_mask = 0U;
     s_dispatching_mask = 0U;
@@ -150,7 +147,6 @@ int ipc_port_alloc(const char *name, ipc_port_t *out_port) {
             s_ports[p].in_use = 1U;
             s_ports[p].owner_tid = owner;
             copy_port_name(s_ports[p].name, name);
-            s_used_mask |= (1U << p);
             *out_port = (ipc_port_t)p;
             irq_restore(flags);
             return IPC_OK;
@@ -182,7 +178,6 @@ int ipc_port_free(ipc_port_t port) {
         return IPC_ERR_PERM;
     }
     ipc_cancel_port_timers_locked(port);
-    s_used_mask  &= ~(1U << port);
     s_bound_mask &= ~(1U << port);
     s_ready_mask &= ~(1U << port);
     mm_zero(&s_ports[port], sizeof(s_ports[port]));
@@ -707,7 +702,6 @@ void ipc_ports_cleanup_tid(uint32_t tid) {
     for (uint32_t p = IPC_PORT_DYN_BASE; p < IPC_MAX_PORTS; p++) {
         if (s_ports[p].in_use != 0U && s_ports[p].owner_tid == tid) {
             ipc_cancel_port_timers_locked((ipc_port_t)p);
-            s_used_mask &= ~(1U << p);
             s_bound_mask &= ~(1U << p);
             s_ready_mask &= ~(1U << p);
             mm_zero(&s_ports[p], sizeof(s_ports[p]));

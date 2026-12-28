@@ -30,7 +30,6 @@ static uint32_t s_dropped_bytes;
 
 static uint8_t s_dma_buf_fallback[LOG_DMA_BYTES] __attribute__((aligned(32)));
 static uint8_t *s_dma_buf = s_dma_buf_fallback;
-static uint32_t s_dma_len;
 static uint32_t s_dma_end;
 static int s_dma_busy;
 static uint32_t s_busy_polls;
@@ -54,7 +53,6 @@ void log_init(void) {
     s_tail = 0U;
     s_fb_tail = 0U;
     s_dropped_bytes = 0U;
-    s_dma_len = 0U;
     s_dma_end = 0U;
     s_dma_busy = 0;
     s_busy_polls = 0U;
@@ -287,7 +285,6 @@ static void log_abort_and_stall_usb_locked(void) {
         s_dropped_bytes += (uint32_t)(s_head - s_tail);
         s_tail = s_head;
     }
-    s_dma_len = 0U;
     s_dma_end = 0U;
     s_dma_busy = 0;
     s_busy_polls = 0U;
@@ -360,7 +357,6 @@ static void log_flush_poll_locked(void) {
              * unsent ring bytes queued until host re-enumerates. */
             dwc2_bulk_in_abort();
             uint32_t flags = irq_save();
-            s_dma_len = 0U;
             s_dma_busy = 0;
             s_busy_polls = 0U;
             s_usb_tx_stalled = 0U;
@@ -372,7 +368,6 @@ static void log_flush_poll_locked(void) {
             if ((int32_t)(s_dma_end - s_tail) > 0) {
                 s_tail = s_dma_end;
             }
-            s_dma_len = 0U;
             s_dma_end = 0U;
             s_dma_busy = 0;
             s_busy_polls = 0U;
@@ -419,7 +414,6 @@ static void log_flush_poll_locked(void) {
     uint32_t avail = s_head - s_tail;
     uint32_t n = (avail < LOG_DMA_BYTES) ? avail : LOG_DMA_BYTES;
     ring_copy_out(s_dma_buf, s_tail, n);
-    s_dma_len = n;
     s_dma_end = s_tail + n;
     irq_restore(flags);
 
@@ -428,7 +422,6 @@ static void log_flush_poll_locked(void) {
         s_busy_polls = 0U;
         s_busy_start_ms = uptime_ms();
     } else {
-        s_dma_len = 0U;
         s_dma_end = 0U;
     }
 }

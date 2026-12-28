@@ -44,6 +44,7 @@ int  dwc2_poll_rx(void) { return 0; }
 uint32_t dwc2_rx_available(void) { return 0U; }
 uint32_t dwc2_rx_packets(void) { return g_usb_rx_pkts; }
 void dwc2_irq_service_complete(void) {}
+uint32_t dwc2_tx_reset_gen(void) { return 0U; }
 int  dwc2_bulk_in_start(const void *buf, uint32_t len) {
     (void)buf; (void)len;
     g_usb_tx_starts++;

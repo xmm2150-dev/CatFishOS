@@ -74,5 +74,8 @@ void dwc2_irq_service_complete(void);
 int dwc2_irq_is_enabled(void);
 uint32_t dwc2_irq_count(void);
 uint32_t dwc2_irq_storms(void);
+/* Incremented whenever EP1 IN is reset/reconfigured (USBRST, disconnect,
+ * SET_CONFIGURATION, CLEAR_FEATURE ENDPOINT_HALT) so log.c drops stale busy state. */
+uint32_t dwc2_tx_reset_gen(void);
 
 #endif /* CATFISHOS_DWC2_H */

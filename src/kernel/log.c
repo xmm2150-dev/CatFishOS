@@ -31,6 +31,7 @@ static uint32_t s_dropped_bytes;
 static uint8_t s_dma_buf_fallback[LOG_DMA_BYTES] __attribute__((aligned(32)));
 static uint8_t *s_dma_buf = s_dma_buf_fallback;
 static uint32_t s_dma_end;
+static uint32_t s_dma_tx_gen;
 static int s_dma_busy;
 static uint32_t s_busy_polls;
 static uint32_t s_busy_start_ms;
@@ -312,9 +313,12 @@ void log_flush_sync(uint32_t max_polls) {
         sched_preempt_disable();
         log_flush_poll_locked();
         if (dwc2_irq_is_enabled()) {
+            /* Do NOT call dwc2_irq_service_complete() in a tight poll loop:
+             * 32 polls finish in ~5 us at 208 MHz and falsely trip the DWC2
+             * IRQ storm guard, wiping live DIEPINT_XFERCOMPL and masking
+             * IEPINT/OEPINT while EP1 IN DMA is still shifting on Full-Speed. */
             usb_poll_ep0();
             (void)dwc2_poll_rx();
-            dwc2_irq_service_complete();
         }
         sched_preempt_enable();
         if (s_usb_tx_stalled != 0U && !(fbcon_is_ready() && s_head != s_fb_tail)) {
@@ -356,12 +360,15 @@ static void log_flush_poll_locked(void) {
     log_drain_fbcon();
 
     if (s_dma_busy) {
-        if (!usb_is_configured()) {
-            /* USB reset / cable detach mid-transfer: abort DMA cleanly and keep
-             * unsent ring bytes queued until host re-enumerates. */
-            dwc2_bulk_in_abort();
+        if (!usb_is_configured() || dwc2_tx_reset_gen() != s_dma_tx_gen) {
+            /* USB reset / cable detach / EP1 halt-clear mid-transfer: drop stale
+             * DMA busy state cleanly and keep unsent ring bytes queued. */
+            if (!usb_is_configured()) {
+                dwc2_bulk_in_abort();
+            }
             uint32_t flags = irq_save();
             s_dma_busy = 0;
+            s_dma_end = 0U;
             s_busy_polls = 0U;
             s_usb_tx_stalled = 0U;
             irq_restore(flags);
@@ -421,10 +428,14 @@ static void log_flush_poll_locked(void) {
     s_dma_end = s_tail + n;
     irq_restore(flags);
 
+    uint32_t tx_gen = dwc2_tx_reset_gen();
     if (dwc2_bulk_in_start(s_dma_buf, n) == 0) {
+        flags = irq_save();
+        s_dma_tx_gen = tx_gen;
         s_dma_busy = 1;
         s_busy_polls = 0U;
         s_busy_start_ms = uptime_ms();
+        irq_restore(flags);
     } else {
         s_dma_end = 0U;
     }

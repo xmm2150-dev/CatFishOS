@@ -187,6 +187,7 @@ static void dwc2_configure_fifos(void) {
 }
 
 static volatile uint8_t s_tx_armed = 0U;
+static volatile uint32_t s_tx_reset_gen = 0U;
 
 static void dwc2_ep_disable(uint32_t ctl_reg, uint32_t int_reg, int is_in, uint32_t tx_fifo) {
     uint32_t ctl = rd32(ctl_reg);
@@ -228,6 +229,7 @@ static void dwc2_ep_disable(uint32_t ctl_reg, uint32_t int_reg, int is_in, uint3
 static void dwc2_enable_log_ep(void) {
     dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
     s_tx_armed = 0U;
+    s_tx_reset_gen++;
     uint32_t mps = g_bulk_mps & 0x7FFU;
     uint32_t ctl = rd32(DWC2_DIEPCTL(LOG_IN_EP));
     ctl &= ~(0x7FFU | (0xFU << DEPCTL_TXFNUM_SHIFT));
@@ -417,6 +419,7 @@ static void ep0_handle_setup(void) {
                 if (ep == (0x80U | LOG_IN_EP)) {
                     dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
                     s_tx_armed = 0U;
+                    s_tx_reset_gen++;
                     uint32_t ctl = rd32(DWC2_DIEPCTL(LOG_IN_EP)) & ~(DEPCTL_STALL | DEPCTL_SNAK);
                     wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl | DEPCTL_SETD0PID | DEPCTL_CNAK);
                 } else if (ep == SHELL_OUT_EP) {
@@ -466,6 +469,7 @@ static void dwc2_program_irq_masks(void) {
 static void dwc2_handle_disconnect(void) {
     g_configured = 0U;
     s_tx_armed = 0U;
+    s_tx_reset_gen++;
     dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
     dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP), 0, 0U);
     wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
@@ -507,6 +511,7 @@ void usb_poll_ep0(void) {
         wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
         g_configured = 0U;
         s_tx_armed = 0U;
+        s_tx_reset_gen++;
         s_rx_armed = 0;
         s_rx_head = 0U;
         s_rx_tail = 0U;
@@ -937,6 +942,10 @@ uint32_t dwc2_irq_count(void) {
 
 uint32_t dwc2_irq_storms(void) {
     return s_irq_storms;
+}
+
+uint32_t dwc2_tx_reset_gen(void) {
+    return s_tx_reset_gen;
 }
 
 #ifdef CATFISHOS_HOST_TEST

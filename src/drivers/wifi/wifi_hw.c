@@ -141,7 +141,14 @@ static int usif2_spi_xfer_word_burst(const uint8_t *tx, uint8_t *rx, uint32_t ch
      * FIFO_CFG=0x88, write TPS_CTRL = byte count and pack 4 bytes LE per
      * 32-bit TXD write; unpack 4 bytes LE per 32-bit RXD read. */
     uint32_t words = chunk >> 2;
-    wr32(USIF2_BASE + USIF2_OFF_MRPS_CTRL, chunk);
+    /* Match stock CODE sub_40233C58: keep MRPS_CTRL at 0x0FFF (preserving
+     * [31:19] per sub_40209454), pulse FIFO_CTRL[7:6]=1 (0x40, sub_4020940C),
+     * write TPS_CTRL = byte count, then pack 4 bytes LE per 32-bit TXD word. */
+    uint32_t mrps = rd32(USIF2_BASE + USIF2_OFF_MRPS_CTRL);
+    if ((mrps & 0x7FFFFU) != 0x0FFFU) {
+        wr32(USIF2_BASE + USIF2_OFF_MRPS_CTRL, (mrps & ~0x7FFFFU) | 0x0FFFU);
+    }
+    (void)mmio_rmw32(USIF2_BASE + USIF2_OFF_FIFO_CTRL_34, 0xC0U, 0x40U);
     wr32(USIF2_BASE + USIF2_OFF_TPS_CTRL, chunk);
     for (uint32_t w = 0U; w < words; w++) {
         uint32_t off = w << 2;

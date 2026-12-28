@@ -1082,7 +1082,8 @@ int main(void) {
     memset(btx, 0xA5, sizeof(btx));
     memset(brx, 0x00, sizeof(brx));
     assert(wifi_usif2_spi_xfer(btx, brx, 16U) == WIFI_OK);
-    assert(g_usif_regs[USIF2_OFF_MRPS_CTRL >> 2] == 16U); /* 16-byte word burst */
+    assert(g_usif_regs[USIF2_OFF_MRPS_CTRL >> 2] == 0x0FFFU); /* stock MRPS=0x0FFF */
+    assert(g_usif_regs[USIF2_OFF_TPS_CTRL >> 2] == 16U);      /* 16-byte word burst */
     assert(brx[0] == 0x5AU && brx[1] == 0x00U && brx[4] == 0x5AU);
     assert(wifi_usif2_spi_xfer(btx, brx, sizeof(btx)) == WIFI_OK);
     assert(g_usif_regs[USIF2_OFF_MRPS_CTRL >> 2] == 1U); /* 3-byte tail used 1-byte path */

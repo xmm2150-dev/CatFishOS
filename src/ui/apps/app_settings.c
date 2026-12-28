@@ -552,6 +552,7 @@ static void settings_on_act(void *user, int hit_id) {
     (void)user;
     if (hit_id == UI_ACT_HIT_1) {
         if (s_set_page == SET_WIFI) {
+            wifi_refresh_snap();
             wifi_maybe_autoscan(1);
         } else if (s_set_page == SET_WIFI_SAVED) {
             wifi_refresh_saved();
@@ -1693,7 +1694,10 @@ static int settings_on_anim(uint32_t now_ms) {
 
 static void settings_on_tick_1s(void) {
     if (s_set_page == SET_WIFI) {
+        wifi_refresh_snap();
         wifi_maybe_autoscan(0);
+    } else if (s_set_page == SET_WIFI_ADV || s_set_page == SET_WIFI_SAVED) {
+        wifi_refresh_saved();
     }
     if (s_set_page == SET_MAIN || s_set_page == SET_SOUND ||
         s_set_page == SET_BATTERY || s_set_page == SET_WIFI ||

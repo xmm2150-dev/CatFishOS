@@ -73,6 +73,7 @@
 #define EP_TYPE_BULK        (2U << 18)
 #define DIEPINT_XFERCOMPL   (1U << 0)
 #define DEPINT_EPDISBLD     (1U << 1)
+#define DIEPINT_INEPNAKEFF  (1U << 6)
 #define DOEPINT_XFERCOMPL   (1U << 0)
 #define DOEPINT_SETUP       (1U << 3)
 
@@ -185,20 +186,35 @@ static void dwc2_configure_fifos(void) {
     g_bulk_mps_shift = (enumspd == 0U) ? 9U : 6U;
 }
 
+static volatile uint8_t s_tx_armed = 0U;
+
 static void dwc2_ep_disable(uint32_t ctl_reg, uint32_t int_reg, int is_in, uint32_t tx_fifo) {
     uint32_t ctl = rd32(ctl_reg);
     if ((ctl & DEPCTL_EPENA) != 0U) {
-        wr32(ctl_reg, ctl | DEPCTL_SNAK | DEPCTL_EPDIS);
-        for (uint32_t i = 0U; i < EP_DISABLE_TIMEOUT; i++) {
-            if ((rd32(int_reg) & DEPINT_EPDISBLD) != 0U) {
-                break;
+        if (is_in) {
+            /* DWC2 databook IN-EP disable: assert SNAK and briefly wait for
+             * INEPNAKEFF before issuing EPDIS so mid-packet DMA drains cleanly. */
+            wr32(ctl_reg, ctl | DEPCTL_SNAK);
+            for (uint32_t i = 0U; i < 1000U; i++) {
+                if ((rd32(int_reg) & (DIEPINT_INEPNAKEFF | DEPINT_EPDISBLD | DIEPINT_XFERCOMPL)) != 0U) {
+                    break;
+                }
             }
+            ctl = rd32(ctl_reg);
         }
-        if (is_in && (rd32(int_reg) & DEPINT_EPDISBLD) == 0U) {
-            dwc2_flush_tx_fifo(tx_fifo);
+        if ((ctl & DEPCTL_EPENA) != 0U) {
+            wr32(ctl_reg, ctl | DEPCTL_SNAK | DEPCTL_EPDIS);
             for (uint32_t i = 0U; i < EP_DISABLE_TIMEOUT; i++) {
                 if ((rd32(int_reg) & DEPINT_EPDISBLD) != 0U) {
                     break;
+                }
+            }
+            if (is_in && (rd32(int_reg) & DEPINT_EPDISBLD) == 0U) {
+                dwc2_flush_tx_fifo(tx_fifo);
+                for (uint32_t i = 0U; i < EP_DISABLE_TIMEOUT; i++) {
+                    if ((rd32(int_reg) & DEPINT_EPDISBLD) != 0U) {
+                        break;
+                    }
                 }
             }
         }
@@ -210,6 +226,8 @@ static void dwc2_ep_disable(uint32_t ctl_reg, uint32_t int_reg, int is_in, uint3
 }
 
 static void dwc2_enable_log_ep(void) {
+    dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
+    s_tx_armed = 0U;
     uint32_t mps = g_bulk_mps & 0x7FFU;
     uint32_t ctl = rd32(DWC2_DIEPCTL(LOG_IN_EP));
     ctl &= ~(0x7FFU | (0xFU << DEPCTL_TXFNUM_SHIFT));
@@ -253,6 +271,11 @@ static void dwc2_rx_arm(void) {
 }
 
 static void ep0_arm_setup(void) {
+    /* DWC2 requires EP0 OUT disabled before rewriting DOEPTSIZ/DOEPDMA
+     * (matches open_psi/src/usb.c). */
+    if ((rd32(DWC2_DOEPCTL(0U)) & DEPCTL_EPENA) != 0U) {
+        dwc2_ep_disable(DWC2_DOEPCTL(0U), DWC2_DOEPINT(0U), 0, 0U);
+    }
     dcache_inval_range(ep0_setup_buf, sizeof(ep0_setup_buf));
     wr32(DWC2_DOEPTSIZ(0U), (1U << 29) | (1U << 19) | 8U);
     wr32(DWC2_DOEPDMA(0U), (uint32_t)(uintptr_t)ep0_setup_buf);
@@ -271,24 +294,29 @@ static int ep0_link_aborted(void) {
     return 0;
 }
 
-static void ep0_wait_xact(uint32_t reg, uint32_t done_bit) {
+static void ep0_wait_xact(uint32_t ctl_reg, uint32_t int_reg, uint32_t done_bit, int is_in) {
     uint32_t t0_ms = (s_uptime_fn != NULL) ? s_uptime_fn() : 0U;
     volatile uint32_t t = EP0_POLL_TIMEOUT;
-    while (((rd32(reg) & done_bit) == 0U) && --t) {
+    while (((rd32(int_reg) & done_bit) == 0U) && --t) {
         if (ep0_link_aborted()) {
+            dwc2_ep_disable(ctl_reg, int_reg, is_in, 0U);
             return;
         }
         if (s_uptime_fn != NULL && (t & 0xFFU) == 0U &&
-            (uint32_t)(s_uptime_fn() - t0_ms) >= 20U) {
+            (uint32_t)(s_uptime_fn() - t0_ms) >= 100U) {
             break;
         }
     }
-    if ((rd32(reg) & done_bit) == 0U) {
+    if ((rd32(int_reg) & done_bit) == 0U) {
         ep0_timeout();
+        dwc2_ep_disable(ctl_reg, int_reg, is_in, 0U);
     }
 }
 
 static void ep0_status_out(void) {
+    if ((rd32(DWC2_DOEPCTL(0U)) & DEPCTL_EPENA) != 0U) {
+        dwc2_ep_disable(DWC2_DOEPCTL(0U), DWC2_DOEPINT(0U), 0, 0U);
+    }
     dcache_inval_range(ep0_data_buf, 64U);
     wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
     wr32(DWC2_DOEPTSIZ(0U), (1U << 19) | 0U);
@@ -297,7 +325,7 @@ static void ep0_status_out(void) {
     uint32_t ctl = rd32(DWC2_DOEPCTL(0U)) & ~(DEPCTL_STALL | DEPCTL_SNAK | 0x3U);
     wr32(DWC2_DOEPCTL(0U), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
 
-    ep0_wait_xact(DWC2_DOEPINT(0U), DOEPINT_XFERCOMPL);
+    ep0_wait_xact(DWC2_DOEPCTL(0U), DWC2_DOEPINT(0U), DOEPINT_XFERCOMPL, 0);
     wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
     dcache_inval_range(ep0_data_buf, 64U);
 }
@@ -316,6 +344,9 @@ static void ep0_send_data(const void *buf, uint32_t len) {
     if (len > 0U) {
         dcache_clean_range(ep0_data_buf, len);
     }
+    if ((rd32(DWC2_DIEPCTL(0U)) & DEPCTL_EPENA) != 0U) {
+        dwc2_ep_disable(DWC2_DIEPCTL(0U), DWC2_DIEPINT(0U), 1, 0U);
+    }
     uint32_t pktcnt = (len == 0U) ? 1U : ((len + EP0_MPS - 1U) / EP0_MPS);
     wr32(DWC2_DIEPINT(0U), 0xFFFFFFFFU);
     wr32(DWC2_DIEPTSIZ(0U), (pktcnt << 19) | (len & 0x7FFFFU));
@@ -324,7 +355,7 @@ static void ep0_send_data(const void *buf, uint32_t len) {
     uint32_t ctl = rd32(DWC2_DIEPCTL(0U)) & ~(DEPCTL_STALL | DEPCTL_SNAK | DEPCTL_EPDIS | 0x3U);
     wr32(DWC2_DIEPCTL(0U), ctl | DEPCTL_EPENA | DEPCTL_CNAK);
 
-    ep0_wait_xact(DWC2_DIEPINT(0U), DIEPINT_XFERCOMPL);
+    ep0_wait_xact(DWC2_DIEPCTL(0U), DWC2_DIEPINT(0U), DIEPINT_XFERCOMPL, 1);
     wr32(DWC2_DIEPINT(0U), 0xFFFFFFFFU);
 }
 
@@ -380,7 +411,24 @@ static void ep0_handle_setup(void) {
             ep0_data_buf[1] = 0U;
             ep0_send_data(ep0_data_buf, (w_len < 2U) ? w_len : 2U);
             ep0_status_out();
-        } else if (b_req == 0x01U) { /* CLEAR_FEATURE: no-op (see open_psi) */
+        } else if (b_req == 0x01U) { /* CLEAR_FEATURE */
+            if (bm_req == 0x02U && w_val == 0U) { /* ENDPOINT_HALT */
+                uint16_t ep = w_idx & 0xFFU;
+                if (ep == (0x80U | LOG_IN_EP)) {
+                    dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
+                    s_tx_armed = 0U;
+                    uint32_t ctl = rd32(DWC2_DIEPCTL(LOG_IN_EP)) & ~(DEPCTL_STALL | DEPCTL_SNAK);
+                    wr32(DWC2_DIEPCTL(LOG_IN_EP), ctl | DEPCTL_SETD0PID | DEPCTL_CNAK);
+                } else if (ep == SHELL_OUT_EP) {
+                    dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP), 0, 0U);
+                    s_rx_armed = 0;
+                    uint32_t ctl = rd32(DWC2_DOEPCTL(SHELL_OUT_EP)) & ~(DEPCTL_STALL | DEPCTL_SNAK);
+                    wr32(DWC2_DOEPCTL(SHELL_OUT_EP), ctl | DEPCTL_SETD0PID | DEPCTL_CNAK);
+                    if (g_configured != 0U) {
+                        dwc2_rx_arm();
+                    }
+                }
+            }
             ep0_send_data(0, 0U);
         } else if (b_req == 0x0AU) { /* GET_INTERFACE */
             ep0_data_buf[0] = 0U;
@@ -417,6 +465,7 @@ static void dwc2_program_irq_masks(void) {
 
 static void dwc2_handle_disconnect(void) {
     g_configured = 0U;
+    s_tx_armed = 0U;
     dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
     dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP), 0, 0U);
     wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
@@ -454,7 +503,10 @@ void usb_poll_ep0(void) {
         wr32(DWC2_DOEPCTL(0U), rd32(DWC2_DOEPCTL(0U)) & ~(DEPCTL_STALL | 0x3U));
         dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
         dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP), 0, 0U);
+        wr32(DWC2_DIEPINT(0U), 0xFFFFFFFFU);
+        wr32(DWC2_DOEPINT(0U), 0xFFFFFFFFU);
         g_configured = 0U;
+        s_tx_armed = 0U;
         s_rx_armed = 0;
         s_rx_head = 0U;
         s_rx_tail = 0U;
@@ -606,9 +658,13 @@ uint32_t dwc2_ep0_overruns(void) {
     return s_ep0_overruns;
 }
 
-static volatile uint8_t s_tx_armed = 0U;
-
 int dwc2_bulk_in_start(const void *buf, uint32_t len) {
+    if (g_configured == 0U || (rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
+        return -1;
+    }
+    if ((rd32(DWC2_DIEPCTL(LOG_IN_EP)) & DEPCTL_EPENA) != 0U) {
+        dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
+    }
     uint32_t mps = g_bulk_mps;
     uint32_t pktcnt = (len == 0U) ? 1U : ((len + mps - 1U) >> g_bulk_mps_shift);
 
@@ -738,6 +794,7 @@ void dwc2_set_event_port(ipc_port_t dst) {
 }
 
 void dwc2_irq_enable(int on) {
+    uint32_t flags = irq_save();
     if (on != 0) {
         s_irq_pending = 0U;
         s_storm_streak = 0U;
@@ -755,6 +812,7 @@ void dwc2_irq_enable(int on) {
         wr32(DWC2_DAINTMSK, 0U);
         mmio_barrier();
     }
+    irq_restore(flags);
 }
 
 void usb_irq_handler(uint32_t src) {
@@ -825,6 +883,7 @@ static void dwc2_clear_residual_irqs(int force_all) {
 }
 
 void dwc2_irq_service_complete(void) {
+    uint32_t flags = irq_save();
     s_irq_pending = 0U;
 
     if (g_configured != 0U && (rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
@@ -865,6 +924,7 @@ void dwc2_irq_service_complete(void) {
         wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) | GAHBCFG_GLBLINTR);
         mmio_barrier();
     }
+    irq_restore(flags);
 }
 
 int dwc2_irq_is_enabled(void) {

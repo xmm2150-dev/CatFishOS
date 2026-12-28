@@ -785,24 +785,39 @@ def stream(
     if tx_q is not None and not has_out:
         ui.write_info("[!] device has no EP 0x02 OUT endpoint; shell input disabled", kind="warn")
 
-    read_timeout = 25 if (tx_q is not None and has_out) else 250
-    next_tx_at = 0.0
-    batch_done_at: float | None = None
+    # Keep EP_IN read timeout generous (250 ms) in shell mode as well so we do
+    # not cancel/resubmit bulk IN URBs 40 times/s; a dedicated TX thread drains
+    # tx_q without coupling shell latency to EP_IN timeouts.
+    read_timeout = 250
     delay_s = max(0, delay_ms) / 1000.0
     match_buf = ""
+    session_stop = threading.Event()
+    ep_lock = threading.Lock()
+    tx_state: dict[str, object] = {"err": None, "phase": "EP 0x02 write", "done": False}
 
-    while not stop_event.is_set():
-        ui.poll_resize()
-        now = time.monotonic()
-        if deadline is not None and now >= deadline:
-            ui.write_info("[!] --timeout reached before --until match", kind="warn")
+    def _clear_ep_halt(ep: int) -> bool:
+        try:
+            with ep_lock:
+                dev.clear_halt(ep)
             return True
+        except usb.core.USBError:
+            return False
 
-        if tx_q is not None and has_out and now >= next_tx_at:
-            try:
-                cmd = tx_q.get_nowait()
-            except queue.Empty:
-                cmd = None
+    def _tx_worker() -> None:
+        assert tx_q is not None
+        next_tx_at = 0.0
+        batch_done_at: float | None = None
+        while not stop_event.is_set() and not session_stop.is_set():
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                session_stop.set()
+                return
+            cmd = None
+            if now >= next_tx_at:
+                try:
+                    cmd = tx_q.get_nowait()
+                except queue.Empty:
+                    cmd = None
             if cmd is not None:
                 ui.set_status(queued=tx_q.qsize())
                 if cmd.startswith(":sleep "):
@@ -819,12 +834,29 @@ def stream(
                 elif cmd == ":clear":
                     ui.clear_log()
                 elif cmd in (":quit", ":exit"):
+                    tx_state["done"] = True
                     stop_event.set()
-                    return True
+                    session_stop.set()
+                    return
                 else:
                     payload = (cmd + "\n").encode("utf-8", errors="replace")
                     for off in range(0, len(payload), 64):
-                        dev.write(EP_OUT, payload[off:off + 64], timeout=1000)
+                        chunk_out = payload[off:off + 64]
+                        for attempt in range(2):
+                            try:
+                                dev.write(EP_OUT, chunk_out, timeout=1000)
+                                break
+                            except usb.core.USBError as e:
+                                if getattr(e, "errno", None) == 32 and attempt == 0:
+                                    ui.write_info("[!] EP 0x02 write EPIPE, clearing halt", kind="warn")
+                                    if _clear_ep_halt(EP_OUT):
+                                        continue
+                                # Re-queue unsent command on transient drop.
+                                tx_q.put(cmd)
+                                tx_state["err"] = e
+                                tx_state["phase"] = "EP 0x02 write"
+                                session_stop.set()
+                                return
                     ui.write_info(f">>> {cmd}", kind="tx")
                     next_tx_at = now + delay_s
                     batch_done_at = None
@@ -832,21 +864,65 @@ def stream(
                 if batch_done_at is None:
                     batch_done_at = now
                 elif (now - batch_done_at) >= exit_after_batch:
-                    return True
+                    tx_state["done"] = True
+                    session_stop.set()
+                    return
+            else:
+                session_stop.wait(0.01)
 
-        try:
-            data = dev.read(EP_IN, 512, timeout=read_timeout)
-        except usb.core.USBTimeoutError:
-            continue
-        if data:
-            chunk = data.tobytes().decode("utf-8", errors="replace")
-            ui.write_device_log(chunk)
-            if until_re is not None:
-                match_buf = (match_buf + chunk)[-4096:]
-                if until_re.search(match_buf):
-                    ui.write_info(f"[*] matched --until /{until_re.pattern}/", kind="meta")
-                    return True
-    return False
+    tx_thread: threading.Thread | None = None
+    if tx_q is not None and has_out:
+        tx_thread = threading.Thread(target=_tx_worker, daemon=True)
+        tx_thread.start()
+
+    in_epipe_retries = 0
+    try:
+        while not stop_event.is_set() and not session_stop.is_set():
+            ui.poll_resize()
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                ui.write_info("[!] --timeout reached before --until match", kind="warn")
+                return True
+            try:
+                data = dev.read(EP_IN, 512, timeout=read_timeout)
+                in_epipe_retries = 0
+            except usb.core.USBTimeoutError:
+                continue
+            except usb.core.USBError as e:
+                if getattr(e, "errno", None) == 32 and in_epipe_retries < 2:
+                    in_epipe_retries += 1
+                    ui.write_info(
+                        f"[!] EP 0x81 read EPIPE ({in_epipe_retries}/2), clearing halt",
+                        kind="warn",
+                    )
+                    if _clear_ep_halt(EP_IN):
+                        continue
+                raise usb.core.USBError(
+                    f"EP 0x81 read: {e}",
+                    error_code=getattr(e, "backend_error_code", None),
+                    errno=getattr(e, "errno", None),
+                ) from e
+            if data:
+                chunk = data.tobytes().decode("utf-8", errors="replace")
+                ui.write_device_log(chunk)
+                if until_re is not None:
+                    match_buf = (match_buf + chunk)[-4096:]
+                    if until_re.search(match_buf):
+                        ui.write_info(f"[*] matched --until /{until_re.pattern}/", kind="meta")
+                        return True
+    finally:
+        session_stop.set()
+        if tx_thread is not None:
+            tx_thread.join(timeout=1.2)
+
+    if tx_state["err"] is not None:
+        e = tx_state["err"]
+        raise usb.core.USBError(
+            f"{tx_state['phase']}: {e}",
+            error_code=getattr(e, "backend_error_code", None),
+            errno=getattr(e, "errno", None),
+        ) from e
+    return bool(tx_state["done"])
 
 
 def main() -> int:
@@ -990,7 +1066,7 @@ def main() -> int:
                 except Exception:
                     pass
             if not stop_event.is_set():
-                stop_event.wait(0.5)
+                stop_event.wait(0.25)
     except KeyboardInterrupt:
         stop_event.set()
     finally:

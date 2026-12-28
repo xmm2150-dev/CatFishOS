@@ -303,16 +303,20 @@ int log_has_pending(void) {
     return pending;
 }
 
+static void log_flush_poll_locked(void);
+
 void log_flush_sync(uint32_t max_polls) {
     uint32_t t0_ms = uptime_ms();
     int use_ms = irq_enabled();
     for (uint32_t i = 0U; i < max_polls && log_has_pending(); i++) {
-        log_flush_poll();
+        sched_preempt_disable();
+        log_flush_poll_locked();
         if (dwc2_irq_is_enabled()) {
             usb_poll_ep0();
             (void)dwc2_poll_rx();
             dwc2_irq_service_complete();
         }
+        sched_preempt_enable();
         if (s_usb_tx_stalled != 0U && !(fbcon_is_ready() && s_head != s_fb_tail)) {
             break;
         }

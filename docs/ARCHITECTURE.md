@@ -98,7 +98,7 @@ CatFishOS/
       ui_services.c   # ui_srv_* kernel/driver facade (zero-copy battery history)
       ui.{c,h}        # SVC32 compositor core, back stack, transitions, Toast timer, 0 FPS idle
       sys/sys_*.c     # SystemUI screens (home, drawer, recents, lock, wallpaper)
-      apps/app_*.c    # isolated modular apps (settings, clock, sysmon, console, calc, touch, recorder, fmradio)
+      apps/app_*.c    # isolated modular apps (settings + settings_wifi, clock, sysmon, console, calc, touch, recorder, fmradio)
   tests/
     test_mm.c         # host ASan/UBSan coalescing allocator & DMA pool tests
     test_mmu.c        # host ASan/UBSan ARMv5 MMU descriptor & user-range tests
@@ -238,6 +238,31 @@ migration:
   (shared USIF CLC CONFIG/RUN state machine);
 - optional subsystems are gated in `Makefile` via `CONFIG_BT`,
   `CONFIG_SELFTEST`, `CONFIG_DEVMEM`, and `CONFIG_AUDIO_NAND` (default `0`).
+- **Pure render & snapshot symmetry:** `render()` callbacks must never mutate
+  app state, refresh caches, sync list rows, or trigger scans/I/O. Refresh
+  snapshots in `on_enter()`, `on_tick_1s()`, `on_act()`, or IPC handlers.
+  Whenever adding/removing a UI row, update row count, hit-test, clip bounds,
+  and `tests/test_ui_host.c` in the same commit.
+- **Per-frame stats cache:** `ui_render_all()` brackets each frame with
+  `ui_srv_stats_begin_frame()` / `ui_srv_stats_end_frame()`; `ui_srv_get_stats()`
+  reuses one snapshot inside a frame and invalidates on `ui_srv_set_*()`
+  mutators (no repeated `thread_list()` scans per frame).
+- **USB / DMA / IRQ hygiene:** disable `DEPCTL.EPENA` before rewriting DWC2
+  `TSIZ`/`DMA`, wait for `INEPNAKEFF` before IN `EPDIS`, handle
+  `CLEAR_FEATURE(ENDPOINT_HALT)`, clear `s_tx_armed`/`s_rx_armed` on
+  reset/disconnect, protect shared ISR/thread flags with `irq_save()`, and keep
+  host `EP_IN` bulk reads at `>= 250 ms` with a dedicated TX thread.
+- **Module sizing & dual-toolchain checks:** keep hand-written `.c` modules
+  cohesive (split screens/domains once a file grows past `~1200` lines, as done
+  with `app_settings_wifi.c`). Verify changes affecting `Makefile`, `linker.ld`,
+  `mm.c`, or AEABI helpers with both `TOOLCHAIN=gcc OPT_FLAG=-Os LTO=1` and
+  `TOOLCHAIN=clang OPT_FLAG=-O2 LTO=1` (`Clang -Wunused-but-set-global` catches
+  dead globals GCC misses).
+- **Automated gates (`make check`):** forbidden ARMv6T2/ARMv7 instructions, no
+  `__aeabi_f*`/`__aeabi_d*`, no 64-bit division `__aeabi_(u)ldivmod`, no
+  direct `mmio.h`/`rd32`/`wr32` in `src/ui/`, no forbidden headers in
+  `src/ui/apps/`, and no forbidden kernel/UI/net/`panic()` refs in
+  `src/drivers/`.
 - a companion technical document for every new driver/subsystem is mandatory
   in the project root `docs/` (not only in the nested repo);
 - use open_psi flags plus `-Werror`; `make check` catches forbidden

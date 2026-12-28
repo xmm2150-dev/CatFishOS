@@ -842,6 +842,7 @@ void ui_render_all(void) {
         return;
     }
     int translucent_shade = (s_screen == UI_SCR_HOME || s_screen == UI_SCR_LOCK) ? 1 : 0;
+    ui_srv_stats_begin_frame();
     gfx_reset_clip(&s_ctx);
     render_statusbar();
 
@@ -867,6 +868,7 @@ void ui_render_all(void) {
 
     ui_shade_render(&s_ctx, translucent_shade);
     render_toast_if_active();
+    ui_srv_stats_end_frame();
     (void)lcd_present();
     s_render_pending = 0U;
 }

@@ -45,10 +45,33 @@ static uint32_t s_host_auto_dim_ms = 20000U;
 static uint32_t s_host_auto_sleep_ms = 30000U;
 #endif
 
+static struct ui_sys_stats s_stats_cache;
+static uint8_t s_stats_in_frame;
+static uint8_t s_stats_valid;
+
+void ui_srv_stats_begin_frame(void) {
+    s_stats_in_frame = 1U;
+    s_stats_valid = 0U;
+}
+
+void ui_srv_stats_end_frame(void) {
+    s_stats_in_frame = 0U;
+    s_stats_valid = 0U;
+}
+
+void ui_srv_stats_invalidate(void) {
+    s_stats_valid = 0U;
+}
+
 void ui_srv_get_stats(struct ui_sys_stats *out) {
     if (out == NULL) {
         return;
     }
+    if (s_stats_in_frame && s_stats_valid) {
+        *out = s_stats_cache;
+        return;
+    }
+    struct ui_sys_stats *dst = &s_stats_cache;
     struct tsp_state tst;
     struct ipc_stats ist;
     struct pmu_state pst;
@@ -62,64 +85,69 @@ void ui_srv_get_stats(struct ui_sys_stats *out) {
         total_sw += th[i].switches;
     }
     int dma_on = 0;
-    lcd_get_dma_stats(&out->lcd_dma_irqs, &out->lcd_dma_wfis, &dma_on);
-    out->mm_free_bytes = (uint32_t)mm_free_bytes();
-    out->mm_total_bytes = (uint32_t)mm_total_bytes();
-    out->mm_used_bytes = (uint32_t)mm_used_bytes();
-    out->mm_allocs = mm_alloc_count();
-    out->dma_free_bytes = (uint32_t)mm_dma_free_bytes();
-    out->dma_total_bytes = (uint32_t)mm_dma_total_bytes();
-    out->dma_used_bytes = (uint32_t)mm_dma_used_bytes();
-    out->uptime_ms = uptime_ms();
-    out->ipc_sent = ist.sent;
-    out->ipc_dropped = ist.dropped;
-    out->ipc_timers = ist.timers_fired;
-    out->wfi_idle = ist.wfi_sleeps;
-    out->irq_total = icu_total_irqs();
-    out->ctx_switches = total_sw;
-    out->cpu_mhz = (uint16_t)((time_cpu_khz() + 500U) / 1000U);
-    out->cpu_load_pct = time_cpu_load_pct();
-    out->lcd_dma_on = dma_on ? 1U : 0U;
-    out->dwc2_irqs = dwc2_irq_count();
-    out->tsp_irq_hits = tst.irq_hits;
-    out->tsp_samples = tst.samples;
-    out->kpd_irq_hits = kpd_irq_count();
-    out->tsp_x = (int16_t)tst.x;
-    out->tsp_y = (int16_t)tst.y;
-    out->tsp_fw_ver = (uint8_t)tst.fw_ver;
-    out->tsp_present = tst.present ? 1U : 0U;
-    out->battery_ok = pmu_battery_present() ? 1U : 0U;
-    out->battery_mv = pst.vbat_mv;
-    out->battery_pct = pst.battery_pct;
-    out->battery_valid = pst.vbat_valid;
-    out->charging = pst.charging;
-    out->charge_full = pst.charge_full;
-    out->charger_type = pst.charger_type;
-    out->pmu_present = pst.present;
-    out->chg_user_off = pst.user_disabled;
-    out->usb_cfg = usb_is_configured() ? 1U : 0U;
-    out->dwc2_irq_on = dwc2_irq_is_enabled() ? 1U : 0U;
+    lcd_get_dma_stats(&dst->lcd_dma_irqs, &dst->lcd_dma_wfis, &dma_on);
+    dst->mm_free_bytes = (uint32_t)mm_free_bytes();
+    dst->mm_total_bytes = (uint32_t)mm_total_bytes();
+    dst->mm_used_bytes = (uint32_t)mm_used_bytes();
+    dst->mm_allocs = mm_alloc_count();
+    dst->dma_free_bytes = (uint32_t)mm_dma_free_bytes();
+    dst->dma_total_bytes = (uint32_t)mm_dma_total_bytes();
+    dst->dma_used_bytes = (uint32_t)mm_dma_used_bytes();
+    dst->uptime_ms = uptime_ms();
+    dst->ipc_sent = ist.sent;
+    dst->ipc_dropped = ist.dropped;
+    dst->ipc_timers = ist.timers_fired;
+    dst->wfi_idle = ist.wfi_sleeps;
+    dst->irq_total = icu_total_irqs();
+    dst->ctx_switches = total_sw;
+    dst->cpu_mhz = (uint16_t)((time_cpu_khz() + 500U) / 1000U);
+    dst->cpu_load_pct = time_cpu_load_pct();
+    dst->lcd_dma_on = dma_on ? 1U : 0U;
+    dst->dwc2_irqs = dwc2_irq_count();
+    dst->tsp_irq_hits = tst.irq_hits;
+    dst->tsp_samples = tst.samples;
+    dst->kpd_irq_hits = kpd_irq_count();
+    dst->tsp_x = (int16_t)tst.x;
+    dst->tsp_y = (int16_t)tst.y;
+    dst->tsp_fw_ver = (uint8_t)tst.fw_ver;
+    dst->tsp_present = tst.present ? 1U : 0U;
+    dst->battery_ok = pmu_battery_present() ? 1U : 0U;
+    dst->battery_mv = pst.vbat_mv;
+    dst->battery_pct = pst.battery_pct;
+    dst->battery_valid = pst.vbat_valid;
+    dst->charging = pst.charging;
+    dst->charge_full = pst.charge_full;
+    dst->charger_type = pst.charger_type;
+    dst->pmu_present = pst.present;
+    dst->chg_user_off = pst.user_disabled;
+    dst->usb_cfg = usb_is_configured() ? 1U : 0U;
+    dst->dwc2_irq_on = dwc2_irq_is_enabled() ? 1U : 0U;
 #ifndef CATFISHOS_HOST_TEST
     struct pm_stats pmst;
     pm_get_stats(&pmst);
-    out->deep_idle = pmst.deep_idle;
-    out->auto_dim_ms = pmst.auto_dim_ms;
-    out->auto_sleep_ms = pmst.auto_sleep_ms;
-    out->sleep_count = pmst.sleep_count;
-    out->total_sleep_ms = pmst.total_sleep_ms;
-    out->dvfs_sched = (time_get_dvfs_mode() != CPU_DVFS_OFF) ? 1U : 0U;
+    dst->deep_idle = pmst.deep_idle;
+    dst->auto_dim_ms = pmst.auto_dim_ms;
+    dst->auto_sleep_ms = pmst.auto_sleep_ms;
+    dst->sleep_count = pmst.sleep_count;
+    dst->total_sleep_ms = pmst.total_sleep_ms;
+    dst->dvfs_sched = (time_get_dvfs_mode() != CPU_DVFS_OFF) ? 1U : 0U;
 #else
-    out->deep_idle = 0U;
-    out->auto_dim_ms = s_host_auto_dim_ms;
-    out->auto_sleep_ms = s_host_auto_sleep_ms;
-    out->sleep_count = 0U;
-    out->total_sleep_ms = 0U;
-    out->dvfs_sched = (time_get_dvfs_mode() != CPU_DVFS_OFF) ? 1U : 0U;
+    dst->deep_idle = 0U;
+    dst->auto_dim_ms = s_host_auto_dim_ms;
+    dst->auto_sleep_ms = s_host_auto_sleep_ms;
+    dst->sleep_count = 0U;
+    dst->total_sleep_ms = 0U;
+    dst->dvfs_sched = (time_get_dvfs_mode() != CPU_DVFS_OFF) ? 1U : 0U;
 #endif
+    if (s_stats_in_frame) {
+        s_stats_valid = 1U;
+    }
+    *out = *dst;
 }
 
 void ui_srv_set_dvfs_sched(int on) {
     time_set_dvfs_mode(on ? CPU_DVFS_SCHED : CPU_DVFS_OFF);
+    ui_srv_stats_invalidate();
     ui_request_render();
 }
 
@@ -154,6 +182,7 @@ void ui_srv_set_auto_dim_ms(uint32_t ms) {
     }
     s_host_auto_dim_ms = ms;
 #endif
+    ui_srv_stats_invalidate();
 }
 
 void ui_srv_set_auto_sleep_ms(uint32_t ms) {
@@ -165,10 +194,12 @@ void ui_srv_set_auto_sleep_ms(uint32_t ms) {
         s_host_auto_dim_ms = (ms >= 10000U) ? (ms - 5000U) : (ms / 2U);
     }
 #endif
+    ui_srv_stats_invalidate();
 }
 
 void ui_srv_set_charging(int enable) {
     (void)pmu_set_user_charge(enable);
+    ui_srv_stats_invalidate();
     ui_request_render();
 }
 

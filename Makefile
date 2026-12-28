@@ -120,7 +120,8 @@ SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_widgets.c src/ui/ui_kit.c \
            src/ui/sys/sys_home.c src/ui/sys/sys_drawer.c \
            src/ui/sys/sys_recents.c src/ui/sys/sys_lock.c \
            src/ui/sys/sys_wallpaper.c \
-           src/ui/apps/app_settings.c src/ui/apps/app_clock.c \
+           src/ui/apps/app_settings.c src/ui/apps/app_settings_wifi.c \
+           src/ui/apps/app_clock.c \
            src/ui/apps/app_sysmon.c src/ui/apps/app_console.c \
            src/ui/apps/app_calc.c src/ui/apps/app_touch.c \
            src/ui/apps/app_recorder.c src/ui/apps/app_fmradio.c
@@ -171,7 +172,8 @@ OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o 
         $(BUILD_DIR)/sys_home.o $(BUILD_DIR)/sys_drawer.o \
         $(BUILD_DIR)/sys_recents.o $(BUILD_DIR)/sys_lock.o \
         $(BUILD_DIR)/sys_wallpaper.o \
-        $(BUILD_DIR)/app_settings.o $(BUILD_DIR)/app_clock.o $(BUILD_DIR)/app_sysmon.o \
+        $(BUILD_DIR)/app_settings.o $(BUILD_DIR)/app_settings_wifi.o \
+        $(BUILD_DIR)/app_clock.o $(BUILD_DIR)/app_sysmon.o \
         $(BUILD_DIR)/app_console.o $(BUILD_DIR)/app_calc.o $(BUILD_DIR)/app_touch.o \
         $(BUILD_DIR)/app_recorder.o $(BUILD_DIR)/app_fmradio.o \
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
@@ -224,11 +226,17 @@ check: $(BUILD_DIR)/CatFishOS.elf $(BUILD_DIR)/CatFishOS.bin
 	@$(CROSS_COMPILE)nm $< | grep -Eq '__aeabi_(f|d)' \
 		&& { echo "[-] soft-float helper found in CatFishOS.elf (see AGENTS.md §7.16)"; exit 1; } \
 		|| echo "[+] check: no soft-float __aeabi_f*/__aeabi_d* symbols"
+	@$(CROSS_COMPILE)nm $< | grep -Eq '__aeabi_u?ldivmod' \
+		&& { echo "[-] 64-bit division helper found in CatFishOS.elf (use integer/Q-math)"; exit 1; } \
+		|| echo "[+] check: no 64-bit division __aeabi_(u)ldivmod symbols"
+	@grep -rnE '(#include\s+"mmio\.h"|\b(rd32|wr32|rd16|wr16|mmio_rmw32)\s*\()' src/ui/ \
+		&& { echo "[-] direct MMIO access found in src/ui/ (route through ui_services.c)"; exit 1; } \
+		|| echo "[+] check: src/ui/ MMIO isolation clean"
 	@grep -rnE '#include\s+"(ui_priv|lcd|dwc2|tsp|kpd|rtc|pmu|audio|mm|thread|log)\.h"' src/ui/apps/ \
 		&& { echo "[-] UI layer violation in src/ui/apps/ (see AGENTS.md §7.15)"; exit 1; } \
 		|| echo "[+] check: src/ui/apps/ layer isolation clean"
-	@grep -rnE '#include\s+"(time|thread|mm|mmu|shell|panic|syscall|ui|ui_priv)\.h"' src/drivers/ \
-		&& { echo "[-] driver layer violation in src/drivers/ (forbidden kernel/UI include)"; exit 1; } \
+	@grep -rnE '(#include\s+"(time|thread|mm|mmu|shell|panic|syscall|ui|ui_priv|net|wifi_svc)\.h"|#include\s+"ui_|\bpanic\s*\()' src/drivers/ \
+		&& { echo "[-] driver layer violation in src/drivers/ (forbidden kernel/UI/net/panic ref)"; exit 1; } \
 		|| echo "[+] check: src/drivers/ layer isolation clean"
 	@size $<
 	@top=$$($(CROSS_COMPILE)nm $< | awk '$$3 == "__mmu_l1_end__" { print "0x" $$1 }'); \

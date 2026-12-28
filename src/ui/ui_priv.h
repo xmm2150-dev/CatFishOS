@@ -111,6 +111,9 @@ int             ui_is_locked(void);
 void            ui_step_backlight(int delta);
 void            ui_settings_jump(int page_id);
 void            ui_srv_sleep_display(void);
+void            ui_srv_stats_begin_frame(void);
+void            ui_srv_stats_end_frame(void);
+void            ui_srv_stats_invalidate(void);
 
 /* Launcher / Drawer / Notifications coordination */
 int             ui_home_is_on_p0(void);

@@ -316,8 +316,6 @@ void wifi_usif2_dump_regs(struct wifi_usif2_regs *out) {
 int wifi_usif2_spi_init(uint32_t bgr_div) {
     return (bgr_div >= 1U && bgr_div <= 511U) ? WIFI_OK : WIFI_ERR_INVAL;
 }
-void wifi_usif2_set_burst(int enable) { (void)enable; }
-int wifi_usif2_get_burst(void) { return 0; }
 void wifi_usif2_set_pinmux(int enable) {
     (void)enable;
 }

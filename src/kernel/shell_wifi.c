@@ -409,20 +409,6 @@ int shell_cmd_wifi(int argc, char *argv[]) {
               (unsigned)r.pcl53_int, (unsigned)r.pcl54, (unsigned)r.pcl61);
         return 0;
     }
-    if ((argc == 3 || argc == 4) && str_eq(argv[1], "spi") && str_eq(argv[2], "burst")) {
-        if (argc == 4) {
-            if (str_eq(argv[3], "0") || str_eq(argv[3], "off")) {
-                wifi_usif2_set_burst(0);
-            } else if (str_eq(argv[3], "1") || str_eq(argv[3], "on")) {
-                wifi_usif2_set_burst(1);
-            } else {
-                klogf("[SHELL] err: wifi spi burst [0|1]\n");
-                return -1;
-            }
-        }
-        klogf("[SHELL] wifi spi burst=%d\n", wifi_usif2_get_burst());
-        return 0;
-    }
     if (argc >= 3 && str_eq(argv[1], "spi") && str_eq(argv[2], "init")) {
         uint32_t div = 16U;
         if (argc == 4 && (parse_u32_dec(argv[3], &div) != 0 || div == 0U || div > 511U)) {

@@ -1073,23 +1073,6 @@ int main(void) {
     memset(big_buf, 0x3C, sizeof(big_buf));
     assert(wifi_usif2_spi_xfer(big_buf, big_buf, 1664U) == WIFI_OK);
     assert(wifi_usif2_spi_xfer(big_buf, big_buf, 2049U) == WIFI_ERR_INVAL);
-    /* Verify optional LE 32-bit word-packed burst mode (stock CODE sub_40233C58)
-     * chunks aligned words (max 16 B) and falls back to 1-byte framing for tail. */
-    assert(wifi_usif2_get_burst() == 0);
-    wifi_usif2_set_burst(1);
-    assert(wifi_usif2_get_burst() == 1);
-    uint8_t btx[19], brx[19];
-    memset(btx, 0xA5, sizeof(btx));
-    memset(brx, 0x00, sizeof(brx));
-    assert(wifi_usif2_spi_xfer(btx, brx, 16U) == WIFI_OK);
-    assert(g_usif_regs[USIF2_OFF_MRPS_CTRL >> 2] == 0x0FFFU); /* stock MRPS=0x0FFF */
-    assert(g_usif_regs[USIF2_OFF_TPS_CTRL >> 2] == 16U);      /* 16-byte word burst */
-    assert(brx[0] == 0x5AU && brx[1] == 0x00U && brx[4] == 0x5AU);
-    assert(wifi_usif2_spi_xfer(btx, brx, sizeof(btx)) == WIFI_OK);
-    assert(g_usif_regs[USIF2_OFF_MRPS_CTRL >> 2] == 1U); /* 3-byte tail used 1-byte path */
-    assert(brx[0] == 0x5AU && brx[18] == 0x5AU);
-    wifi_usif2_set_burst(0);
-    assert(wifi_usif2_get_burst() == 0);
     assert(wifi_ar6k_dma_write(0x0800U, big_buf, 1664U) == WIFI_OK);
     assert(wifi_ar6k_dma_write(0x0800U, big_buf, 2049U) == WIFI_ERR_INVAL);
     assert(wifi_ar6k_dma_read(0x0800U, big_buf, 1664U) == WIFI_OK);

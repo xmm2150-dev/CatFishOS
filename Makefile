@@ -131,7 +131,8 @@ SRCS_C := src/platform/board_power.c \
           src/platform/onenand_ro.c \
           src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
           src/kernel/thread.c src/kernel/time.c src/kernel/pm.c src/kernel/mm.c src/kernel/mmu.c \
-          src/kernel/panic.c src/kernel/shell.c src/kernel/syscall.c \
+          src/kernel/panic.c src/kernel/shell.c src/kernel/shell_media.c \
+          src/kernel/shell_wifi.c src/kernel/syscall.c \
           src/kernel/net.c src/kernel/wifi_svc.c \
           $(SRCS_UI) \
           src/drivers/usb/dwc2.c \
@@ -159,12 +160,13 @@ ifeq ($(CONFIG_AUDIO_NAND),1)
 SRCS_C += src/drivers/audio/audio_nand.c
 endif
 ifeq ($(CONFIG_BT),1)
-SRCS_C += src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c
+SRCS_C += src/kernel/shell_bt.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c
 endif
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/board_power.o $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o $(BUILD_DIR)/onenand_ro.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
-        $(BUILD_DIR)/mm.o $(BUILD_DIR)/mmu.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/shell.o \
+        $(BUILD_DIR)/mm.o $(BUILD_DIR)/mmu.o $(BUILD_DIR)/panic.o \
+        $(BUILD_DIR)/shell.o $(BUILD_DIR)/shell_media.o $(BUILD_DIR)/shell_wifi.o \
         $(BUILD_DIR)/syscall.o $(BUILD_DIR)/net.o $(BUILD_DIR)/wifi_svc.o \
         $(BUILD_DIR)/gfx.o $(BUILD_DIR)/ui_assets.o $(BUILD_DIR)/ui_widgets.o $(BUILD_DIR)/ui_kit.o \
         $(BUILD_DIR)/ui_shade.o $(BUILD_DIR)/ui_apps.o $(BUILD_DIR)/ui_wallpaper_assets.o \
@@ -188,7 +190,7 @@ ifeq ($(CONFIG_AUDIO_NAND),1)
 OBJS += $(BUILD_DIR)/audio_nand.o
 endif
 ifeq ($(CONFIG_BT),1)
-OBJS += $(BUILD_DIR)/bt.o $(BUILD_DIR)/bt_pskeys.o
+OBJS += $(BUILD_DIR)/shell_bt.o $(BUILD_DIR)/bt.o $(BUILD_DIR)/bt_pskeys.o
 endif
 
 all: $(BUILD_DIR)/CatFishOS.bin
@@ -282,8 +284,8 @@ $(BUILD_DIR)/test_bt: tests/test_bt.c src/platform/board_power.c src/drivers/bt/
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_bt.c src/platform/board_power.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c -o $@
 $(BUILD_DIR)/test_net: tests/test_net.c src/kernel/net.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c -o $@
-$(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c -o $@
+$(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c -o $@
 $(BUILD_DIR)/test_ui_host: tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) -o $@
 

@@ -77,7 +77,7 @@ CatFishOS/
       thread.{c,h}    # preemptive SVC32/USR32 threads, guarded kstacks, TTBR0 switching
       syscall.{c,h}   # ARM EABI SWI trap dispatcher, copy_{from,to}_user, USR32 abort hook
       usrtest.{c,h}   # .user USR32 isolation, SWI IPC, and fault-containment self-test
-      shell.{c,h}     # table-driven interactive shell (help/info/ps/usrtest/mmu/ipc/icu/rtc/kpd/i2c/tsp/rd/wr/lcd/fb/ui/pmu/audio/fmr)
+      shell.{c,h}     # table-driven shell core + shell_priv.h, shell_{media,wifi,bt}.c
       log.{c,h}       # ring log + klog_{err,info,dbg} levels + USB/fbcon idle hook
       time.{c,h}      # 250 Hz system tick (+ IPC tick hook), uptime_ms, msleep, udelay
       mm.{c,h}        # coalescing kfree allocator (60 MiB cached heap + 1 MiB uncached DMA pool), aligned copy/zero
@@ -236,8 +236,9 @@ migration:
 - shared board/SoC helpers live in `src/platform/`: `board_power.{c,h}`
   (idempotent bitmask arbiter for MAX8985 reg `0x0B`) and `usif_hw.h`
   (shared USIF CLC CONFIG/RUN state machine);
-- optional subsystems are gated in `Makefile` via `CONFIG_BT`,
-  `CONFIG_SELFTEST`, `CONFIG_DEVMEM`, and `CONFIG_AUDIO_NAND` (default `0`).
+- optional subsystems are gated in `Makefile` via `CONFIG_WIFI`,
+  `CONFIG_FMR`, `CONFIG_AUDIO` (default `1`), `CONFIG_BT`, `CONFIG_SELFTEST`,
+  `CONFIG_DEVMEM`, and `CONFIG_AUDIO_NAND` (default `0`).
 - **Pure render & snapshot symmetry:** `render()` callbacks must never mutate
   app state, refresh caches, sync list rows, or trigger scans/I/O. Refresh
   snapshots in `on_enter()`, `on_tick_1s()`, `on_act()`, or IPC handlers.

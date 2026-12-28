@@ -1,7 +1,7 @@
 /*
  * mmu.c - ARM1176JZF-S MMU, AP isolation, stack guards, and per-task AS.
  *
- * Memory map (strict ARMv5 descriptors per AGENTS.md §1, SCTLR.XP=0):
+ * Memory map (ARMv5 descriptors, SCTLR.XP=0):
  *   0x00000000..0x0007FFFF  unmapped (NULL-pointer / low-addr Data Abort guard)
  *   0x00080000..0x000BFFFF  SYSRAM, 4 KiB uncached SVC-only (AP=01)
  *   0x00400000..0x004FFFFF  Boot ROM, uncached SVC-only (AP=01)

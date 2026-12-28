@@ -104,7 +104,7 @@ extern const uint16_t g_audio_dsp_v3_init_tbl[DSP_FILTER_TBL_WORDS];
 /* OneNAND read-only partition 3 bounds for stock CODE DSP assets */
 #define AUDIO_NAND_PART3_FIRST 10U
 #define AUDIO_NAND_PART3_SCAN  60U
-#define AUDIO_NAND_GUARD_BLOCK 978U /* NVRAM DYN_EEP/STATIC_EEP/BBM start (AGENTS.md s5) */
+#define AUDIO_NAND_GUARD_BLOCK 978U /* NVRAM DYN_EEP/STATIC_EEP/BBM start */
 
 #define AUDIO_DSP_V3_BLOCK     34U
 #define AUDIO_DSP_V3_PAGE      41U

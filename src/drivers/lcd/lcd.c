@@ -72,7 +72,7 @@
  *   sub_401ECEB8 computes `0xE4800000 + 4*idx` (literal 0xE4800000,
  *   `str r1,[r2,#32]`, i.e. address + 0x20) and the reader sub_401ECC58
  *   reads the same expression through `ldr r0,[r0,#32]`.  The hardware
- *   dump reverse_samsungstar3/dumps/mmio/scan_all/scan_019_0xE4800000_0x1000.bin
+ *   dump scan_all/scan_019_0xE4800000_0x1000.bin
  *   shows a clean 4-byte-strided array of clock words beginning at
  *   0xE4800020, whereas the SCU registers 0xE4900090..0xE49000BC read
  *   back all-ones (unmapped) in scan_all/scan_000_0xE4900000_0x2000.bin.

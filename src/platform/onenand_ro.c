@@ -1,5 +1,5 @@
 /*
- * onenand_ro.c - Strictly read-only OneNAND page/stream reader (AGENTS.md §5).
+ * onenand_ro.c - Strictly read-only OneNAND page/stream reader.
  */
 #include "onenand_ro.h"
 #include "mmio.h"

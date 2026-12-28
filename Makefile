@@ -243,15 +243,15 @@ $(BUILD_DIR)/CatFishOS.elf: $(OBJS) linker.ld
 $(BUILD_DIR)/CatFishOS.bin: $(BUILD_DIR)/CatFishOS.elf
 	$(OBJCOPY) -O binary $< $@
 
-# AGENTS.md §1/§7 forbidden ARMv6T2/ARMv7 mnemonics must never appear in the
-# image.  This is a blunt grep over objdump output; a hit fails the build.
+# Forbidden ARMv6T2/ARMv7 mnemonics must never appear in the image.
+# This is a blunt grep over objdump output; a hit fails the build.
 check: $(BUILD_DIR)/CatFishOS.elf $(BUILD_DIR)/CatFishOS.bin
 	@$(OBJDUMP) -d $< | grep -Eiq '\b(movw|movt|bfc|bfi|ubfx|sbfx|rbit|mls|dmb|dsb|isb|sdiv|udiv|ldrexb|strexb|ldrexh|strexh)\b' \
-		&& { echo "[-] forbidden instruction found in CatFishOS.elf (see AGENTS.md §1/§7)"; \
+		&& { echo "[-] forbidden instruction found in CatFishOS.elf"; \
 		     $(OBJDUMP) -d $< | grep -Ei '\b(movw|movt|bfc|bfi|ubfx|sbfx|rbit|mls|dmb|dsb|isb|sdiv|udiv|ldrexb|strexb|ldrexh|strexh)\b' | head -n 20; exit 1; } \
 		|| echo "[+] check: no forbidden ARMv6T2/ARMv7 instructions"
 	@$(CROSS_COMPILE)nm $< | grep -Eq '__aeabi_(f|d)' \
-		&& { echo "[-] soft-float helper found in CatFishOS.elf (see AGENTS.md §7.16)"; exit 1; } \
+		&& { echo "[-] soft-float helper found in CatFishOS.elf"; exit 1; } \
 		|| echo "[+] check: no soft-float __aeabi_f*/__aeabi_d* symbols"
 	@$(CROSS_COMPILE)nm $< | grep -Eq '__aeabi_u?ldivmod' \
 		&& { echo "[-] 64-bit division helper found in CatFishOS.elf (use integer/Q-math)"; exit 1; } \
@@ -260,7 +260,7 @@ check: $(BUILD_DIR)/CatFishOS.elf $(BUILD_DIR)/CatFishOS.bin
 		&& { echo "[-] direct MMIO access found in src/ui/ (route through ui_services.c)"; exit 1; } \
 		|| echo "[+] check: src/ui/ MMIO isolation clean"
 	@grep -rnE '#include\s+"(ui_priv|lcd|dwc2|tsp|kpd|rtc|pmu|audio|mm|thread|log)\.h"' src/ui/apps/ \
-		&& { echo "[-] UI layer violation in src/ui/apps/ (see AGENTS.md §7.15)"; exit 1; } \
+		&& { echo "[-] UI layer violation in src/ui/apps/"; exit 1; } \
 		|| echo "[+] check: src/ui/apps/ layer isolation clean"
 	@grep -rnE '(#include\s+"(time|thread|mm|mmu|shell|panic|syscall|ui|ui_priv|net|wifi_svc)\.h"|#include\s+"ui_|\bpanic\s*\()' src/drivers/ \
 		&& { echo "[-] driver layer violation in src/drivers/ (forbidden kernel/UI/net/panic ref)"; exit 1; } \

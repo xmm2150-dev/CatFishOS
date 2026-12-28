@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Generate compact RGB565+A4 icon and proportional A4 font C assets for CatFishOS
-from AOSP Apache-2.0 resources (/tmp/aosp_ref).
+from AOSP Apache-2.0 resources.
 """
 
 import argparse
@@ -288,8 +288,8 @@ def fmt_u16(data: list[int]) -> str:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--aosp-dir", default="/tmp/aosp_ref")
-    ap.add_argument("--out-dir", default="dwdtoolsrc/CatFishOS/src/ui")
+    ap.add_argument("--aosp-dir", required=True)
+    ap.add_argument("--out-dir", default="src/ui")
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)

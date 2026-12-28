@@ -1,7 +1,7 @@
 /*
  * audio_nand.c - Strictly read-only OneNAND loader for PMB8815 TeakLite DSP v3.
  *
- * Security / flash-safety invariants (AGENTS.md s5):
+ * Flash-safety invariants:
  *   - Strictly read-only: only ONENAND_CMD_READ_PAGE (0x0000) is ever issued.
  *   - Zero program, erase, unlock, or OTP commands exist in this module.
  *   - Hard guard rejects any block >= 978 (DYN_EEP / STATIC_EEP / BBM) and

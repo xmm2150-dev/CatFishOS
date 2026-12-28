@@ -1,107 +1,64 @@
-# CatFishOS — bare-metal OS scaffold for PMB8815 / XMM2150 (GT-S5222)
+# CatFishOS
 
-Working base for writing our own OS incrementally: drivers are added one
-layer at a time (`docs/ARCHITECTURE.md`), and verification uses only host
-RAM-boot, without writing to flash. UART is not present and is not planned:
-the only output is the USB bulk-IN logger (DWC2, EP1).
+Bare-metal OS for the Samsung GT-S5222 (Infineon PMB8815 / XMM2150, ARM1176JZF-S, `MIDR 0x410FB767`). Tested via USB RAM-boot through `openIFWD` / `open_psi` — nothing writes to OneNAND.
 
-## Documentation
+Output goes over USB (`058b:0041`, Bulk IN `EP 0x81` logs, Bulk OUT `EP 0x02` shell) and to the LCD (`fbcon` / UI). There is no UART dependency.
 
-| File | Contents |
-|---|---|
-| `docs/ARCHITECTURE.md` | layers and directories, file map, dependency rules, how to add a driver, memory map and agent-inherited state |
-| `docs/BRINGUP.md` | hardware run log: log-line glossary, current stop point, what the ICU probe proved and what it did not |
+## Status
 
-Repository-wide hardware constraints: `AGENTS.md` in the repository root
-(sections 1, 7).
+Working on real hardware (`ram-boot`):
+- ARMv6KZ kernel with MMU, write-back D-cache, ITCM high vectors (`0xFFFF0000`), preemptive SVC32/USR32 threads, `SWI` syscalls, coalescing heap + uncached DMA pool, IPC dispatcher (`cpu_wfi()` idle), `250 Hz` CAPCOM tick
+- USB log + interactive shell (`host/usb_log_reader.py`)
+- LCD (ILI9341 DBI + GRA DMA), 1-wire backlight, battery guard, `fbcon`
+- RTC / OSC32K, pure-IRQ 4-key keypad (`ICU 71`), pure-IRQ capacitive touch (`ICU 30`)
+- MAX8985 PMIC / ADC battery readout
+- TeakLite audio DSP + AFE (with optional vendor firmware)
+- On-die FM radio (with optional vendor firmware)
+- AR6005G Wi-Fi over USIF2 SPI (WPA2-PSK, ICMP/DHCP/DNS/TCP; requires vendor firmware)
+- 240x320 UI compositor with launcher, settings, clock, sysmon, console, calculator, touch test, recorder, FM radio
 
-## Running (ram-boot)
+Known issues / unfinished:
+- USB logging still hits a 64-byte cut / `EP 0x81` `EPIPE` loop on boot in some runs.
+- Bluetooth (`CONFIG_BT=1`, CSR8810 over USIF3) is experimental and silent over the air.
+- Proprietary firmware blobs (`audio_dsp_v3`, `fmr_fw`, `wifi_fw`, BT PSKeys) are not included in this repository. They live in an untracked `vendor/` directory; the `Makefile` checks for them with `$(wildcard ...)`.
+
+## Build and run
+
+Requirements: `arm-none-eabi-gcc` (or `clang` + `lld`), `gcc` for host tests, Python 3 + `pyusb` for the host reader.
 
 ```bash
-make -C dwdtoolsrc/CatFishOS            # build (quiet logs), artifact build/CatFishOS.bin
-make -C dwdtoolsrc/CatFishOS DEBUG=1    # build with verbose logs (klog_dbg + heartbeat)
-make -C dwdtoolsrc/CatFishOS check      # + forbidden-instruction scan (AGENTS §1/§7)
-make -C dwdtoolsrc/CatFishOS test       # host ASan/UBSan unit tests (mm, mmu, ui + PPMs)
+# Default build (gcc)
+make all check test
 
-# terminal 1 (log, or -i for the interactive shell): waits for 058b:0041
-python3 dwdtoolsrc/CatFishOS/host/usb_log_reader.py -i
+# Clang + LTO build
+make TOOLCHAIN=clang OPT_FLAG=-O2 LTO=1 all check test
 
-# terminal 2 (load and run the OS in SDRAM):
-openifwd ram-boot -p usb -i dwdtoolsrc/CatFishOS/build/CatFishOS.bin \
-    --addr 0x60000000 --entry 0x60000000
+# Minimal build without optional wireless/audio subsystems
+make CONFIG_WIFI=0 CONFIG_FMR=0 CONFIG_AUDIO=0 all check
+
+# Optional flags: DEBUG=1, CONFIG_BT=1, CONFIG_SELFTEST=1, CONFIG_DEVMEM=1, CONFIG_AUDIO_NAND=1
 ```
 
-Chain: Boot ROM `0x30` -> `open_psi_ram` (SYSRAM; SDRAM is already
-initialized by the agent `board.c`) -> `RAM_WRITE` to SDRAM -> `RAM_EXEC`:
-D-cache off, I-cache invalidate, USB soft-disconnect, jump to `_start`
-(`0x60000000`). The OS then brings USB up again itself (cold DWC2/PHY init
-from `open_psi`) and re-enumerates with the same `058b:0041`.
+`make check` verifies no forbidden ARMv6T2/ARMv7 instructions, no soft-float or 64-bit division helpers, and basic layer boundaries (`src/ui/`, `src/ui/apps/`, `src/drivers/`). `make test` runs the host ASan/UBSan test suite.
 
-## Layout (brief; see ARCHITECTURE.md for the full map)
+Running on hardware:
 
-```
-src/arch/arm1176/   start.S, exc_handlers.S (ITCM table + [EXC]), aeabi_div.S
-src/platform/       mmio.h — MMIO/CP15 accessors, cpu_wfi, block bases
-src/drivers/usb/    dwc2.{c,h} — DWC2 device, EP0 enumeration, bulk-IN EP1 (log), bulk-OUT EP2 (shell)
-src/drivers/icu/    icu.{c,h}, icu_dispatch.S — ICU: ITCM 0xFFFF0000, table, EOI +0x480=1
-src/drivers/timer/  timer.{c,h} — polling counter 0xE4500000, CAPCOM0 T0/ch7
-src/drivers/lcd/    lcd.{c,h} — LCD ILI9341 (MIPI DBI 0xE1000000, backlight PCL 0x84,
-                                battery guard PCL 0x90), default LCD_BRINGUP_STEP=6
-                    fbcon.{c,h} — 8x8 ASCII console (30x40) over the framebuffer
-src/drivers/rtc/    rtc.{c,h} — RTC 0xE4300000 & 32.768 kHz OSC32K bring-up
-src/drivers/kpd/    kpd.{c,h} — keypad 0xE4200000 (2x2 matrix, pure ICU 71 -> IPC_PORT_INPUT)
-src/drivers/i2c/    i2c.{c,h} — GPIO bit-bang I2C master (TSP PCL 4/5, PMU PCL 8/44)
-src/drivers/tsp/    tsp.{c,h} — touchscreen (I2C 0x20, PMU VTOUCH_2.9V 0x25, EINT9/ICU 30 -> IPC_PORT_INPUT)
-src/kernel/         main.c, ipc.{c,h}, shell.{c,h}, log.{c,h}, time.{c,h}, mm.{c,h}, irq.h, panic.{c,h}
-src/ui/             gfx.{c,h}, ui_assets.{c,h}, ui_widgets.{c,h}, ui_apps.c, ui.{c,h}, ui_priv.h
-tests/              test_mm.c, test_mmu.c, test_ui_host.c (host ASan/UBSan + PPM render)
-host/               usb_log_reader.py — host log reader (EP 0x81) and shell client (-i, EP 0x02)
-vendor/             separate git repo (branch star3, gitignored): proprietary DSP/FMR/Wi-Fi firmware blobs
+```bash
+# Terminal 1: log reader + shell
+python3 host/usb_log_reader.py -i
+
+# Terminal 2: RAM-boot into SDRAM (does not flash OneNAND)
+openifwd ram-boot -p usb -i build/CatFishOS.bin --addr 0x60000000 --entry 0x60000000
 ```
 
-Dependencies point downward only: `kernel -> drivers -> platform/arch`;
-drivers do not depend on each other, interaction goes through
-`kernel/ipc.{c,h}` and `kernel/main.c` (poll loops in `kmain` are forbidden,
-`AGENTS.md` §7.11).
+## Layout
 
-## Current hardware state
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the directory layout, memory map, and layer rules.
 
-- **Exception vectors and IRQ dispatcher in ITCM (`0xFFFF0000`, `SCTLR.V=1`, hardware-verified `2026-12-14`):**
-  the `.itcm` section (`VMA 0xFFFF0000`, `LMA` in SDRAM) holds the 64-byte
-  `vector_table`, `icu_dispatcher` (`0xFFFF0040..0xFFFF0140`), and reserves
-  `.itcm.text*` for latency-critical code; boot (`vec=ffff0000`), CAPCOM
-  tick IRQ in `msleep()`, LCD/`fbcon`, and IPC worked on a live phone.
-- **ICU (`0xE0000000`) is clean and delivers real IRQs:** `0xE0000000..+0x14`
-  is the SW trigger; enabling/disabling uses only the priority register
-  `0xE0000050 + src*4`; EOI is `*0xE0000480 = 1`. CAPCOM0 channels `0..7`
-  use `src=51` (`cc00..07lisr`).
-- **CAPCOM (`0xE4000000`) is calibrated on hardware:** in internal mode
-  (`T0M=0`, `T0I=7`) counter `+0x40` advances at exactly `1/64` of the
-  polling timer (`poll/cap40 = 64.0000`, which is `406.25 kHz` at 26 MHz);
-  initially calibrated at `100 Hz` (`delta=4063`), currently set to
-  `TIME_HZ = 250U` (`CAPCOM_TICK_DELTA = 1625`, `4.0 ms` exact tick).
-- **LCD + `fbcon` console (hardware-verified 2026-12-12):** DBI TX
-  (`0xE1000000`) and `SMD` image output, 1-wire backlight `PCL 0x84`,
-  battery sensor `PCL 0x90` (without a battery the backlight is blocked),
-  and the `fbcon` console (30x40) work on hardware; DBI RX
-  (`reg04/D3/09`) still reads zeros.
-- **RTC (`0xE4300000`) & Keypad `kpd` (`0xE4200000`, 2026-12-15):**
-  `rtc_init()` brings up `OSC32K` (`32.768 kHz`, `CODE` `sub_401FC38C(1)` +
-  `sub_401FC000`) with a warm fast-path; once `32.768 kHz` ticks, `kpd` scans
-  the 2x2 matrix in hardware (`0xE4200018/1C`) and delivers 1:1 `ICU 71` IRQs
-  for all 4 buttons (`POWER`, `VOL_UP`, `VOL_DN`, `HOME`) without polling.
-  Details in root `docs/RTC.md`, `docs/KEYPAD.md`, and `docs/BRINGUP.md`.
+## Safety
 
-## Code rules (brief)
+OneNAND access in this repo is strictly read-only (`src/platform/onenand_ro.c`), with a hard guard blocking blocks `>= 978` (`DYN_EEP`, `STATIC_EEP`/IMEI, BBM/XSR). Always test via `ram-boot`.
 
-- Use only `-mcpu=arm1176jzf-s -marm -march=armv6zk -mfloat-abi=soft`, with
-  strict `-Wall -Wextra -Werror`; `make check` catches forbidden instructions.
-- Vectors live in ITCM `0xFFFF0000` (`SCTLR.V=1`, as in stock), without
-  blindly enabling caches; drain the write buffer before DMA (`c7,c10,4`).
-- MMIO only through `platform/mmio.h` accessors, with a name and a source
-  reference in comments; guesses are marked `/* HYPOTHESIS */` / `TODO(name)`.
-- Persistent driver buffers (framebuffers, etc.) come from
-  `kmalloc_aligned()` (`kernel/mm.h`); ISRs stay thin; logging uses a ring
-  buffer drained from thread context.
-- Never touch OneNAND blocks 978-1023; test only via ram-boot; do not modify
-  `open_psi` (agent/recovery) for OS needs.
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).

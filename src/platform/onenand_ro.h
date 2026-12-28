@@ -1,5 +1,5 @@
 /*
- * onenand_ro.h - Strictly read-only OneNAND helper (AGENTS.md §5).
+ * onenand_ro.h - Strictly read-only OneNAND helper.
  *
  * Only ONENAND_CMD_READ_PAGE (0x0000) is ever issued. Any block >= 978
  * (DYN_EEP / STATIC_EEP / BBM) is unconditionally rejected.

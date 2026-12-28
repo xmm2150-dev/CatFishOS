@@ -2,7 +2,7 @@
  * mmu.h - ARM1176JZF-S MMU, L1 D-Cache, and branch prediction setup.
  *
  * Uses strict ARMv5-compatible L1 Section / Coarse Page descriptors
- * (SCTLR.XP=0, bit 4=1, no TEX/nG/Shared/ASID per AGENTS.md §1).
+ * (SCTLR.XP=0, bit 4=1, no TEX/nG/Shared/ASID).
  */
 #ifndef CATFISHOS_MMU_H
 #define CATFISHOS_MMU_H

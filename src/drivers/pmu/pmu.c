@@ -9,6 +9,7 @@
  */
 #include "pmu.h"
 
+#include "board_power.h"
 #include "mmio.h"
 
 #include <stddef.h>
@@ -19,6 +20,7 @@
 #define PMU_REG_INT2       0x04U
 #define PMU_REG_DEVTYPE1   0x09U
 #define PMU_REG_DEVTYPE2   0x0AU
+#define PMU_REG_GPO_CFG    0x0BU
 
 #define PMU_INT_EOC_MASK   0x0004U
 #define PMU_INT_OVP_SET    0x0040U
@@ -53,6 +55,9 @@ static uint16_t              s_vbat_ring[PMU_VBAT_RING_SZ];
 static uint8_t               s_vbat_count;
 static uint8_t               s_vbat_idx;
 static uint8_t               s_adc_bad_streak;
+static uint8_t               s_gpo_master_users;
+static uint8_t               s_gpo2_users;
+static uint8_t               s_gpo1_users;
 
 #ifdef CATFISHOS_HOST_TEST
 static int      s_host_adc_rc;
@@ -67,6 +72,9 @@ void pmu_host_reset_state(void) {
     s_ops = NULL;
     s_host_adc_rc = PMU_OK;
     s_host_adc_raw = 0U;
+    s_gpo_master_users = 0U;
+    s_gpo2_users = 0U;
+    s_gpo1_users = 0U;
     s_vbat_count = 0U;
     s_vbat_idx = 0U;
     s_adc_bad_streak = 0U;
@@ -397,25 +405,21 @@ int pmu_adc_read_raw(uint8_t ch, uint16_t *out_raw) {
     /* Configure input prescaler, global control, and request source 0 */
     uint32_t inp = rd32(PMU_ADC_INPCR0);
     inp = (inp & ~0x1FU) | 1U;
-    inp = (inp & 0xFFFF80FFU) + 0x0D00U;
+    inp = (inp & 0xFFFF80FFU) | 0x0D00U;
     wr32(PMU_ADC_INPCR0, inp);
 
-    wr32(PMU_ADC_GCR, rd32(PMU_ADC_GCR) | 0xC0000000U);
-    wr32(PMU_ADC_RSPR0, rd32(PMU_ADC_RSPR0) | 0x10000U);
-    wr32(PMU_ADC_GLOBCTR, rd32(PMU_ADC_GLOBCTR) | 1U);
+    (void)mmio_rmw32(PMU_ADC_GCR, 0U, 0xC0000000U);
+    (void)mmio_rmw32(PMU_ADC_RSPR0, 0U, 0x10000U);
+    (void)mmio_rmw32(PMU_ADC_GLOBCTR, 0U, 1U);
 
-    uint32_t rspr = (rd32(PMU_ADC_RSPR0) | 0x06000000U) & 0xCFFFFFFFU;
-    wr32(PMU_ADC_RSPR0, rspr | 0x02000000U);
+    (void)mmio_rmw32(PMU_ADC_RSPR0, 0x30000000U, 0x06000000U);
 
     /* Channel select (ch[3:0]) and settling code 1 (5 us from 0x63519400) */
-    uint32_t chctr = rd32(PMU_ADC_CHCTR) | 0x00C30080U;
-    chctr = (chctr & ~0x0FU) | (uint32_t)(ch & 0x0FU);
-    chctr = (chctr & 0xFFFF8FFFU) | (1U << 12);
-    chctr = (chctr | 0x01000000U) & ~0x200U;
-    wr32(PMU_ADC_CHCTR, chctr);
+    (void)mmio_rmw32(PMU_ADC_CHCTR, 0x0000720FU | 0U,
+                     0x01C30080U | (uint32_t)(ch & 0x0FU) | (1U << 12));
 
     /* Trigger conversion and wait for completion flag (bit 7 in EVINFR) */
-    wr32(PMU_ADC_RSPR0, rd32(PMU_ADC_RSPR0) | 0x80000000U);
+    (void)mmio_rmw32(PMU_ADC_RSPR0, 0U, 0x80000000U);
     int rc = PMU_ERR_ADC_TIMEOUT;
     for (spin = 0U; spin < PMU_ADC_SPIN_MAX; spin++) {
         uint32_t ev = rd32(PMU_ADC_EVINFR);
@@ -429,9 +433,9 @@ int pmu_adc_read_raw(uint8_t ch, uint16_t *out_raw) {
     }
 
     /* Clean teardown even on timeout / error */
-    wr32(PMU_ADC_GLOBCTR, rd32(PMU_ADC_GLOBCTR) & ~1U);
-    wr32(PMU_ADC_GCR, rd32(PMU_ADC_GCR) & ~0x40000000U);
-    wr32(PMU_ADC_RSPR0, rd32(PMU_ADC_RSPR0) & ~0x10000U);
+    (void)mmio_rmw32(PMU_ADC_GLOBCTR, 1U, 0U);
+    (void)mmio_rmw32(PMU_ADC_GCR, 0x40000000U, 0U);
+    (void)mmio_rmw32(PMU_ADC_RSPR0, 0x10000U, 0U);
     (void)soc_clc_disable(PMU_ADC_CLC, PMU_ADC_SPIN_MAX);
     return rc;
 #endif
@@ -463,4 +467,73 @@ uint8_t pmu_mv_to_pct(uint16_t mv) {
         }
     }
     return lo;
+}
+
+int pmu_gpo_rail_set(uint8_t rail_bits, uint8_t user_bit, int enable) {
+    if (s_ops == NULL || s_ops->i2c_write == NULL || s_ops->i2c_write_read == NULL) {
+        return PMU_ERR_NOOPS;
+    }
+    uint8_t prev_master = s_gpo_master_users;
+    uint8_t prev_gpo2   = s_gpo2_users;
+    uint8_t prev_gpo1   = s_gpo1_users;
+
+    uint8_t next_master = prev_master;
+    uint8_t next_gpo2   = prev_gpo2;
+    uint8_t next_gpo1   = prev_gpo1;
+
+    if ((rail_bits & BOARD_GPO_RAIL_MASTER) != 0U) {
+        next_master = enable ? (uint8_t)(next_master | user_bit)
+                             : (uint8_t)(next_master & ~user_bit);
+    }
+    if ((rail_bits & BOARD_GPO_RAIL_GPO2) != 0U) {
+        next_gpo2 = enable ? (uint8_t)(next_gpo2 | user_bit)
+                           : (uint8_t)(next_gpo2 & ~user_bit);
+    }
+    if ((rail_bits & BOARD_GPO_RAIL_GPO1) != 0U) {
+        next_gpo1 = enable ? (uint8_t)(next_gpo1 | user_bit)
+                           : (uint8_t)(next_gpo1 & ~user_bit);
+    }
+
+    uint8_t cur = 0U;
+    int rc = pmu_reg_read(PMU_REG_GPO_CFG, &cur);
+    if (rc != PMU_OK) {
+        return rc;
+    }
+    uint8_t want = cur;
+    if ((rail_bits & BOARD_GPO_RAIL_MASTER) != 0U) {
+        want = (next_master != 0U) ? (uint8_t)(want | BOARD_GPO_RAIL_MASTER)
+                                   : (uint8_t)(want & ~BOARD_GPO_RAIL_MASTER);
+    }
+    if ((rail_bits & BOARD_GPO_RAIL_GPO2) != 0U) {
+        want = (next_gpo2 != 0U) ? (uint8_t)(want | BOARD_GPO_RAIL_GPO2)
+                                 : (uint8_t)(want & ~BOARD_GPO_RAIL_GPO2);
+    }
+    if ((rail_bits & BOARD_GPO_RAIL_GPO1) != 0U) {
+        want = (next_gpo1 != 0U) ? (uint8_t)(want | BOARD_GPO_RAIL_GPO1)
+                                 : (uint8_t)(want & ~BOARD_GPO_RAIL_GPO1);
+    }
+
+    if (want != cur) {
+        rc = pmu_reg_write(PMU_REG_GPO_CFG, want);
+        if (rc != PMU_OK) {
+            return rc;
+        }
+    }
+    s_gpo_master_users = next_master;
+    s_gpo2_users = next_gpo2;
+    s_gpo1_users = next_gpo1;
+    return PMU_OK;
+}
+
+uint8_t pmu_gpo_get_users(uint8_t rail_bit) {
+    if (rail_bit == BOARD_GPO_RAIL_MASTER) {
+        return s_gpo_master_users;
+    }
+    if (rail_bit == BOARD_GPO_RAIL_GPO2) {
+        return s_gpo2_users;
+    }
+    if (rail_bit == BOARD_GPO_RAIL_GPO1) {
+        return s_gpo1_users;
+    }
+    return 0U;
 }

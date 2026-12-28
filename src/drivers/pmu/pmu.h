@@ -71,6 +71,9 @@ const char *pmu_chg_name(uint8_t charger_type);
 
 int  pmu_reg_read(uint8_t reg, uint8_t *val);
 int  pmu_reg_write(uint8_t reg, uint8_t val);
+/* Idempotent consumer-bitmask arbiter for shared MAX8985 reg 0x0B rails. */
+int  pmu_gpo_rail_set(uint8_t rail_bits, uint8_t user_bit, int enable);
+uint8_t pmu_gpo_get_users(uint8_t rail_bit);
 
 int      pmu_adc_read_raw(uint8_t ch, uint16_t *out_raw);
 uint16_t pmu_adc_raw_to_mv(uint16_t raw);

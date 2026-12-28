@@ -11,9 +11,11 @@
 #include "bt.h"
 
 #include "bt_pskeys.h"
+#include "board_power.h"
 #include "delay.h"
 #include "i2c.h"
 #include "mmio.h"
+#include "usif_hw.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -240,16 +242,23 @@ void bt_get_state(struct bt_state *out) {
 }
 
 int bt_power_en(int on) {
-    uint8_t reg = BT_PMU_REG_GPO;
-    uint8_t gpo = 0U;
-    if (i2c_write_read(I2C_BUS_PMU, BT_PMU_I2C_ADDR, &reg, 1U, &gpo, 1U) != I2C_OK) {
-        return BT_ERR_IO;
-    }
-    uint8_t next = on ? (uint8_t)(gpo | BT_PMU_GPO_EN_MASK)
-                      : (uint8_t)(gpo & (uint8_t)~0x01U);
-    uint8_t buf[2] = { BT_PMU_REG_GPO, next };
-    if (i2c_write(I2C_BUS_PMU, BT_PMU_I2C_ADDR, buf, 2U) != I2C_OK) {
-        return BT_ERR_IO;
+    if (board_power_has_gpo_handler()) {
+        if (board_gpo_set(BOARD_GPO_RAIL_MASTER | BOARD_GPO_RAIL_GPO2,
+                          BOARD_GPO_USER_BT, on ? 1 : 0) != 0) {
+            return BT_ERR_IO;
+        }
+    } else {
+        uint8_t reg = BT_PMU_REG_GPO;
+        uint8_t gpo = 0U;
+        if (i2c_write_read(I2C_BUS_PMU, BT_PMU_I2C_ADDR, &reg, 1U, &gpo, 1U) != I2C_OK) {
+            return BT_ERR_IO;
+        }
+        uint8_t next = on ? (uint8_t)(gpo | BT_PMU_GPO_EN_MASK)
+                          : (uint8_t)(gpo & (uint8_t)~0x01U);
+        uint8_t buf[2] = { BT_PMU_REG_GPO, next };
+        if (i2c_write(I2C_BUS_PMU, BT_PMU_I2C_ADDR, buf, 2U) != I2C_OK) {
+            return BT_ERR_IO;
+        }
     }
     s_bt.powered = on ? 1U : 0U;
     if (!on) {
@@ -325,6 +334,11 @@ int bt_hw_power_off(void) {
     wr32(BT_PCL_USIF3_50, BT_PCL_GPIO_DEFAULT);
     mmio_barrier();
 
+    if (board_power_has_gpo_handler()) {
+        (void)board_gpo_set(BOARD_GPO_RAIL_MASTER | BOARD_GPO_RAIL_GPO2,
+                            BOARD_GPO_USER_BT, 0);
+    }
+
     s_bt.powered = 0U;
     s_bt.ready = 0U;
     s_bt.discoverable = 0U;
@@ -378,44 +392,9 @@ static int usif3_uart_init_core(uint32_t bgr_full, uint32_t fdiv_inc,
 
     usif3_set_clk_26m();
 
-    /* Disable interrupts and enter CONFIG mode (matching live-verified wifi_hw.c). */
-    wr32(USIF3_BASE + USIF3_OFF_IMSC, 0U);
-    wr32(USIF3_BASE + USIF3_OFF_CLC, USIF3_CLC_MOD_EN);
-    mmio_barrier();
-
-    uint32_t spin;
-    for (spin = 0U; spin < BT_SPIN_LIMIT; spin++) {
-        if ((rd32(USIF3_BASE + USIF3_OFF_CLC_STAT) & USIF3_CLC_STAT_MODEN) != 0U) {
-            break;
-        }
-    }
-    if (spin == BT_SPIN_LIMIT) {
+    /* Disable interrupts and enter CONFIG mode (shared USIF CLC helper). */
+    if (usif_enter_config(USIF3_BASE, BT_SPIN_LIMIT) != 0) {
         return BT_ERR_TIMEOUT;
-    }
-
-    wr32(USIF3_BASE + USIF3_OFF_CLC_CNT, 1U);
-    mmio_barrier();
-    for (spin = 0U; spin < BT_SPIN_LIMIT; spin++) {
-        if ((rd32(USIF3_BASE + USIF3_OFF_CLC_CNT) & 0xFFU) == 1U) {
-            break;
-        }
-    }
-    if (spin == BT_SPIN_LIMIT) {
-        return BT_ERR_TIMEOUT;
-    }
-
-    /* Switch out of RUN before modifying MODE_CFG / PRTC_CFG / BGR. */
-    if ((rd32(USIF3_BASE + USIF3_OFF_CLC_STAT) & USIF3_CLC_STAT_RUN) != 0U) {
-        wr32(USIF3_BASE + USIF3_OFF_CLC, USIF3_CLC_CONFIG);
-        mmio_barrier();
-        for (spin = 0U; spin < BT_SPIN_LIMIT; spin++) {
-            if ((rd32(USIF3_BASE + USIF3_OFF_CLC_STAT) & USIF3_CLC_STAT_RUN) == 0U) {
-                break;
-            }
-        }
-        if (spin == BT_SPIN_LIMIT) {
-            return BT_ERR_TIMEOUT;
-        }
     }
 
     wr32(USIF3_BASE + USIF3_OFF_ICR, 0xFFFFFFFFU);
@@ -446,14 +425,7 @@ static int usif3_uart_init_core(uint32_t bgr_full, uint32_t fdiv_inc,
     wr32(USIF3_BASE + USIF3_OFF_FIFO_CFG, fcfg);
 
     /* Enter RUN mode and flush FIFOs. */
-    wr32(USIF3_BASE + USIF3_OFF_CLC, USIF3_CLC_RUN);
-    mmio_barrier();
-    for (spin = 0U; spin < BT_SPIN_LIMIT; spin++) {
-        if ((rd32(USIF3_BASE + USIF3_OFF_CLC_STAT) & USIF3_CLC_STAT_RUN) != 0U) {
-            break;
-        }
-    }
-    if (spin == BT_SPIN_LIMIT) {
+    if (usif_enter_run(USIF3_BASE, BT_SPIN_LIMIT) != 0) {
         return BT_ERR_TIMEOUT;
     }
 

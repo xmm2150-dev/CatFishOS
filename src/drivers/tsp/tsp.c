@@ -18,6 +18,7 @@
  */
 
 #include "tsp.h"
+#include "board_power.h"
 #include "delay.h"
 #include "log.h"
 #include "mmio.h"
@@ -181,15 +182,21 @@ int tsp_power(int on) {
     if (!s_ops_ready || s_ops.pmu_write == NULL || s_ops.pmu_write_read == NULL) {
         return TSP_ERR_NO_OPS;
     }
-    uint8_t reg11_tx = TSP_PMU_REG_LDO_CFG;
-    uint8_t reg11_val = 0U;
-    int rc = s_ops.pmu_write_read(TSP_PMU_ADDR7, &reg11_tx, 1U, &reg11_val, 1U);
-    if (rc != 0) {
-        return TSP_ERR_IO;
-    }
-    uint8_t cfg[2] = { TSP_PMU_REG_LDO_CFG, (uint8_t)(reg11_val | 0x10U) };
-    if (s_ops.pmu_write(TSP_PMU_ADDR7, cfg, 2U) != 0) {
-        return TSP_ERR_IO;
+    if (board_power_has_gpo_handler()) {
+        if (board_gpo_set(BOARD_GPO_RAIL_MASTER, BOARD_GPO_USER_TSP, on ? 1 : 0) != 0) {
+            return TSP_ERR_IO;
+        }
+    } else {
+        uint8_t reg11_tx = TSP_PMU_REG_LDO_CFG;
+        uint8_t reg11_val = 0U;
+        int rc = s_ops.pmu_write_read(TSP_PMU_ADDR7, &reg11_tx, 1U, &reg11_val, 1U);
+        if (rc != 0) {
+            return TSP_ERR_IO;
+        }
+        uint8_t cfg[2] = { TSP_PMU_REG_LDO_CFG, (uint8_t)(reg11_val | 0x10U) };
+        if (s_ops.pmu_write(TSP_PMU_ADDR7, cfg, 2U) != 0) {
+            return TSP_ERR_IO;
+        }
     }
     tsp_wait_ms(20U);
 

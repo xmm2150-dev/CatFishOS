@@ -1,6 +1,7 @@
 /*
  * test_pmu.c - Host ASan/UBSan unit tests for MAX8985 charger & 12-bit ADC driver.
  */
+#include "board_power.h"
 #include "pmu.h"
 
 #include <assert.h>
@@ -274,11 +275,43 @@ static void test_chg_names(void) {
     assert(strcmp(pmu_chg_name(0xFFU), "NONE") == 0);
 }
 
+static void test_gpo_refcount(void) {
+    reset_mock(0x88U);
+    g_regs[0x0B] = 0x02U; /* Preserve unrelated GPO1 bit */
+    pmu_set_ops(&g_ops);
+    board_power_set_gpo_handler(pmu_gpo_rail_set);
+
+    assert(board_gpo_set(BOARD_GPO_RAIL_MASTER | BOARD_GPO_RAIL_GPO2, BOARD_GPO_USER_WIFI, 1) == 0);
+    assert(g_regs[0x0B] == 0x13U);
+
+    assert(board_gpo_set(BOARD_GPO_RAIL_MASTER | BOARD_GPO_RAIL_GPO2, BOARD_GPO_USER_BT, 1) == 0);
+    assert(g_regs[0x0B] == 0x13U);
+
+    /* Wi-Fi power down must keep GPO2 ON while BT still holds it. */
+    assert(board_gpo_set(BOARD_GPO_RAIL_MASTER | BOARD_GPO_RAIL_GPO2, BOARD_GPO_USER_WIFI, 0) == 0);
+    assert(g_regs[0x0B] == 0x13U);
+    assert(pmu_gpo_get_users(BOARD_GPO_RAIL_GPO2) == BOARD_GPO_USER_BT);
+
+    /* TSP toggling MASTER must not disturb GPO2 or GPO1. */
+    assert(board_gpo_set(BOARD_GPO_RAIL_MASTER, BOARD_GPO_USER_TSP, 1) == 0);
+    assert(board_gpo_set(BOARD_GPO_RAIL_MASTER, BOARD_GPO_USER_TSP, 0) == 0);
+    assert(g_regs[0x0B] == 0x13U);
+
+    /* Once BT also releases, both GPO2 and MASTER drop while GPO1 stays intact. */
+    assert(board_gpo_set(BOARD_GPO_RAIL_MASTER | BOARD_GPO_RAIL_GPO2, BOARD_GPO_USER_BT, 0) == 0);
+    assert(g_regs[0x0B] == 0x02U);
+    assert(pmu_gpo_get_users(BOARD_GPO_RAIL_GPO2) == 0U);
+    assert(pmu_gpo_get_users(BOARD_GPO_RAIL_MASTER) == 0U);
+
+    board_power_set_gpo_handler(NULL);
+}
+
 int main(void) {
     test_chg_names();
     test_chip_variants();
     test_safety_and_state_machine();
     test_adc_and_ocv();
+    test_gpo_refcount();
     printf("[PASS] test_pmu\n");
     return 0;
 }

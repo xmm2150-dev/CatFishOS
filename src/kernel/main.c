@@ -16,6 +16,7 @@
  */
 
 #include "audio.h"
+#include "board_power.h"
 #include "delay.h"
 #include "dwc2.h"
 #include "fbcon.h"
@@ -468,6 +469,7 @@ static void boot_peripherals(void) {
         }
     }
     pmu_set_ops(&s_pmu_ops);
+    board_power_set_gpo_handler(pmu_gpo_rail_set);
     int pmu_rc = pmu_init();
     if (pmu_rc == PMU_OK) {
         struct pmu_state pst;

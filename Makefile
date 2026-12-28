@@ -86,7 +86,8 @@ SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_widgets.c src/ui/ui_kit.c \
            src/ui/apps/app_sysmon.c src/ui/apps/app_console.c \
            src/ui/apps/app_calc.c src/ui/apps/app_touch.c \
            src/ui/apps/app_recorder.c src/ui/apps/app_fmradio.c
-SRCS_C := src/platform/build_info.c \
+SRCS_C := src/platform/board_power.c \
+          src/platform/build_info.c \
           src/platform/delay.c \
           src/platform/onenand_ro.c \
           src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
@@ -116,7 +117,7 @@ SRCS_C := src/platform/build_info.c \
           src/drivers/bt/bt.c \
           $(VENDOR_DIR)/bt/bt_pskeys.c
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
-        $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o $(BUILD_DIR)/onenand_ro.o \
+        $(BUILD_DIR)/board_power.o $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o $(BUILD_DIR)/onenand_ro.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
         $(BUILD_DIR)/mm.o $(BUILD_DIR)/mmu.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/shell.o \
         $(BUILD_DIR)/syscall.o $(BUILD_DIR)/usrtest.o $(BUILD_DIR)/net.o $(BUILD_DIR)/wifi_svc.o \
@@ -201,10 +202,10 @@ $(BUILD_DIR)/test_mm: tests/test_mm.c src/kernel/mm.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_mm.c src/kernel/mm.c -o $@
 $(BUILD_DIR)/test_mmu: tests/test_mmu.c src/kernel/mmu.c src/kernel/mm.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_mmu.c src/kernel/mmu.c src/kernel/mm.c -o $@
-$(BUILD_DIR)/test_irq_storm: tests/test_irq_storm.c src/drivers/usb/dwc2.c src/drivers/tsp/tsp.c src/drivers/i2c/i2c.c src/platform/delay.c src/kernel/ipc.c src/kernel/mm.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_irq_storm.c src/drivers/usb/dwc2.c src/drivers/tsp/tsp.c src/drivers/i2c/i2c.c src/platform/delay.c src/kernel/ipc.c src/kernel/mm.c -o $@
-$(BUILD_DIR)/test_pmu: tests/test_pmu.c src/drivers/pmu/pmu.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_pmu.c src/drivers/pmu/pmu.c -o $@
+$(BUILD_DIR)/test_irq_storm: tests/test_irq_storm.c src/drivers/usb/dwc2.c src/drivers/tsp/tsp.c src/drivers/i2c/i2c.c src/platform/board_power.c src/platform/delay.c src/kernel/ipc.c src/kernel/mm.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_irq_storm.c src/drivers/usb/dwc2.c src/drivers/tsp/tsp.c src/drivers/i2c/i2c.c src/platform/board_power.c src/platform/delay.c src/kernel/ipc.c src/kernel/mm.c -o $@
+$(BUILD_DIR)/test_pmu: tests/test_pmu.c src/platform/board_power.c src/drivers/pmu/pmu.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_pmu.c src/platform/board_power.c src/drivers/pmu/pmu.c -o $@
 $(BUILD_DIR)/test_pm: tests/test_pm.c src/kernel/pm.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_pm.c src/kernel/pm.c -o $@
 $(BUILD_DIR)/test_rtc: tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c src/platform/delay.c | $(BUILD_DIR)
@@ -213,10 +214,10 @@ $(BUILD_DIR)/test_kernel_edge: tests/test_kernel_edge.c src/kernel/ipc.c src/ker
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c -o $@
 $(BUILD_DIR)/test_audio: tests/test_audio.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK -DCATFISHOS_HOST_MMIO_HOOK_16 tests/test_audio.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c -o $@
-$(BUILD_DIR)/test_wifi: tests/test_wifi.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_wifi.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c -o $@
-$(BUILD_DIR)/test_bt: tests/test_bt.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_bt.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c -o $@
+$(BUILD_DIR)/test_wifi: tests/test_wifi.c src/platform/board_power.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_wifi.c src/platform/board_power.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c -o $@
+$(BUILD_DIR)/test_bt: tests/test_bt.c src/platform/board_power.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_bt.c src/platform/board_power.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c -o $@
 $(BUILD_DIR)/test_net: tests/test_net.c src/kernel/net.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c -o $@
 $(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c | $(BUILD_DIR)

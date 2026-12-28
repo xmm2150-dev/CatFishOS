@@ -7,9 +7,11 @@
  */
 #include "wifi_hw.h"
 
+#include "board_power.h"
 #include "delay.h"
 #include "i2c.h"
 #include "mmio.h"
+#include "usif_hw.h"
 #include "wifi.h"
 #include "wifi_fw.h"
 #include <stddef.h>
@@ -78,41 +80,8 @@ int wifi_usif2_spi_init(uint32_t bgr_div) {
      *   2) wr32(+0x004, 1)     -> CLC_CNT=1, poll (+0x004 & 0xFF)==1
      *   3) ensure RUN==0 (CONFIG) before writing config registers
      *   4) wr32(+0x000, 0x205) -> RUN=1, poll CLC_STAT.RUN (+0x008 bit 0)==1 */
-    wr32(USIF2_BASE + USIF2_OFF_IMSC, 0U);
-    wr32(USIF2_BASE + USIF2_OFF_CLC, USIF2_CLC_MOD_EN);
-    mmio_barrier();
-    uint32_t spin;
-    for (spin = 0U; spin < USIF2_XFER_TIMEOUT_SPINS; spin++) {
-        if ((rd32(USIF2_BASE + USIF2_OFF_CLC_STAT) & USIF2_CLC_STAT_MODEN) != 0U) {
-            break;
-        }
-    }
-    if (spin == USIF2_XFER_TIMEOUT_SPINS) {
+    if (usif_enter_config(USIF2_BASE, USIF2_XFER_TIMEOUT_SPINS) != 0) {
         return WIFI_ERR_TIMEOUT;
-    }
-
-    wr32(USIF2_BASE + USIF2_OFF_CLC_CNT, 1U);
-    mmio_barrier();
-    for (spin = 0U; spin < USIF2_XFER_TIMEOUT_SPINS; spin++) {
-        if ((rd32(USIF2_BASE + USIF2_OFF_CLC_CNT) & 0xFFU) == 1U) {
-            break;
-        }
-    }
-    if (spin == USIF2_XFER_TIMEOUT_SPINS) {
-        return WIFI_ERR_TIMEOUT;
-    }
-
-    if ((rd32(USIF2_BASE + USIF2_OFF_CLC_STAT) & USIF2_CLC_STAT_RUN) != 0U) {
-        wr32(USIF2_BASE + USIF2_OFF_CLC, USIF2_CLC_CONFIG);
-        mmio_barrier();
-        for (spin = 0U; spin < USIF2_XFER_TIMEOUT_SPINS; spin++) {
-            if ((rd32(USIF2_BASE + USIF2_OFF_CLC_STAT) & USIF2_CLC_STAT_RUN) == 0U) {
-                break;
-            }
-        }
-        if (spin == USIF2_XFER_TIMEOUT_SPINS) {
-            return WIFI_ERR_TIMEOUT;
-        }
     }
 
     /* Clear interrupts and configure USIF2 SPI master per CODE sub_40233204,
@@ -143,14 +112,7 @@ int wifi_usif2_spi_init(uint32_t bgr_div) {
     wr32(USIF2_BASE + USIF2_OFF_FDIV_CFG, fdiv & ~0x1FFFU);
 
     /* Transition to RUN mode (MOD_EN | RUN_CTRL=1). */
-    wr32(USIF2_BASE + USIF2_OFF_CLC, USIF2_CLC_RUN);
-    mmio_barrier();
-    for (spin = 0U; spin < USIF2_XFER_TIMEOUT_SPINS; spin++) {
-        if ((rd32(USIF2_BASE + USIF2_OFF_CLC_STAT) & USIF2_CLC_STAT_RUN) != 0U) {
-            break;
-        }
-    }
-    if (spin == USIF2_XFER_TIMEOUT_SPINS) {
+    if (usif_enter_run(USIF2_BASE, USIF2_XFER_TIMEOUT_SPINS) != 0) {
         return WIFI_ERR_TIMEOUT;
     }
 
@@ -455,17 +417,24 @@ int wifi_ar6k_bmi_get_target_info(uint32_t *out_ver, uint32_t *out_type, uint32_
 }
 
 int wifi_ar6k_power_up(uint32_t bgr_div) {
-    uint8_t reg = WIFI_PMU_REG_GPO;
-    uint8_t gpo = 0U;
-    if (i2c_write_read(I2C_BUS_PMU, WIFI_PMU_I2C_ADDR, &reg, 1U, &gpo, 1U) != I2C_OK) {
-        return WIFI_ERR_IO;
-    }
-    uint8_t buf[2] = {
-        WIFI_PMU_REG_GPO,
-        (uint8_t)(gpo | WIFI_PMU_GPO_MASTER_EN | WIFI_PMU_GPO2_WLAN_EN)
-    };
-    if (i2c_write(I2C_BUS_PMU, WIFI_PMU_I2C_ADDR, buf, 2U) != I2C_OK) {
-        return WIFI_ERR_IO;
+    if (board_power_has_gpo_handler()) {
+        if (board_gpo_set(BOARD_GPO_RAIL_MASTER | BOARD_GPO_RAIL_GPO2,
+                          BOARD_GPO_USER_WIFI, 1) != 0) {
+            return WIFI_ERR_IO;
+        }
+    } else {
+        uint8_t reg = WIFI_PMU_REG_GPO;
+        uint8_t gpo = 0U;
+        if (i2c_write_read(I2C_BUS_PMU, WIFI_PMU_I2C_ADDR, &reg, 1U, &gpo, 1U) != I2C_OK) {
+            return WIFI_ERR_IO;
+        }
+        uint8_t buf[2] = {
+            WIFI_PMU_REG_GPO,
+            (uint8_t)(gpo | WIFI_PMU_GPO_MASTER_EN | WIFI_PMU_GPO2_WLAN_EN)
+        };
+        if (i2c_write(I2C_BUS_PMU, WIFI_PMU_I2C_ADDR, buf, 2U) != I2C_OK) {
+            return WIFI_ERR_IO;
+        }
     }
     platform_mdelay(20U);
 
@@ -517,17 +486,24 @@ int wifi_ar6k_power_down(void) {
     wr32(WIFI_PCL_WLAN_RESET_39, WIFI_PCL39_RESET_LOW);
     mmio_barrier();
 
-    uint8_t reg = WIFI_PMU_REG_GPO;
-    uint8_t gpo = 0U;
-    if (i2c_write_read(I2C_BUS_PMU, WIFI_PMU_I2C_ADDR, &reg, 1U, &gpo, 1U) != I2C_OK) {
-        return WIFI_ERR_IO;
-    }
-    uint8_t buf[2] = {
-        WIFI_PMU_REG_GPO,
-        (uint8_t)((gpo | WIFI_PMU_GPO_MASTER_EN) & ~WIFI_PMU_GPO2_WLAN_EN)
-    };
-    if (i2c_write(I2C_BUS_PMU, WIFI_PMU_I2C_ADDR, buf, 2U) != I2C_OK) {
-        return WIFI_ERR_IO;
+    if (board_power_has_gpo_handler()) {
+        if (board_gpo_set(BOARD_GPO_RAIL_MASTER | BOARD_GPO_RAIL_GPO2,
+                          BOARD_GPO_USER_WIFI, 0) != 0) {
+            return WIFI_ERR_IO;
+        }
+    } else {
+        uint8_t reg = WIFI_PMU_REG_GPO;
+        uint8_t gpo = 0U;
+        if (i2c_write_read(I2C_BUS_PMU, WIFI_PMU_I2C_ADDR, &reg, 1U, &gpo, 1U) != I2C_OK) {
+            return WIFI_ERR_IO;
+        }
+        uint8_t buf[2] = {
+            WIFI_PMU_REG_GPO,
+            (uint8_t)((gpo | WIFI_PMU_GPO_MASTER_EN) & ~WIFI_PMU_GPO2_WLAN_EN)
+        };
+        if (i2c_write(I2C_BUS_PMU, WIFI_PMU_I2C_ADDR, buf, 2U) != I2C_OK) {
+            return WIFI_ERR_IO;
+        }
     }
     return WIFI_OK;
 }

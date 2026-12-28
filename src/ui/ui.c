@@ -837,40 +837,60 @@ static void render_zoom_transition(void) {
     gfx_reset_clip(&s_ctx);
 }
 
-void ui_render_all(void) {
-    if (!s_active || s_display_off) {
+#define UI_DIRTY_STATUS  (1U << 0)
+#define UI_DIRTY_CONTENT (1U << 1)
+#define UI_DIRTY_SHADE   (1U << 2)
+#define UI_DIRTY_TOAST   (1U << 3)
+#define UI_DIRTY_ALL     (UI_DIRTY_STATUS | UI_DIRTY_CONTENT | UI_DIRTY_SHADE | UI_DIRTY_TOAST)
+
+static void ui_render_regions(uint8_t mask) {
+    if (!s_active || s_display_off || mask == 0U) {
         return;
     }
     int translucent_shade = (s_screen == UI_SCR_HOME || s_screen == UI_SCR_LOCK) ? 1 : 0;
     ui_srv_stats_begin_frame();
-    gfx_reset_clip(&s_ctx);
-    render_statusbar();
-
-    if (s_trans_active) {
-        if (s_trans_mode == 2U) {
-            render_zoom_transition();
-        } else {
-            const struct ui_screen_ops *bg = ui_get_screen_ops(s_trans_bg_scr);
-            const struct ui_screen_ops *fg = ui_get_screen_ops(s_trans_fg_scr);
-            if ((s_trans_ox > 0 || s_trans_oy > 0) && bg->on_render != NULL) {
-                bg->on_render(&s_ctx, 0, 0);
-            }
-            if (fg->on_render != NULL) {
-                fg->on_render(&s_ctx, s_trans_ox, s_trans_oy);
+    if ((mask & UI_DIRTY_STATUS) != 0U) {
+        gfx_set_clip(&s_ctx, 0, 0, UI_W, UI_STATUSBAR_H);
+        render_statusbar();
+    }
+    if ((mask & (UI_DIRTY_CONTENT | UI_DIRTY_SHADE | UI_DIRTY_TOAST)) != 0U) {
+        gfx_reset_clip(&s_ctx);
+        if ((mask & UI_DIRTY_CONTENT) != 0U) {
+            if (s_trans_active) {
+                if (s_trans_mode == 2U) {
+                    render_zoom_transition();
+                } else {
+                    const struct ui_screen_ops *bg = ui_get_screen_ops(s_trans_bg_scr);
+                    const struct ui_screen_ops *fg = ui_get_screen_ops(s_trans_fg_scr);
+                    if ((s_trans_ox > 0 || s_trans_oy > 0) && bg->on_render != NULL) {
+                        bg->on_render(&s_ctx, 0, 0);
+                    }
+                    if (fg->on_render != NULL) {
+                        fg->on_render(&s_ctx, s_trans_ox, s_trans_oy);
+                    }
+                }
+            } else if (!ui_shade_is_opaque(translucent_shade)) {
+                const struct ui_screen_ops *ops = ui_get_screen_ops(s_screen);
+                if (ops->on_render != NULL) {
+                    ops->on_render(&s_ctx, 0, 0);
+                }
             }
         }
-    } else if (!ui_shade_is_opaque(translucent_shade)) {
-        const struct ui_screen_ops *ops = ui_get_screen_ops(s_screen);
-        if (ops->on_render != NULL) {
-            ops->on_render(&s_ctx, 0, 0);
+        if ((mask & UI_DIRTY_SHADE) != 0U) {
+            ui_shade_render(&s_ctx, translucent_shade);
+        }
+        if ((mask & UI_DIRTY_TOAST) != 0U) {
+            render_toast_if_active();
         }
     }
-
-    ui_shade_render(&s_ctx, translucent_shade);
-    render_toast_if_active();
+    gfx_reset_clip(&s_ctx);
     ui_srv_stats_end_frame();
     (void)lcd_present();
     s_render_pending = 0U;
+}
+
+void ui_render_all(void) {
+    ui_render_regions(UI_DIRTY_ALL);
 }
 
 /* ---------- Animation & Timers ---------- */
@@ -937,10 +957,10 @@ void ui_show_toast(const char *msg) {
 
 static void on_anim_tick(void) {
     uint32_t now = uptime_ms();
-    int need_render = 0;
+    uint8_t dirty_mask = 0U;
 
     if (s_trans_active) {
-        need_render = 1;
+        dirty_mask |= UI_DIRTY_CONTENT | UI_DIRTY_SHADE | UI_DIRTY_TOAST;
         uint32_t el = now - s_trans_start_ms;
         uint32_t p = (el >= UI_TRANS_MS) ? 256U : ((el * 328U) >> 8);
         if (p > 256U) {
@@ -968,14 +988,14 @@ static void on_anim_tick(void) {
     int shade_was_active = ui_shade_is_active();
     int shade_more = ui_shade_anim();
     if (shade_was_active || shade_more) {
-        need_render = 1;
+        dirty_mask |= UI_DIRTY_CONTENT | UI_DIRTY_SHADE | UI_DIRTY_TOAST;
     }
 
     const struct ui_screen_ops *ops = ui_get_screen_ops(s_screen);
     s_render_pending = 0U;
     s_anim_req = (ops->on_anim != NULL) ? (uint8_t)(ops->on_anim(now) ? 1U : 0U) : 0U;
     if (s_render_pending) {
-        need_render = 1;
+        dirty_mask |= UI_DIRTY_CONTENT | UI_DIRTY_SHADE | UI_DIRTY_TOAST;
     }
 
     if (s_toast[0] != '\0') {
@@ -983,15 +1003,15 @@ static void on_anim_tick(void) {
         if (rem <= 0) {
             s_toast[0] = '\0';
             s_toast_until_ms = 0U;
-            need_render = 1;
+            dirty_mask |= UI_DIRTY_CONTENT | UI_DIRTY_SHADE | UI_DIRTY_TOAST;
         } else if (rem <= (int32_t)UI_TOAST_FADE_MS + 16 ||
                    rem > (int32_t)(UI_TOAST_MS - 140)) {
-            need_render = 1;
+            dirty_mask |= UI_DIRTY_CONTENT | UI_DIRTY_SHADE | UI_DIRTY_TOAST;
         }
     }
 
-    if (need_render) {
-        ui_render_all();
+    if (dirty_mask != 0U) {
+        ui_render_regions(dirty_mask);
     }
     ui_sync_anim_timer();
 }
@@ -1070,13 +1090,11 @@ static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
     }
 
     if (need_full_render) {
-        ui_render_all();
+        ui_render_regions(sb_dirty ? UI_DIRTY_ALL
+                                   : (uint8_t)(UI_DIRTY_CONTENT | UI_DIRTY_SHADE | UI_DIRTY_TOAST));
     } else if (sb_dirty) {
         ui_notify_sync_system();
-        gfx_set_clip(&s_ctx, 0, 0, UI_W, UI_STATUSBAR_H);
-        render_statusbar();
-        gfx_reset_clip(&s_ctx);
-        (void)lcd_present();
+        ui_render_regions(UI_DIRTY_STATUS);
     }
 }
 

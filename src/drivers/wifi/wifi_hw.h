@@ -157,6 +157,10 @@ void wifi_usif2_set_pinmux(int enable);
 /* Opt-in USIF2 synchronous 8-bit SPI master init & polled byte transfer. */
 int  wifi_usif2_spi_init(uint32_t bgr_div);
 int  wifi_usif2_spi_xfer(const uint8_t *tx, uint8_t *rx, uint32_t len);
+/* Optional LE 32-bit word-packed burst mode matching stock CODE sub_40233C58.
+ * Defaults to 0 (live-verified 1-byte MRPS=1/TPS=1 framing) until A/B tested. */
+void wifi_usif2_set_burst(int enable);
+int  wifi_usif2_get_burst(void);
 
 /* Opt-in AR6005G power/reset sequencing, CS-framed internal regs, DoDMA & HOST_CTRL. */
 void wifi_ar6k_cs_set(int active_low);

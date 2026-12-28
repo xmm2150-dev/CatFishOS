@@ -17,6 +17,17 @@
 #include <stddef.h>
 
 #define USIF2_XFER_TIMEOUT_SPINS 100000U
+#define USIF2_BURST_MAX_BYTES    16U /* 4 x 32-bit word stages (half of 8-stage FIFO) */
+
+static uint8_t s_usif2_burst_en;
+
+void wifi_usif2_set_burst(int enable) {
+    s_usif2_burst_en = enable ? 1U : 0U;
+}
+
+int wifi_usif2_get_burst(void) {
+    return (s_usif2_burst_en != 0U) ? 1 : 0;
+}
 
 void wifi_usif2_dump_regs(struct wifi_usif2_regs *out) {
     if (out == NULL) {
@@ -125,12 +136,82 @@ int wifi_usif2_spi_init(uint32_t bgr_div) {
     return WIFI_OK;
 }
 
+static int usif2_spi_xfer_word_burst(const uint8_t *tx, uint8_t *rx, uint32_t chunk) {
+    /* Stock CODE sub_40233C58 (drv_connectivity:usif_hw_glue.c): with
+     * FIFO_CFG=0x88, write TPS_CTRL = byte count and pack 4 bytes LE per
+     * 32-bit TXD write; unpack 4 bytes LE per 32-bit RXD read. */
+    uint32_t words = chunk >> 2;
+    wr32(USIF2_BASE + USIF2_OFF_MRPS_CTRL, chunk);
+    wr32(USIF2_BASE + USIF2_OFF_TPS_CTRL, chunk);
+    for (uint32_t w = 0U; w < words; w++) {
+        uint32_t off = w << 2;
+        uint32_t txw = 0U;
+        if (tx != NULL) {
+            txw = (uint32_t)tx[off] |
+                  ((uint32_t)tx[off + 1U] << 8) |
+                  ((uint32_t)tx[off + 2U] << 16) |
+                  ((uint32_t)tx[off + 3U] << 24);
+        }
+        wr32(USIF2_BASE + USIF2_OFF_TXD, txw);
+    }
+    mmio_barrier();
+
+    uint32_t spin;
+    for (spin = 0U; spin < USIF2_XFER_TIMEOUT_SPINS; spin++) {
+        uint32_t st = rd32(USIF2_BASE + USIF2_OFF_FIFO_STAT_ALT);
+        if (((st >> 16) & 0xFFU) == 0U) {
+            break;
+        }
+    }
+    if (spin == USIF2_XFER_TIMEOUT_SPINS) {
+        return WIFI_ERR_TIMEOUT;
+    }
+
+    for (uint32_t w = 0U; w < words; w++) {
+        for (spin = 0U; spin < USIF2_XFER_TIMEOUT_SPINS; spin++) {
+            uint32_t st = rd32(USIF2_BASE + USIF2_OFF_FIFO_STAT_ALT);
+            if ((st & 0xFFU) != 0U) {
+                uint32_t rxw = rd32(USIF2_BASE + USIF2_OFF_RXD);
+                if (rx != NULL) {
+                    uint32_t off = w << 2;
+                    rx[off]      = (uint8_t)(rxw & 0xFFU);
+                    rx[off + 1U] = (uint8_t)((rxw >> 8) & 0xFFU);
+                    rx[off + 2U] = (uint8_t)((rxw >> 16) & 0xFFU);
+                    rx[off + 3U] = (uint8_t)((rxw >> 24) & 0xFFU);
+                }
+                break;
+            }
+        }
+        if (spin == USIF2_XFER_TIMEOUT_SPINS) {
+            return WIFI_ERR_TIMEOUT;
+        }
+    }
+    return WIFI_OK;
+}
+
 int wifi_usif2_spi_xfer(const uint8_t *tx, uint8_t *rx, uint32_t len) {
     if (len == 0U || len > 2048U) {
         return WIFI_ERR_INVAL;
     }
 
-    for (uint32_t i = 0U; i < len; i++) {
+    uint32_t i = 0U;
+    if (s_usif2_burst_en != 0U && len >= 4U) {
+        while (len - i >= 4U) {
+            uint32_t chunk = (len - i) & ~3U;
+            if (chunk > USIF2_BURST_MAX_BYTES) {
+                chunk = USIF2_BURST_MAX_BYTES;
+            }
+            int rc = usif2_spi_xfer_word_burst((tx != NULL) ? (tx + i) : NULL,
+                                               (rx != NULL) ? (rx + i) : NULL,
+                                               chunk);
+            if (rc != WIFI_OK) {
+                return rc;
+            }
+            i += chunk;
+        }
+    }
+
+    for (; i < len; i++) {
         uint8_t out_b = (tx != NULL) ? tx[i] : 0x00U;
 
         /* Arm MRPS/TPS for 1 byte & write TXD window (+0x40000).

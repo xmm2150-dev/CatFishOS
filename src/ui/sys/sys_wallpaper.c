@@ -52,7 +52,7 @@ static void wp_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     gfx_fill_rect(ctx, ox, 226, UI_W, 1, t->divider);
 
     const char *name = ui_srv_wallpaper_name(s_wp_sel);
-    gfx_draw_text(ctx, (int16_t)(ox + 10), 232, &g_font_ui_md, name, t->text_pri);
+    gfx_draw_text_clipped(ctx, (int16_t)(ox + 10), 232, 142, &g_font_ui_md, name, t->text_pri);
     ui_kit_draw_key(ctx, (int16_t)(ox + UI_W - 84), 229, 76, 24, "SET",
                     t->accent_dark, GFX_RGB(0xFF, 0xFF, 0xFF), s_wp_btn_hot == 10);
 

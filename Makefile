@@ -240,8 +240,8 @@ $(BUILD_DIR)/test_rtc: tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c src/platform/delay.c -o $@
 $(BUILD_DIR)/test_kernel_edge: tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c -o $@
-$(BUILD_DIR)/test_audio: tests/test_audio.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK -DCATFISHOS_HOST_MMIO_HOOK_16 tests/test_audio.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c -o $@
+$(BUILD_DIR)/test_audio: tests/test_audio.c src/platform/delay.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK -DCATFISHOS_HOST_MMIO_HOOK_16 tests/test_audio.c src/platform/delay.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c -o $@
 $(BUILD_DIR)/test_wifi: tests/test_wifi.c src/platform/board_power.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_wifi.c src/platform/board_power.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c -o $@
 $(BUILD_DIR)/test_bt: tests/test_bt.c src/platform/board_power.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c | $(BUILD_DIR)
@@ -250,8 +250,8 @@ $(BUILD_DIR)/test_net: tests/test_net.c src/kernel/net.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c -o $@
 $(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c -o $@
-$(BUILD_DIR)/test_ui_host: tests/test_ui_host.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) -o $@
+$(BUILD_DIR)/test_ui_host: tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) -o $@
 
 $(addprefix test-,$(TEST_NAMES)): test-%: $(BUILD_DIR)/test_%
 	./$<

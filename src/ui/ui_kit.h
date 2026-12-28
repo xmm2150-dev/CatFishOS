@@ -23,6 +23,7 @@ struct ui_page {
     uint8_t                       show_back;
     uint8_t                       has_list;
     uint8_t                       drag_mode; /* 0=none, 1=tap, 2=vscroll, 3=slider */
+    uint8_t                       slider_full; /* 0=backlight 20..100%, 1=full 0..100% */
     int16_t                       down_y;
     int                           act_hot;
     int16_t                       slider_row;

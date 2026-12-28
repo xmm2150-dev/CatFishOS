@@ -205,15 +205,32 @@ void gfx_fill_grad_v_a4(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t w, in
     dirty_rows(ctx, y, (int16_t)(y + h));
 }
 
+static int16_t isqrt_i32(int32_t v) {
+    if (v <= 0) {
+        return 0;
+    }
+    uint32_t x = (uint32_t)v;
+    uint32_t r = 0U;
+    uint32_t bit = 1U << 14;
+    while (bit > x) {
+        bit >>= 2;
+    }
+    while (bit != 0U) {
+        if (x >= r + bit) {
+            x -= r + bit;
+            r = (r >> 1) + bit;
+        } else {
+            r >>= 1;
+        }
+        bit >>= 2;
+    }
+    return (int16_t)r;
+}
+
 static int16_t round_inset(int16_t dy, int16_t r) {
     /* Return horizontal inset for a corner row at distance dy from inner edge. */
-    int32_t r2 = (int32_t)r * (int32_t)r;
-    int32_t dy2 = (int32_t)dy * (int32_t)dy;
-    int16_t x = r;
-    while (x > 0 && (int32_t)x * (int32_t)x + dy2 > r2) {
-        x--;
-    }
-    return (int16_t)(r - x);
+    int32_t rem = (int32_t)r * (int32_t)r - (int32_t)dy * (int32_t)dy;
+    return (int16_t)(r - isqrt_i32(rem));
 }
 
 static void put_px(struct gfx_ctx *ctx, int16_t x, int16_t y, uint16_t color) {
@@ -450,13 +467,14 @@ void gfx_fill_circle(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int16_t r, uin
     int32_t r2 = (int32_t)r * (int32_t)r;
     for (int16_t row = 0; row < h; row++) {
         int32_t dy = (int32_t)(y + row) - cy;
-        int32_t dy2 = dy * dy;
-        uint16_t *dst = ctx->fb + ((int32_t)(y + row) * ctx->w) + x;
-        for (int16_t col = 0; col < w; col++) {
-            int32_t dx = (int32_t)(x + col) - cx;
-            if (dx * dx + dy2 <= r2) {
-                dst[col] = color;
-            }
+        int16_t half = isqrt_i32(r2 - dy * dy);
+        int32_t x0 = (int32_t)cx - half;
+        int32_t x1 = (int32_t)cx + half + 1;
+        if (x0 < x) x0 = x;
+        if (x1 > x + w) x1 = x + w;
+        if (x1 > x0) {
+            uint16_t *dst = ctx->fb + ((int32_t)(y + row) * ctx->w) + x0;
+            fill_span565(dst, (int16_t)(x1 - x0), color);
         }
     }
     dirty_rows(ctx, y, (int16_t)(y + h));

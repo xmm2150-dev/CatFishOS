@@ -5,6 +5,7 @@
  */
 
 #include "audio_priv.h"
+#include "delay.h"
 
 #include <string.h>
 
@@ -58,12 +59,16 @@ static struct {
 static void aud_msleep(uint32_t ms) {
     if (s_ops.msleep != NULL) {
         s_ops.msleep(ms);
+    } else {
+        platform_mdelay(ms);
     }
 }
 
 static void aud_udelay(uint32_t us) {
     if (s_ops.udelay != NULL) {
         s_ops.udelay(us);
+    } else {
+        platform_udelay(us);
     }
 }
 

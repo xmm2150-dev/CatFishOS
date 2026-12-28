@@ -161,8 +161,8 @@ static void drawer_on_enter(void) {
 static void drawer_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     const struct ui_theme *t = ui_theme_cur();
     gfx_set_clip(ctx, ox, (int16_t)(UI_STATUSBAR_H + oy), UI_W, UI_H);
-    gfx_fill_rect_a4(ctx, ox, (int16_t)(UI_STATUSBAR_H + oy), UI_W,
-                     (int16_t)(UI_H - UI_STATUSBAR_H), GFX_RGB(0x00, 0x00, 0x00), 14);
+    gfx_fill_rect(ctx, ox, (int16_t)(UI_STATUSBAR_H + oy), UI_W,
+                  (int16_t)(UI_H - UI_STATUSBAR_H), GFX_RGB(0x05, 0x06, 0x08));
 
     int16_t hy = (int16_t)(UI_STATUSBAR_H + oy);
     gfx_fill_rect(ctx, ox, hy, UI_W, UI_ACTIONBAR_H, GFX_RGB(0x08, 0x08, 0x08));

@@ -11,7 +11,7 @@
 #define REC_ITEM_H  92
 #define REC_STRIDE  98
 #define REC_THUMB_X 114
-#define REC_ICON_X  92
+#define REC_ICON_X  74
 
 static struct ui_list_state s_rec_list;
 static uint8_t              s_rec_drag; /* 0=none, 1=undecided, 2=vscroll, 3=hswipe */

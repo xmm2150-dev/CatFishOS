@@ -244,13 +244,14 @@ void ui_draw_radio_dot(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int selected
     }
 }
 
-void ui_draw_slider_bar(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t w, uint8_t val_pct) {
+void ui_draw_slider_bar_min(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t w,
+                            uint8_t val_pct, uint8_t min_pct) {
     const struct ui_theme *t = ui_theme_cur();
-    /* Match ui_slider_pct_from_x() [20..100%] scale across [0..w] so knob
-     * position and touch hit-coordinate align everywhere on the track. */
-    uint32_t pct = (val_pct < 20U) ? 20U : ((val_pct > 100U) ? 100U : (uint32_t)val_pct);
-    uint32_t span = pct - 20U;
-    int16_t fill = (int16_t)((((span * (uint32_t)w) * 3277U) + 131072U) >> 18);
+    uint32_t lo = (min_pct >= 100U) ? 0U : (uint32_t)min_pct;
+    uint32_t range = 100U - lo;
+    uint32_t pct = (val_pct < lo) ? lo : ((val_pct > 100U) ? 100U : (uint32_t)val_pct);
+    uint32_t span = pct - lo;
+    int16_t fill = (int16_t)((span * (uint32_t)w + (range >> 1)) / range);
     if (fill > w) {
         fill = w;
     }
@@ -264,7 +265,13 @@ void ui_draw_slider_bar(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t w, ui
     gfx_fill_circle(ctx, kx, (int16_t)(y + 8), 2, GFX_RGB(0xFF, 0xFF, 0xFF));
 }
 
-uint8_t ui_slider_pct_from_x(int16_t x, int16_t bx, int16_t bw) {
+void ui_draw_slider_bar(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t w, uint8_t val_pct) {
+    ui_draw_slider_bar_min(ctx, x, y, w, val_pct, 20U);
+}
+
+uint8_t ui_slider_pct_from_x_min(int16_t x, int16_t bx, int16_t bw, uint8_t min_pct) {
+    uint32_t lo = (min_pct >= 100U) ? 0U : (uint32_t)min_pct;
+    uint32_t range = 100U - lo;
     int32_t rel = x - bx;
     if (rel < 0) {
         rel = 0;
@@ -272,22 +279,15 @@ uint8_t ui_slider_pct_from_x(int16_t x, int16_t bx, int16_t bw) {
     if (rel > bw) {
         rel = bw;
     }
-    uint32_t delta;
-    if (bw == 160) {
-        delta = (uint32_t)rel >> 1;
-    } else if (bw == 120) {
-        delta = ((uint32_t)rel * 2731U) >> 12;
-    } else if (bw == 134) {
-        delta = ((uint32_t)rel * 2446U) >> 12;
-    } else if (bw == 216) {
-        delta = ((uint32_t)rel * 1518U) >> 12;
-    } else {
-        delta = ((uint32_t)rel * 80U) / (uint32_t)((bw > 0) ? bw : 1);
+    uint32_t delta = ((uint32_t)rel * range) / (uint32_t)((bw > 0) ? bw : 1);
+    if (delta > range) {
+        delta = range;
     }
-    if (delta > 80U) {
-        delta = 80U;
-    }
-    return (uint8_t)(20U + delta);
+    return (uint8_t)(lo + delta);
+}
+
+uint8_t ui_slider_pct_from_x(int16_t x, int16_t bx, int16_t bw) {
+    return ui_slider_pct_from_x_min(x, bx, bw, 20U);
 }
 
 void ui_draw_analog_dial(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int16_t r) {
@@ -393,6 +393,8 @@ void ui_draw_list_row(struct gfx_ctx *ctx, const struct ui_list_state *ls,
 
     if (wtype == UI_ROW_SLIDER) {
         ui_draw_slider_bar(ctx, (int16_t)(ox + 12), (int16_t)(y + 24), 160, (uint8_t)wval);
+    } else if (wtype == UI_ROW_SLIDER_FULL) {
+        ui_draw_slider_bar_min(ctx, (int16_t)(ox + 12), (int16_t)(y + 24), 160, (uint8_t)wval, 0U);
     } else if (wtype == UI_ROW_PROGRESS) {
         uint32_t pct = (wval < 0) ? 0U : ((wval > 100) ? 100U : (uint32_t)wval);
         int16_t bar_y = (sub != NULL) ? (int16_t)(y + 23) : (int16_t)(y + 30);

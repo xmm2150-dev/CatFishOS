@@ -321,6 +321,7 @@ static void settings_init_list(enum settings_page p, int16_t restore_scroll) {
     } else {
         ui_page_set_list(&s_set_pg, UI_CONTENT_Y0, vh, UI_ROW_H, settings_sub_rows(p));
         s_set_pg.slider_row = (p == SET_DISPLAY) ? 2 : ((p == SET_SOUND) ? 0 : -1);
+        s_set_pg.slider_full = (p == SET_SOUND) ? 1U : 0U;
         s_set_pg.slider_x0 = 12;
         s_set_pg.slider_w = 160;
     }
@@ -1096,7 +1097,7 @@ static void settings_render_sound(struct gfx_ctx *ctx, int16_t ox,
     ui_fmt_u32(r0, sizeof(r0), &pos, aud.volume);
     ui_fmt_ch(r0, sizeof(r0), &pos, '%');
     ui_draw_list_row(ctx, list, ox, 0U, "Master Volume", NULL, r0,
-                     0, UI_ROW_SLIDER, aud.volume);
+                     0, UI_ROW_SLIDER_FULL, aud.volume);
     ui_draw_list_row(ctx, list, ox, 1U, "Mute Audio",
                      aud.muted ? "Output silenced" : "Audio active", NULL,
                      aud.muted, UI_ROW_TOGGLE, aud.muted);
@@ -1467,9 +1468,6 @@ static void settings_render_wifi(struct gfx_ctx *ctx, int16_t ox,
     }
     struct ui_wifi_stats wst;
     ui_srv_wifi_get(&wst);
-    if (list == &s_set_pg.list) {
-        wifi_refresh_snap();
-    }
 
     char sub[56];
     size_t pos = 0U;

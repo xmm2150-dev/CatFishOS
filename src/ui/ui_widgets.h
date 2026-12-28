@@ -15,8 +15,9 @@ enum ui_row_widget {
     UI_ROW_PLAIN    = 0,
     UI_ROW_TOGGLE   = 1,
     UI_ROW_RADIO    = 2,
-    UI_ROW_SLIDER   = 3,
-    UI_ROW_PROGRESS = 4
+    UI_ROW_SLIDER      = 3,
+    UI_ROW_PROGRESS    = 4,
+    UI_ROW_SLIDER_FULL = 5
 };
 
 struct ui_list_state {
@@ -57,6 +58,9 @@ void ui_draw_tabbar(struct gfx_ctx *ctx, int16_t ox, int16_t oy,
 
 void ui_draw_toggle_pill(struct gfx_ctx *ctx, int16_t x, int16_t y, int on);
 void ui_draw_radio_dot(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int selected);
+void ui_draw_slider_bar_min(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t w,
+                            uint8_t val_pct, uint8_t min_pct);
+uint8_t ui_slider_pct_from_x_min(int16_t x, int16_t bx, int16_t bw, uint8_t min_pct);
 void ui_draw_slider_bar(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t w, uint8_t val_pct);
 uint8_t ui_slider_pct_from_x(int16_t x, int16_t bx, int16_t bw);
 

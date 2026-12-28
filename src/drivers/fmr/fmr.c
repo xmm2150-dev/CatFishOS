@@ -6,6 +6,7 @@
  * SAR (sub_4014CED8 / sub_4014FA54), and DSP analog bypass (cmd20 w6 |= 0x0100).
  */
 #include "fmr.h"
+#include "delay.h"
 #include "mmio.h"
 
 #include <stddef.h>
@@ -274,11 +275,19 @@ static uint8_t  s_saved_spcu_20a8_b3;
 static uint8_t  s_saved_scu_10c4_b16;
 
 static void fmr_msleep(uint32_t ms) {
-    if (s_ops.msleep != NULL) s_ops.msleep(ms);
+    if (s_ops.msleep != NULL) {
+        s_ops.msleep(ms);
+    } else {
+        platform_mdelay(ms);
+    }
 }
 
 static void fmr_udelay(uint32_t us) {
-    if (s_ops.udelay != NULL) s_ops.udelay(us);
+    if (s_ops.udelay != NULL) {
+        s_ops.udelay(us);
+    } else {
+        platform_udelay(us);
+    }
 }
 
 static inline void fmr_rmw32(uint32_t off, uint32_t mask, uint32_t val) {

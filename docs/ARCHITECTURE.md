@@ -18,7 +18,7 @@ divider source is marked `TODO` in `timer.c`. A 4-stage refactoring (`2026-12-23
 reclaimed `.bss` alignment holes, eliminated audio probe bloat and `src/drivers/` -> `time.h`
 coupling, fixed `sched_wake_thread()` / orphaned IPC timers, converted `shell.c` to table dispatch,
 split `ui.c`, removed `ui_shade.c` `__aeabi_idivmod` and the `4.6 KiB` battery-history stack chain,
-and kept the `512 KiB` SDRAM budget (`100.0 KiB` headroom) intact. Later on
+and used a `1 MiB` SDRAM kernel window (`0x60000000–0x600FFFFF`). Later on
 `2026-12-23`, Voice Recorder (`app_recorder.c`, ISR RX capture), authentic
 Apache 2.0 Android 4.x icons (`SoundRecorder`/`FM Radio`), and on-die FM Radio
 (`src/drivers/fmr/{fmr.c,h}` + `vendor/fmr/fmr_fw.c`, LZSS `12 KiB -> 7,374 B` FW,
@@ -29,8 +29,8 @@ playing live stations (`docs/FMR.md`).
 
 ```
 CatFishOS/
-  Makefile            # build + check (forbidden instructions)
-  linker.ld           # SDRAM image at 0x60000000, stacks, 512 KiB budget
+  Makefile            # build (CONFIG_*, TOOLCHAIN, LTO) + check
+  linker.ld           # SDRAM image at 0x60000000, stacks, 1 MiB budget
   README.md           # quick start
   docs/
     ARCHITECTURE.md   # this file: layers, file map, how to add drivers
@@ -40,7 +40,7 @@ CatFishOS/
   src/
     arch/arm1176/
       start.S         # entry point: mode stacks, BSS, jump to kmain
-      ctx_switch.S    # SVC32 context switch (64B frame shared with .Licu_preempt)
+      ctx_switch.S    # SVC32 context switch (72B frame shared with .Licu_preempt)
       exc_handlers.S  # 64-byte ITCM template (.vectors) and Und/SWI/PAbt/DAbt/FIQ handlers
       aeabi_div.S     # RTABI division __aeabi_uidivmod/__aeabi_uidiv/__aeabi_umod
     platform/
@@ -128,7 +128,7 @@ CatFishOS/
 
 | Region | Owner | Allowed use |
 |---|---|---|
-| SDRAM `0x60000000–0x6007FFFF` | CatFishOS (image + stacks <=512 KiB, L2 `0x55E` / `.user` `0xAAE`) | kernel code/data/stacks (`AP=01`), `.user` RO window (`AP=10`) |
+| SDRAM `0x60000000–0x600FFFFF` | CatFishOS (image + stacks + L1 <=1 MiB, L2 `0x55E` / `.user` `0xAAE`) | kernel code/data/stacks (`AP=01`), `.user` RO window (`AP=10`) |
 | SDRAM `0x60100000–0x63CFFFFF` | CatFishOS (`kernel/mm`, 60 MiB, cached WB `0x41E` `AP=01`) | `kmalloc_aligned` (framebuffers, per-task AS backing; DMA uses `dcache_*_range`) |
 | SDRAM `0x63D00000–0x63DFFFFF` | CatFishOS (`mmu_kstack_map`, 1 MiB, L2 `0x55E` `AP=01`) | guarded kernel thread stacks (page 0 unmapped guard per 32 KiB slot) |
 | USR32 `0x20000000–0x20003FFF` | Per-task isolated `TTBR0` (`mmu_user_as`, L2 `0xFFE` `AP=11`) | 4 KiB unmapped stack guard + 8 KiB user stack + 4 KiB private user data |
@@ -136,7 +136,7 @@ CatFishOS/
 | SYSRAM `0x00080000–0x000BFFFF` | open_psi agent | **do not write** (agent code/stacks/buffers) |
 | ITCM `0xFFFF0000` | CatFishOS (`SCTLR.V=1`, `.itcm` <=4 KiB) | `icu_install_vector()` copies from `__itcm_load_start__` to `0xFFFF0000`: 64 B `vector_table` + `icu_dispatcher` + `.itcm.text*` |
 | SDRAM staging `0x63F00000` | agent (OFLS batch buffers) | do not use |
-| `0x60070000` | agent (MIDR stash, protocol.txt) | do not write |
+| `0x60070000` | legacy open_psi MIDR stash (overwritten by CatFishOS `.text`/`.rodata` under 1 MiB image) | do not rely on after kmain |
 
 On entry to `_start`, the agent guarantees: SDRAM is initialized, D-cache is
 off, I-cache is invalidated, the write buffer is drained, USB is
@@ -230,8 +230,14 @@ migration:
   exchange 32-byte `struct ipc_msg` messages, and when there is no work
   `ipc_run()` puts the CPU into `cpu_wfi()`;
 - strict ban on architectural debt: leave no "later" stubs, duplication, dead
-  API, or inconsistent comments; each driver's public `.h` is retained via
-  `KEEP(*(.text.<name>_*))` in `linker.ld`;
+  API, or inconsistent comments; `--gc-sections` drops unreferenced symbols
+  automatically (only `.text.boot`, `.vectors`, `.itcm.irq`, and `.user.*` are
+  pinned in `linker.ld`);
+- shared board/SoC helpers live in `src/platform/`: `board_power.{c,h}`
+  (idempotent bitmask arbiter for MAX8985 reg `0x0B`) and `usif_hw.h`
+  (shared USIF CLC CONFIG/RUN state machine);
+- optional subsystems are gated in `Makefile` via `CONFIG_BT`,
+  `CONFIG_SELFTEST`, `CONFIG_DEVMEM`, and `CONFIG_AUDIO_NAND` (default `0`).
 - a companion technical document for every new driver/subsystem is mandatory
   in the project root `docs/` (not only in the nested repo);
 - use open_psi flags plus `-Werror`; `make check` catches forbidden

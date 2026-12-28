@@ -117,7 +117,8 @@ int ui_page_handle_input(struct ui_page *pg, const struct ipc_msg *msg) {
                 if (y >= ry + 18) {
                     pg->drag_mode = 3U;
                     pg->on_slider(pg->user, row,
-                                  ui_slider_pct_from_x(x, pg->slider_x0, pg->slider_w), 0);
+                                  ui_slider_pct_from_x_min(x, pg->slider_x0, pg->slider_w,
+                                                           pg->slider_full ? 0U : 20U), 0);
                     ui_request_render();
                     return 1;
                 }
@@ -138,7 +139,8 @@ int ui_page_handle_input(struct ui_page *pg, const struct ipc_msg *msg) {
         int16_t y = (int16_t)msg->arg[1];
         if (pg->drag_mode == 3U && pg->on_slider != NULL) {
             pg->on_slider(pg->user, pg->slider_row,
-                          ui_slider_pct_from_x(x, pg->slider_x0, pg->slider_w), 0);
+                          ui_slider_pct_from_x_min(x, pg->slider_x0, pg->slider_w,
+                                                   pg->slider_full ? 0U : 20U), 0);
             ui_request_render();
             return 1;
         }
@@ -184,7 +186,8 @@ int ui_page_handle_input(struct ui_page *pg, const struct ipc_msg *msg) {
         }
         if (mode == 3U && pg->on_slider != NULL) {
             pg->on_slider(pg->user, pg->slider_row,
-                          ui_slider_pct_from_x(x, pg->slider_x0, pg->slider_w), 1);
+                          ui_slider_pct_from_x_min(x, pg->slider_x0, pg->slider_w,
+                                                   pg->slider_full ? 0U : 20U), 1);
             ui_request_render();
             return 1;
         }

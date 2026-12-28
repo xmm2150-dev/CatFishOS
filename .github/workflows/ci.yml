@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  arm-build-and-check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - toolchain: gcc
+            opt: -Os
+          - toolchain: clang
+            opt: -O2
+    steps:
+      - name: Checkout CatFishOS
+        uses: actions/checkout@v4
+
+      - name: Install toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc-arm-none-eabi binutils-arm-none-eabi \
+            clang lld
+
+      - name: Build and check (no proprietary vendor blobs)
+        run: |
+          make all check \
+            TOOLCHAIN=${{ matrix.toolchain }} \
+            OPT_FLAG=${{ matrix.opt }} \
+            LTO=1 \
+            CONFIG_WIFI=0 CONFIG_FMR=0 CONFIG_AUDIO=0 CONFIG_BT=0
+
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout CatFishOS
+        uses: actions/checkout@v4
+
+      - name: Install host toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: Run vendor-free ASan/UBSan host tests
+        run: |
+          make test TEST_NAMES="mm mmu irq_storm pmu pm rtc kernel_edge net shell"

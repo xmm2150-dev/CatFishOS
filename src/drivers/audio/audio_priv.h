@@ -116,4 +116,51 @@ extern const uint16_t g_audio_dsp_v3_init_tbl[DSP_FILTER_TBL_WORDS];
 int audio_nand_load_dsp_assets(uint8_t *fw_buf, uint32_t fw_cap, uint32_t *out_fw_len,
                                uint16_t *init_tbl, uint32_t init_cap, uint32_t *out_init_words);
 
+
+struct audio_ctx {
+    struct audio_state st;
+    struct audio_debug dbg;
+    uint8_t  rate_active;
+    uint16_t fm_cmd23_w4;
+    uint16_t pcm_cfg_words[6];
+    volatile uint32_t pcm_irqs;
+    volatile uint32_t isr_dsp_irqs;
+    uint32_t tx_head;
+    uint32_t tx_tail;
+    uint32_t rx_head;
+    uint32_t rx_tail;
+    int16_t *tx_ring;
+    int16_t *rx_ring;
+};
+
+extern const uint16_t audio_priv_eq_defaults[15];
+extern struct audio_ops audio_priv_ops;
+extern struct audio_ctx audio_priv_ctx;
+
+void audio_priv_msleep(uint32_t ms);
+void audio_priv_notify(uint32_t evt, uint32_t arg);
+void *audio_priv_alloc(size_t size);
+void audio_priv_free(void *ptr);
+uint32_t audio_priv_ring_count(uint32_t head, uint32_t tail, uint32_t cap);
+uint32_t audio_priv_ring_push(int16_t *ring, uint32_t cap,
+                              uint32_t *head, uint32_t *tail,
+                              const int16_t *src, uint32_t count,
+                              int overwrite);
+uint32_t audio_priv_ring_pop(const int16_t *ring, uint32_t cap,
+                             uint32_t head, uint32_t *tail,
+                             int16_t *dst, uint32_t max_count);
+uint16_t audio_priv_read_le16(const uint8_t *p);
+void audio_priv_hw_clocks_enable(void);
+void audio_priv_hw_headset_pa_set(int enable);
+void audio_priv_dsp_trigger_slot(uint32_t slot);
+int audio_priv_dsp_fail(uint8_t stage, uint16_t detail);
+int audio_priv_dsp_wait_slot_idle(uint32_t slot, uint32_t expected_neg_cmd);
+int audio_priv_dsp_send_cmd(uint16_t cmd, const uint16_t *args, uint32_t n_args);
+int audio_priv_dsp_apply_afe(void);
+void audio_priv_synth_chime_note(uint16_t freq_hz, uint32_t ms, uint16_t peak_q15);
+void audio_priv_dsp_write_pcm_tx_buf(const int16_t *frame, uint32_t count);
+void audio_priv_pump_pcm_tx_frame(void);
+void audio_priv_isr_capture_rx_frame(void);
+void audio_priv_pump_pcm_rx_frame(void);
+
 #endif

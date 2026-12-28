@@ -160,7 +160,7 @@ SRCS_C := src/platform/board_power.c \
           src/drivers/tsp/tsp.c \
           src/drivers/pmu/pmu.c
 ifeq ($(CONFIG_AUDIO),1)
-SRCS_C += src/drivers/audio/audio.c $(VENDOR_DIR)/audio/audio_dsp_v3.c
+SRCS_C += src/drivers/audio/audio.c src/drivers/audio/audio_dsp.c $(VENDOR_DIR)/audio/audio_dsp_v3.c
 ifeq ($(CONFIG_AUDIO_NAND),1)
 SRCS_C += src/drivers/audio/audio_nand.c
 endif
@@ -170,14 +170,15 @@ SRCS_C += src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c
 endif
 ifeq ($(CONFIG_WIFI),1)
 SRCS_C += src/kernel/shell_wifi.c src/kernel/net.c src/kernel/wifi_svc.c \
-          src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c \
-          $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c
+          src/drivers/wifi/wifi.c src/drivers/wifi/wifi_bmi.c src/drivers/wifi/wifi_eapol.c \
+          src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c
 endif
 ifeq ($(CONFIG_SELFTEST),1)
 SRCS_C += src/kernel/usrtest.c
 endif
 ifeq ($(CONFIG_BT),1)
-SRCS_C += src/kernel/shell_bt.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c
+SRCS_C += src/kernel/shell_bt.c src/drivers/bt/bt.c src/drivers/bt/bt_bcsp.c \
+          src/drivers/bt/bt_bccmd.c $(VENDOR_DIR)/bt/bt_pskeys.c
 endif
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/board_power.o $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o $(BUILD_DIR)/onenand_ro.o \
@@ -199,7 +200,7 @@ OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o 
         $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o \
         $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o $(BUILD_DIR)/pmu.o
 ifeq ($(CONFIG_AUDIO),1)
-OBJS += $(BUILD_DIR)/audio.o $(BUILD_DIR)/audio_dsp_v3.o
+OBJS += $(BUILD_DIR)/audio.o $(BUILD_DIR)/audio_dsp.o $(BUILD_DIR)/audio_dsp_v3.o
 ifeq ($(CONFIG_AUDIO_NAND),1)
 OBJS += $(BUILD_DIR)/audio_nand.o
 endif
@@ -209,13 +210,15 @@ OBJS += $(BUILD_DIR)/fmr.o $(BUILD_DIR)/fmr_fw.o
 endif
 ifeq ($(CONFIG_WIFI),1)
 OBJS += $(BUILD_DIR)/shell_wifi.o $(BUILD_DIR)/net.o $(BUILD_DIR)/wifi_svc.o \
-        $(BUILD_DIR)/wifi.o $(BUILD_DIR)/wifi_hw.o $(BUILD_DIR)/wifi_fw.o $(BUILD_DIR)/wifi_wpa.o
+        $(BUILD_DIR)/wifi.o $(BUILD_DIR)/wifi_bmi.o $(BUILD_DIR)/wifi_eapol.o \
+        $(BUILD_DIR)/wifi_hw.o $(BUILD_DIR)/wifi_fw.o $(BUILD_DIR)/wifi_wpa.o
 endif
 ifeq ($(CONFIG_SELFTEST),1)
 OBJS += $(BUILD_DIR)/usrtest.o
 endif
 ifeq ($(CONFIG_BT),1)
-OBJS += $(BUILD_DIR)/shell_bt.o $(BUILD_DIR)/bt.o $(BUILD_DIR)/bt_pskeys.o
+OBJS += $(BUILD_DIR)/shell_bt.o $(BUILD_DIR)/bt.o $(BUILD_DIR)/bt_bcsp.o \
+        $(BUILD_DIR)/bt_bccmd.o $(BUILD_DIR)/bt_pskeys.o
 endif
 
 all: $(BUILD_DIR)/CatFishOS.bin
@@ -303,12 +306,12 @@ $(BUILD_DIR)/test_rtc: tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c src/platform/delay.c -o $@
 $(BUILD_DIR)/test_kernel_edge: tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c -o $@
-$(BUILD_DIR)/test_audio: tests/test_audio.c src/platform/delay.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK -DCATFISHOS_HOST_MMIO_HOOK_16 tests/test_audio.c src/platform/delay.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c -o $@
-$(BUILD_DIR)/test_wifi: tests/test_wifi.c src/platform/board_power.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_wifi.c src/platform/board_power.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c -o $@
-$(BUILD_DIR)/test_bt: tests/test_bt.c src/platform/board_power.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_bt.c src/platform/board_power.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c -o $@
+$(BUILD_DIR)/test_audio: tests/test_audio.c src/platform/delay.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_dsp.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK -DCATFISHOS_HOST_MMIO_HOOK_16 tests/test_audio.c src/platform/delay.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_dsp.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c -o $@
+$(BUILD_DIR)/test_wifi: tests/test_wifi.c src/platform/board_power.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_bmi.c src/drivers/wifi/wifi_eapol.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_wifi.c src/platform/board_power.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_bmi.c src/drivers/wifi/wifi_eapol.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c -o $@
+$(BUILD_DIR)/test_bt: tests/test_bt.c src/platform/board_power.c src/drivers/bt/bt.c src/drivers/bt/bt_bcsp.c src/drivers/bt/bt_bccmd.c $(VENDOR_DIR)/bt/bt_pskeys.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_bt.c src/platform/board_power.c src/drivers/bt/bt.c src/drivers/bt/bt_bcsp.c src/drivers/bt/bt_bccmd.c $(VENDOR_DIR)/bt/bt_pskeys.c -o $@
 $(BUILD_DIR)/test_net: tests/test_net.c src/kernel/net.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c -o $@
 $(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c | $(BUILD_DIR)

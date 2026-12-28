@@ -8,7 +8,9 @@
 #include "shell.h"
 
 #include "audio.h"
+#if CATFISHOS_CONFIG_BT
 #include "bt.h"
+#endif
 #include "delay.h"
 #include "dwc2.h"
 #include "fbcon.h"
@@ -34,7 +36,9 @@
 #include "timer.h"
 #include "tsp.h"
 #include "ui.h"
+#if CATFISHOS_CONFIG_SELFTEST
 #include "usrtest.h"
+#endif
 
 #include <stdint.h>
 
@@ -601,6 +605,7 @@ static int cmd_rd(int argc, char *argv[]) {
     return 0;
 }
 
+#if CATFISHOS_CONFIG_DEVMEM
 static int cmd_wr(int argc, char *argv[]) {
     if (argc != 3) {
         klogf("[SHELL] err: usage: wr <hex_addr> <hex_val>\n");
@@ -626,6 +631,7 @@ static int cmd_wr(int argc, char *argv[]) {
     klogf("[SHELL] wr %s: %s -> %s\n", abuf, bbuf, nbuf);
     return 0;
 }
+#endif
 
 #define SHELL_PCL_MAX_VALID_IDX 0x4AU
 
@@ -1186,12 +1192,14 @@ static int cmd_audio(int argc, char *argv[]) {
         audio_print_status();
         return (rc == AUDIO_OK) ? 0 : -1;
     }
+#if CATFISHOS_CONFIG_AUDIO_NAND
     if (argc == 3 && str_eq(argv[1], "load") && str_eq(argv[2], "nand")) {
         int rc = audio_init_nand();
         klogf("[SHELL] audio init(nand) rc=%d\n", rc);
         audio_print_status();
         return (rc == AUDIO_OK) ? 0 : -1;
     }
+#endif
     if (argc == 3 && str_eq(argv[1], "route")) {
         enum audio_route r;
         if (str_eq(argv[2], "spk")) r = AUDIO_ROUTE_SPK;
@@ -2000,17 +2008,23 @@ static int cmd_wifi(int argc, char *argv[]) {
               (unsigned)d.r1c284,
               (unsigned)d.int0400, (unsigned)d.int0404, (unsigned)d.int0408,
               (unsigned)d.c450, (unsigned)d.hi_app, (unsigned)d.hi_end, (unsigned)d.bmi_rx_fb);
-        klogf("[SHELL] wifi ready blk=%x clk=%u mac=%x:%x:%x:%x:%x:%x\n",
-              (unsigned)d.hi_blk_sz, (unsigned)d.hi_refclk,
-              (unsigned)st.mac_addr[0], (unsigned)st.mac_addr[1],
-              (unsigned)st.mac_addr[2], (unsigned)st.mac_addr[3],
-              (unsigned)st.mac_addr[4], (unsigned)st.mac_addr[5]);
+        if (rc == WIFI_OK) {
+            klogf("[SHELL] wifi ready blk=%x clk=%u mac=%x:%x:%x:%x:%x:%x\n",
+                  (unsigned)d.hi_blk_sz, (unsigned)d.hi_refclk,
+                  (unsigned)st.mac_addr[0], (unsigned)st.mac_addr[1],
+                  (unsigned)st.mac_addr[2], (unsigned)st.mac_addr[3],
+                  (unsigned)st.mac_addr[4], (unsigned)st.mac_addr[5]);
+        } else {
+            klogf("[SHELL] wifi boot failed rc=%d stage=%u detail=%x\n",
+                  rc, (unsigned)d.stage, (unsigned)d.detail);
+        }
         return (rc == WIFI_OK) ? 0 : -1;
     }
     klogf("[SHELL] err: usage: wifi [status|ip|dhcp|ping <host> [n]|dns <host>|http <host> [path]|probe|poll [ms]|regs|mux on|off|up|down|reg <r> [v]|erd <a> [n]|ewr <a> <hex>|wrd <a32>|bmi|boot [0..3]|spi info|spi dump|spi init [div]|spi xfer <hex>|scan [ssid]|bss|connect <ssid> [pass]|disconnect|off]\n");
     return -1;
 }
 
+#if CATFISHOS_CONFIG_BT
 static void bt_log_hex(const char *tag, const uint8_t *buf, uint32_t len) {
     char hex[BT_RAW_CAP * 3U + 1U];
     static const char lut[] = "0123456789abcdef";
@@ -3243,6 +3257,7 @@ static int cmd_bt(int argc, char *argv[]) {
     klogf("[SHELL] err: usage: bt [status|diag|dump|debug|varscan [lo hi]|up|off|wrsttest [0..7]|psget <k>|scan [1..10]|vis <on|off>|name <str>|probe [prtc]|init [prtc]|sweep|bcsp|raw <hex...>|mux <on|off>|reset <pcl> [lo hi]]\n");
     return -1;
 }
+#endif /* CATFISHOS_CONFIG_BT */
 
 static int cmd_fmr(int argc, char *argv[]) {
     if (argc == 2 && str_eq(argv[1], "on")) {
@@ -3344,11 +3359,13 @@ static int cmd_fmr(int argc, char *argv[]) {
     return 0;
 }
 
+#if CATFISHOS_CONFIG_SELFTEST
 static int cmd_usrtest(int argc, char *argv[]) {
     (void)argc;
     (void)argv;
     return usrtest_run();
 }
+#endif
 
 static const struct shell_cmd s_cmds[] = {
     { "help",    "help",                                        "list commands",                                   cmd_help,    1U, 1U },
@@ -3356,12 +3373,16 @@ static const struct shell_cmd s_cmds[] = {
     { "mmu",     "mmu",                                         "MMU/D-Cache state, TTBR0, CTR, key L1 entries",   cmd_mmu,     1U, 1U },
     { "ipc",     "ipc",                                         "IPC dispatcher counters",                         cmd_ipc,     1U, 1U },
     { "ps",      "ps [test]",                                   "list threads or run live preempt/IPC/kfree test", cmd_ps,      1U, 2U },
+#if CATFISHOS_CONFIG_SELFTEST
     { "usrtest", "usrtest",                                     "run USR32 SWI/IPC/fault isolation tests",         cmd_usrtest, 1U, 1U },
+#endif
     { "icu",     "icu [src]",                                   "ICU global state or source 1..127 details",       cmd_icu,     1U, 2U },
     { "rtc",     "rtc",                                         "RTC / OSC32K clock and counters snapshot",        cmd_rtc,     1U, 1U },
     { "kpd",     "kpd",                                         "KPD matrix, IRQ, and PCL/SCU snapshot",           cmd_kpd,     1U, 1U },
     { "rd",      "rd <hex_addr> [1..32]",                       "read 1..32 aligned 32-bit words",                 cmd_rd,      2U, 3U },
+#if CATFISHOS_CONFIG_DEVMEM
     { "wr",      "wr <hex_addr> <hex_val>",                     "write one aligned 32-bit word",                   cmd_wr,      3U, 3U },
+#endif
     { "pcl",     "pcl [idx_hex [hi_hex]]",                      "dump safe PCL regs (0x00..0x4A)",                 cmd_pcl,     1U, 3U },
     { "scu",     "scu",                                         "dump key SCU/CGU clock & power regs",             cmd_scu,     1U, 1U },
     { "lcd",     "lcd bl <0..100>|fill <hex>|dma [test]",       "LCD backlight, fill, and GRA DMA stats",          cmd_lcd,     2U, 3U },
@@ -3373,7 +3394,9 @@ static const struct shell_cmd s_cmds[] = {
     { "audio",   "audio [status|dbg|diag|load|route|vol|mute|beep|chime|mic|loop|cmd|stop]", "DSP audio & mic",  cmd_audio,   1U, SHELL_MAX_TOKENS },
     { "fmr",     "fmr [probe|on|off|freq|mute|spk|vol|rssi]",   "FM radio (0xE1600000) control & probe",           cmd_fmr,     1U, 3U },
     { "wifi",    "wifi [status|diag|ip|dhcp|ping|dns|http|scan|bss|connect|disconnect|boot|wmi|off|...]", "AR6005G WiFi & IPv4 control", cmd_wifi, 1U, SHELL_MAX_TOKENS },
+#if CATFISHOS_CONFIG_BT
     { "bt",      "bt [status|diag|up|off|debug|varscan [full|lo hi]|radiotest <id> [p1 p2 p3]|patchtest|wrsttest [0..11]|psget <hex>|scan|vis|name|...]", "CSR8810 BT (USIF3 0xE2100000)", cmd_bt, 1U, SHELL_MAX_TOKENS },
+#endif
     { "clk",     "clk [26|208|test [ms]|dvfs <off|idle|sched>]", "CPU clock & DVFS",                             cmd_clk,     1U, 3U },
     { "log",     "log [level <err|info|dbg>|input <0|1>]",      "log verbosity & input trace",                     cmd_log,     1U, 3U },
 };

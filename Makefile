@@ -35,19 +35,29 @@ endif
 ifeq ($(wildcard $(VENDOR_DIR)/wifi/wifi_fw.c),)
 $(error Missing proprietary Wi-Fi firmware blob in $(VENDOR_DIR)/wifi/ (checkout branch star3))
 endif
+ifeq ($(CONFIG_BT),1)
 ifeq ($(wildcard $(VENDOR_DIR)/bt/bt_pskeys.c),)
 $(error Missing proprietary BT PSKey blob in $(VENDOR_DIR)/bt/ (checkout branch star3))
 endif
 endif
-# Verbose debug logs & bring-up diagnostics (0=clean kernel logs, 1=verbose)
+endif
+# Verbose debug logs & modular subsystem flags
 DEBUG ?= 0
 OPT_FLAG ?= -O2
+CONFIG_BT ?= 0
+CONFIG_SELFTEST ?= 0
+CONFIG_DEVMEM ?= $(DEBUG)
+CONFIG_AUDIO_NAND ?= 0
 # Panel variant and backlight build options (defaults: SMD panel, backlight on).
 LCD_PANEL_BOE ?= 0
 LCD_SKIP_BACKLIGHT ?= 0
 CFLAGS    := $(CPUFLAGS) $(OPT_FLAG) -Wall -Wextra -Werror -ffreestanding -fno-builtin \
              -nostdlib -fno-stack-protector -ffunction-sections -fdata-sections \
              -DCATFISHOS_DEBUG=$(DEBUG) \
+             -DCATFISHOS_CONFIG_BT=$(CONFIG_BT) \
+             -DCATFISHOS_CONFIG_SELFTEST=$(CONFIG_SELFTEST) \
+             -DCATFISHOS_CONFIG_DEVMEM=$(CONFIG_DEVMEM) \
+             -DCATFISHOS_CONFIG_AUDIO_NAND=$(CONFIG_AUDIO_NAND) \
              -DCATFISHOS_COMPILER=\"$(notdir $(CC))\" \
              -DCATFISHOS_OPT=\"$(OPT_FLAG)\" \
              -DLCD_PANEL_BOE_DEFAULT=$(LCD_PANEL_BOE) \
@@ -58,6 +68,8 @@ LDFLAGS   := -T linker.ld -nostdlib --gc-sections --no-warn-rwx-segments
 
 BUILD_DIR := build
 BUILD_CFG := DEBUG=$(DEBUG) OPT_FLAG=$(OPT_FLAG) \
+             CONFIG_BT=$(CONFIG_BT) CONFIG_SELFTEST=$(CONFIG_SELFTEST) \
+             CONFIG_DEVMEM=$(CONFIG_DEVMEM) CONFIG_AUDIO_NAND=$(CONFIG_AUDIO_NAND) \
              LCD_PANEL_BOE=$(LCD_PANEL_BOE) LCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT)
 CFG_STAMP := $(BUILD_DIR)/config.stamp
 _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
@@ -92,7 +104,7 @@ SRCS_C := src/platform/board_power.c \
           src/platform/onenand_ro.c \
           src/kernel/main.c src/kernel/log.c src/kernel/ipc.c \
           src/kernel/thread.c src/kernel/time.c src/kernel/pm.c src/kernel/mm.c src/kernel/mmu.c \
-          src/kernel/panic.c src/kernel/shell.c src/kernel/syscall.c src/kernel/usrtest.c \
+          src/kernel/panic.c src/kernel/shell.c src/kernel/syscall.c \
           src/kernel/net.c src/kernel/wifi_svc.c \
           $(SRCS_UI) \
           src/drivers/usb/dwc2.c \
@@ -106,21 +118,27 @@ SRCS_C := src/platform/board_power.c \
           src/drivers/tsp/tsp.c \
           src/drivers/pmu/pmu.c \
           src/drivers/audio/audio.c \
-          src/drivers/audio/audio_nand.c \
           $(VENDOR_DIR)/audio/audio_dsp_v3.c \
           src/drivers/fmr/fmr.c \
           $(VENDOR_DIR)/fmr/fmr_fw.c \
           src/drivers/wifi/wifi.c \
           src/drivers/wifi/wifi_hw.c \
           $(VENDOR_DIR)/wifi/wifi_fw.c \
-          src/drivers/wifi/wifi_wpa.c \
-          src/drivers/bt/bt.c \
-          $(VENDOR_DIR)/bt/bt_pskeys.c
+          src/drivers/wifi/wifi_wpa.c
+ifeq ($(CONFIG_SELFTEST),1)
+SRCS_C += src/kernel/usrtest.c
+endif
+ifeq ($(CONFIG_AUDIO_NAND),1)
+SRCS_C += src/drivers/audio/audio_nand.c
+endif
+ifeq ($(CONFIG_BT),1)
+SRCS_C += src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c
+endif
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/board_power.o $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o $(BUILD_DIR)/onenand_ro.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
         $(BUILD_DIR)/mm.o $(BUILD_DIR)/mmu.o $(BUILD_DIR)/panic.o $(BUILD_DIR)/shell.o \
-        $(BUILD_DIR)/syscall.o $(BUILD_DIR)/usrtest.o $(BUILD_DIR)/net.o $(BUILD_DIR)/wifi_svc.o \
+        $(BUILD_DIR)/syscall.o $(BUILD_DIR)/net.o $(BUILD_DIR)/wifi_svc.o \
         $(BUILD_DIR)/gfx.o $(BUILD_DIR)/ui_assets.o $(BUILD_DIR)/ui_widgets.o $(BUILD_DIR)/ui_kit.o \
         $(BUILD_DIR)/ui_shade.o $(BUILD_DIR)/ui_apps.o $(BUILD_DIR)/ui_wallpaper_assets.o \
         $(BUILD_DIR)/ui_wallpaper.o $(BUILD_DIR)/ui_notify.o $(BUILD_DIR)/ui_services.o $(BUILD_DIR)/ui.o \
@@ -133,9 +151,17 @@ OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o 
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
         $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o \
         $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o $(BUILD_DIR)/pmu.o \
-        $(BUILD_DIR)/audio.o $(BUILD_DIR)/audio_nand.o $(BUILD_DIR)/audio_dsp_v3.o \
-        $(BUILD_DIR)/fmr.o $(BUILD_DIR)/fmr_fw.o $(BUILD_DIR)/wifi.o $(BUILD_DIR)/wifi_hw.o $(BUILD_DIR)/wifi_fw.o $(BUILD_DIR)/wifi_wpa.o \
-        $(BUILD_DIR)/bt.o $(BUILD_DIR)/bt_pskeys.o
+        $(BUILD_DIR)/audio.o $(BUILD_DIR)/audio_dsp_v3.o \
+        $(BUILD_DIR)/fmr.o $(BUILD_DIR)/fmr_fw.o $(BUILD_DIR)/wifi.o $(BUILD_DIR)/wifi_hw.o $(BUILD_DIR)/wifi_fw.o $(BUILD_DIR)/wifi_wpa.o
+ifeq ($(CONFIG_SELFTEST),1)
+OBJS += $(BUILD_DIR)/usrtest.o
+endif
+ifeq ($(CONFIG_AUDIO_NAND),1)
+OBJS += $(BUILD_DIR)/audio_nand.o
+endif
+ifeq ($(CONFIG_BT),1)
+OBJS += $(BUILD_DIR)/bt.o $(BUILD_DIR)/bt_pskeys.o
+endif
 
 all: $(BUILD_DIR)/CatFishOS.bin
 
@@ -193,6 +219,8 @@ dis: $(BUILD_DIR)/CatFishOS.elf
 HOST_CC     ?= gcc
 HOST_CFLAGS := -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
                -DCATFISHOS_HOST_TEST -DCATFISHOS_DEBUG=$(DEBUG) \
+               -DCATFISHOS_CONFIG_BT=1 -DCATFISHOS_CONFIG_SELFTEST=1 \
+               -DCATFISHOS_CONFIG_DEVMEM=1 -DCATFISHOS_CONFIG_AUDIO_NAND=1 \
                -DCATFISHOS_COMPILER=\"$(notdir $(HOST_CC))\" -DCATFISHOS_OPT=\"-O2\" \
                $(INCDIRS)
 

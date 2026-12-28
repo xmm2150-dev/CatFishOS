@@ -22,8 +22,8 @@ INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel -Isrc/ui \
              -Isrc/drivers/usb -Isrc/drivers/icu -Isrc/drivers/timer \
              -Isrc/drivers/lcd -Isrc/drivers/rtc -Isrc/drivers/kpd \
              -Isrc/drivers/i2c -Isrc/drivers/tsp -Isrc/drivers/pmu \
-             -Isrc/drivers/audio -Isrc/drivers/fmr -Isrc/drivers/wifi \
-             -I$(VENDOR_DIR)/wifi
+             -Isrc/drivers/audio -Isrc/drivers/fmr -Isrc/drivers/wifi -Isrc/drivers/bt \
+             -I$(VENDOR_DIR)/wifi -I$(VENDOR_DIR)/bt
 
 ifneq ($(MAKECMDGOALS),clean)
 ifeq ($(wildcard $(VENDOR_DIR)/audio/audio_dsp_v3.c),)
@@ -34,6 +34,9 @@ $(error Missing proprietary FM firmware blob in $(VENDOR_DIR)/fmr/ (checkout bra
 endif
 ifeq ($(wildcard $(VENDOR_DIR)/wifi/wifi_fw.c),)
 $(error Missing proprietary Wi-Fi firmware blob in $(VENDOR_DIR)/wifi/ (checkout branch star3))
+endif
+ifeq ($(wildcard $(VENDOR_DIR)/bt/bt_pskeys.c),)
+$(error Missing proprietary BT PSKey blob in $(VENDOR_DIR)/bt/ (checkout branch star3))
 endif
 endif
 # Verbose debug logs & bring-up diagnostics (0=clean kernel logs, 1=verbose)
@@ -66,8 +69,8 @@ _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
 # Flat objects in build/ (basenames unique across layers); VPATH finds sources.
 VPATH := src/arch/arm1176 src/platform src/kernel src/ui src/ui/sys src/ui/apps src/drivers/usb src/drivers/icu \
          src/drivers/timer src/drivers/lcd src/drivers/rtc src/drivers/kpd \
-         src/drivers/i2c src/drivers/tsp src/drivers/pmu src/drivers/audio src/drivers/fmr src/drivers/wifi \
-         $(VENDOR_DIR)/audio $(VENDOR_DIR)/fmr $(VENDOR_DIR)/wifi
+         src/drivers/i2c src/drivers/tsp src/drivers/pmu src/drivers/audio src/drivers/fmr src/drivers/wifi src/drivers/bt \
+         $(VENDOR_DIR)/audio $(VENDOR_DIR)/fmr $(VENDOR_DIR)/wifi $(VENDOR_DIR)/bt
 SRCS_S := src/arch/arm1176/start.S \
           src/arch/arm1176/ctx_switch.S \
           src/arch/arm1176/aeabi_div.S \
@@ -109,7 +112,9 @@ SRCS_C := src/platform/build_info.c \
           src/drivers/wifi/wifi.c \
           src/drivers/wifi/wifi_hw.c \
           $(VENDOR_DIR)/wifi/wifi_fw.c \
-          src/drivers/wifi/wifi_wpa.c
+          src/drivers/wifi/wifi_wpa.c \
+          src/drivers/bt/bt.c \
+          $(VENDOR_DIR)/bt/bt_pskeys.c
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o $(BUILD_DIR)/onenand_ro.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
@@ -128,7 +133,8 @@ OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o 
         $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/fbcon.o \
         $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o $(BUILD_DIR)/pmu.o \
         $(BUILD_DIR)/audio.o $(BUILD_DIR)/audio_nand.o $(BUILD_DIR)/audio_dsp_v3.o \
-        $(BUILD_DIR)/fmr.o $(BUILD_DIR)/fmr_fw.o $(BUILD_DIR)/wifi.o $(BUILD_DIR)/wifi_hw.o $(BUILD_DIR)/wifi_fw.o $(BUILD_DIR)/wifi_wpa.o
+        $(BUILD_DIR)/fmr.o $(BUILD_DIR)/fmr_fw.o $(BUILD_DIR)/wifi.o $(BUILD_DIR)/wifi_hw.o $(BUILD_DIR)/wifi_fw.o $(BUILD_DIR)/wifi_wpa.o \
+        $(BUILD_DIR)/bt.o $(BUILD_DIR)/bt_pskeys.o
 
 all: $(BUILD_DIR)/CatFishOS.bin
 
@@ -157,7 +163,7 @@ $(BUILD_DIR)/CatFishOS.bin: $(BUILD_DIR)/CatFishOS.elf
 
 # AGENTS.md §1/§7 forbidden ARMv6T2/ARMv7 mnemonics must never appear in the
 # image.  This is a blunt grep over objdump output; a hit fails the build.
-check: $(BUILD_DIR)/CatFishOS.elf
+check: $(BUILD_DIR)/CatFishOS.elf $(BUILD_DIR)/CatFishOS.bin
 	@$(OBJDUMP) -d $< | grep -Eiq '\b(movw|movt|bfc|bfi|ubfx|sbfx|rbit|mls|dmb|dsb|isb|sdiv|udiv|ldrexb|strexb|ldrexh|strexh)\b' \
 		&& { echo "[-] forbidden instruction found in CatFishOS.elf (see AGENTS.md §1/§7)"; \
 		     $(OBJDUMP) -d $< | grep -Ei '\b(movw|movt|bfc|bfi|ubfx|sbfx|rbit|mls|dmb|dsb|isb|sdiv|udiv|ldrexb|strexb|ldrexh|strexh)\b' | head -n 20; exit 1; } \
@@ -188,31 +194,39 @@ HOST_CFLAGS := -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
                -DCATFISHOS_COMPILER=\"$(notdir $(HOST_CC))\" -DCATFISHOS_OPT=\"-O2\" \
                $(INCDIRS)
 
-test: | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_mm.c src/kernel/mm.c -o $(BUILD_DIR)/test_mm
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_mmu.c src/kernel/mmu.c src/kernel/mm.c -o $(BUILD_DIR)/test_mmu
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_irq_storm.c src/drivers/usb/dwc2.c src/drivers/tsp/tsp.c src/drivers/i2c/i2c.c src/platform/delay.c src/kernel/ipc.c src/kernel/mm.c -o $(BUILD_DIR)/test_irq_storm
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_pmu.c src/drivers/pmu/pmu.c -o $(BUILD_DIR)/test_pmu
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_pm.c src/kernel/pm.c -o $(BUILD_DIR)/test_pm
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c src/platform/delay.c -o $(BUILD_DIR)/test_rtc
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c -o $(BUILD_DIR)/test_kernel_edge
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK -DCATFISHOS_HOST_MMIO_HOOK_16 tests/test_audio.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c -o $(BUILD_DIR)/test_audio
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_wifi.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c -o $(BUILD_DIR)/test_wifi
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c -o $(BUILD_DIR)/test_net
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c -o $(BUILD_DIR)/test_shell
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) -o $(BUILD_DIR)/test_ui_host
-	./$(BUILD_DIR)/test_mm
-	./$(BUILD_DIR)/test_mmu
-	./$(BUILD_DIR)/test_irq_storm
-	./$(BUILD_DIR)/test_pmu
-	./$(BUILD_DIR)/test_pm
-	./$(BUILD_DIR)/test_rtc
-	./$(BUILD_DIR)/test_kernel_edge
-	./$(BUILD_DIR)/test_audio
-	./$(BUILD_DIR)/test_wifi
-	./$(BUILD_DIR)/test_net
-	./$(BUILD_DIR)/test_shell
-	cd . && ./$(BUILD_DIR)/test_ui_host
+TEST_NAMES := mm mmu irq_storm pmu pm rtc kernel_edge audio wifi bt net shell ui_host
+
+$(BUILD_DIR)/test_mm: tests/test_mm.c src/kernel/mm.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_mm.c src/kernel/mm.c -o $@
+$(BUILD_DIR)/test_mmu: tests/test_mmu.c src/kernel/mmu.c src/kernel/mm.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_mmu.c src/kernel/mmu.c src/kernel/mm.c -o $@
+$(BUILD_DIR)/test_irq_storm: tests/test_irq_storm.c src/drivers/usb/dwc2.c src/drivers/tsp/tsp.c src/drivers/i2c/i2c.c src/platform/delay.c src/kernel/ipc.c src/kernel/mm.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_irq_storm.c src/drivers/usb/dwc2.c src/drivers/tsp/tsp.c src/drivers/i2c/i2c.c src/platform/delay.c src/kernel/ipc.c src/kernel/mm.c -o $@
+$(BUILD_DIR)/test_pmu: tests/test_pmu.c src/drivers/pmu/pmu.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_pmu.c src/drivers/pmu/pmu.c -o $@
+$(BUILD_DIR)/test_pm: tests/test_pm.c src/kernel/pm.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_pm.c src/kernel/pm.c -o $@
+$(BUILD_DIR)/test_rtc: tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c src/platform/delay.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_rtc.c src/drivers/rtc/rtc.c src/platform/build_info.c src/platform/delay.c -o $@
+$(BUILD_DIR)/test_kernel_edge: tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_kernel_edge.c src/kernel/ipc.c src/kernel/log.c src/kernel/mm.c -o $@
+$(BUILD_DIR)/test_audio: tests/test_audio.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK -DCATFISHOS_HOST_MMIO_HOOK_16 tests/test_audio.c src/platform/onenand_ro.c src/drivers/audio/audio.c src/drivers/audio/audio_nand.c $(VENDOR_DIR)/audio/audio_dsp_v3.c -o $@
+$(BUILD_DIR)/test_wifi: tests/test_wifi.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_wifi.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c -o $@
+$(BUILD_DIR)/test_bt: tests/test_bt.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_bt.c src/drivers/bt/bt.c $(VENDOR_DIR)/bt/bt_pskeys.c -o $@
+$(BUILD_DIR)/test_net: tests/test_net.c src/kernel/net.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c -o $@
+$(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c -o $@
+$(BUILD_DIR)/test_ui_host: tests/test_ui_host.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) -o $@
+
+$(addprefix test-,$(TEST_NAMES)): test-%: $(BUILD_DIR)/test_%
+	./$<
+
+test: $(addprefix test-,$(TEST_NAMES))
 
 clean:
 	rm -rf $(BUILD_DIR)
@@ -220,4 +234,4 @@ clean:
 DEPS := $(shell find $(BUILD_DIR) -name '*.d' 2>/dev/null)
 -include $(DEPS)
 
-.PHONY: all check dis test clean
+.PHONY: all check dis test clean $(addprefix test-,$(TEST_NAMES))

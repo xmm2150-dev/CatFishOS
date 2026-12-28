@@ -763,6 +763,8 @@ def stream(
     stop_event: threading.Event,
     delay_ms: int,
     exit_after_batch: float | None,
+    until_re: re.Pattern | None = None,
+    deadline: float | None = None,
 ) -> bool:
     """Stream USB logs and drain tx_q. Returns True if batch completed & should exit."""
     try:
@@ -787,10 +789,14 @@ def stream(
     next_tx_at = 0.0
     batch_done_at: float | None = None
     delay_s = max(0, delay_ms) / 1000.0
+    match_buf = ""
 
     while not stop_event.is_set():
         ui.poll_resize()
         now = time.monotonic()
+        if deadline is not None and now >= deadline:
+            ui.write_info("[!] --timeout reached before --until match", kind="warn")
+            return True
 
         if tx_q is not None and has_out and now >= next_tx_at:
             try:
@@ -833,7 +839,13 @@ def stream(
         except usb.core.USBTimeoutError:
             continue
         if data:
-            ui.write_device_log(data.tobytes().decode("utf-8", errors="replace"))
+            chunk = data.tobytes().decode("utf-8", errors="replace")
+            ui.write_device_log(chunk)
+            if until_re is not None:
+                match_buf = (match_buf + chunk)[-4096:]
+                if until_re.search(match_buf):
+                    ui.write_info(f"[*] matched --until /{until_re.pattern}/", kind="meta")
+                    return True
     return False
 
 
@@ -866,10 +878,27 @@ def main() -> int:
         help="seconds to keep reading logs after --exec/--script without -i (default: 1.0)",
     )
     ap.add_argument(
+        "--until", dest="until_pat", type=str, default=None,
+        help="stop immediately when incoming device logs match this regex",
+    )
+    ap.add_argument(
+        "--timeout", type=float, default=0.0,
+        help="max seconds to wait for --until (0 = no extra cap)",
+    )
+    ap.add_argument(
         "--log-file", type=str, default=None,
         help="append raw device logs and echoed commands to a file",
     )
     args = ap.parse_args()
+
+    until_re: re.Pattern | None = None
+    if args.until_pat:
+        try:
+            until_re = re.compile(args.until_pat)
+        except re.error as e:
+            print(f"[-] invalid --until regex: {e}", file=sys.stderr)
+            return 1
+    deadline = (time.monotonic() + args.timeout) if args.timeout > 0.0 else None
 
     batch_cmds: list[str] = []
     for entry in args.exec_cmds:
@@ -935,6 +964,8 @@ def main() -> int:
                     stop_event=stop_event,
                     delay_ms=args.delay_ms,
                     exit_after_batch=exit_after_batch,
+                    until_re=until_re,
+                    deadline=deadline,
                 )
                 if done:
                     break

@@ -197,6 +197,7 @@ int wifi_connect_wpa2_psk(const char *ssid, uint16_t freq_mhz);
 int wifi_connect_wpa2_psk_passphrase(const char *ssid, const char *passphrase, uint16_t freq_mhz);
 int wifi_set_power_mode(uint8_t power_mode);
 int wifi_disconnect(void);
+int wifi_wmi_raw_cmd(uint16_t cmd_id, const uint8_t *body, uint16_t body_len);
 
 /* Inspection */
 void wifi_get_state(struct wifi_state *out);

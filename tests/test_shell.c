@@ -6,6 +6,7 @@
 #include "wifi_svc.h"
 
 #include "audio.h"
+#include "bt.h"
 #include "dwc2.h"
 #include "fbcon.h"
 #include "fmr.h"
@@ -301,6 +302,10 @@ int wifi_disconnect(void) {
     g_mock_wifi_state = WIFI_STATE_WMI_READY;
     return WIFI_OK;
 }
+int wifi_wmi_raw_cmd(uint16_t cmd_id, const uint8_t *body, uint16_t body_len) {
+    (void)cmd_id; (void)body; (void)body_len;
+    return WIFI_OK;
+}
 int wifi_power_off(void) { g_mock_wifi_state = WIFI_STATE_OFF; return WIFI_OK; }
 void wifi_usif2_dump_regs(struct wifi_usif2_regs *out) {
     if (out != NULL) {
@@ -406,6 +411,122 @@ void net_fmt_ip4(uint32_t ip, char *buf, size_t cap) {
     }
 }
 
+void bt_usif3_dump_regs(struct bt_usif3_regs *out) { memset(out, 0, sizeof(*out)); }
+void bt_get_state(struct bt_state *out) { memset(out, 0, sizeof(*out)); }
+int  bt_power_en(int on) { (void)on; return BT_OK; }
+int  bt_hw_power_on(void) { return BT_OK; }
+int  bt_hw_power_off(void) { return BT_OK; }
+int  bt_usif3_uart_init(uint32_t bgr, uint32_t fdiv, uint32_t prtc) {
+    (void)bgr; (void)fdiv; (void)prtc; return BT_OK;
+}
+int  bt_usif3_uart_init_stock(uint32_t prtc) { (void)prtc; return BT_OK; }
+int  bt_usif3_uart_init_stock_1843200(uint32_t prtc) { (void)prtc; return BT_OK; }
+int  bt_csr8810_bootstrap_mode(uint32_t mode) { return (mode <= BT_BOOT_MODE_STOCK_KEEP_FTRIM) ? BT_OK : BT_ERR_INVAL; }
+int  bt_bccmd_radiotest(uint16_t test_id, uint16_t p1, uint16_t p2, uint16_t p3, uint16_t *stat_out) {
+    (void)test_id; (void)p1; (void)p2; (void)p3;
+    if (stat_out != NULL) *stat_out = 0U;
+    return BT_OK;
+}
+int  bt_patch_probe(uint32_t test_case) { return (test_case <= 7U) ? BT_OK : BT_ERR_INVAL; }
+int  bt_finish_hci_setup(void) { return BT_OK; }
+void bt_usif3_set_pinmux(int on, uint32_t p49, uint32_t p50) { (void)on; (void)p49; (void)p50; }
+int  bt_pcl_pulse(uint32_t addr, uint32_t lo, uint32_t hi) {
+    (void)lo; (void)hi;
+    return (addr >= BT_PCL_RANGE_START && addr <= BT_PCL_RANGE_END && (addr & 3U) == 0U) ? BT_OK : BT_ERR_INVAL;
+}
+int  bt_uart_write(const uint8_t *buf, uint32_t len) { (void)buf; (void)len; return BT_OK; }
+uint32_t bt_uart_read(uint8_t *buf, uint32_t cap, uint32_t timeout_ms) {
+    (void)buf; (void)cap; (void)timeout_ms; return 0U;
+}
+void bt_uart_flush_rx(void) {}
+int  bt_bcsp_sync(uint32_t max_tries) { (void)max_tries; return BT_OK; }
+int  bt_hci_bringup_info(void) { return BT_OK; }
+int  bt_hci_inquiry_cancel(uint8_t *hci_status_out) {
+    if (hci_status_out != NULL) *hci_status_out = 0x00U;
+    return BT_OK;
+}
+int  bt_bcsp_hci_cmd(uint16_t opcode, const uint8_t *params, uint8_t plen,
+                     uint8_t *evt_out, uint32_t evt_cap, uint32_t *evt_len_out,
+                     uint32_t timeout_ms) {
+    (void)opcode; (void)params; (void)plen; (void)evt_out; (void)evt_cap; (void)timeout_ms;
+    if (evt_len_out != NULL) *evt_len_out = 0U;
+    return BT_OK;
+}
+int  bt_up(void) { return BT_OK; }
+int  bt_off(void) { return BT_OK; }
+int  bt_bccmd_get_u16(uint16_t varid, uint16_t *val_out) {
+    (void)varid;
+    if (val_out != NULL) *val_out = 0U;
+    return BT_OK;
+}
+int  bt_bccmd_set_u16(uint16_t varid, uint16_t val) {
+    (void)varid; (void)val;
+    return BT_OK;
+}
+int  bt_bccmd_get_u32(uint16_t varid, uint32_t *val_out) {
+    (void)varid;
+    if (val_out != NULL) *val_out = 0x1000U;
+    return BT_OK;
+}
+int  bt_bcsp_ch_probe(uint8_t ch, const uint8_t *payload, uint16_t plen,
+                      uint8_t *rx_ch_out, uint8_t *rx_out, uint32_t rx_cap,
+                      uint32_t *rx_len_out, uint32_t timeout_ms) {
+    (void)payload; (void)plen; (void)rx_out; (void)rx_cap; (void)timeout_ms;
+    if (ch > 15U) return BT_ERR_INVAL;
+    if (rx_ch_out) *rx_ch_out = ch;
+    if (rx_len_out) *rx_len_out = 0U;
+    return BT_ERR_TIMEOUT;
+}
+int  bt_bccmd_get_raw(uint16_t varid, uint16_t *stat_out, uint16_t *words_out,
+                      uint16_t max_words, uint16_t *nwords_out) {
+    (void)varid;
+    if (stat_out != NULL) *stat_out = 0U;
+    if (words_out != NULL && max_words > 0U) words_out[0] = 0U;
+    if (nwords_out != NULL) *nwords_out = (max_words > 0U) ? 1U : 0U;
+    return BT_OK;
+}
+void bt_drain_unsolicited(uint32_t wait_ms) { (void)wait_ms; }
+int  bt_bccmd_ps_next(uint16_t prev_key, uint16_t store, uint16_t *next_key_out) {
+    (void)store;
+    if (next_key_out != NULL) *next_key_out = (prev_key == 0U) ? 0x0001U : 0U;
+    return BT_OK;
+}
+void bt_dump_soc_regs(struct bt_soc_regs *out) {
+    if (out != NULL) memset(out, 0, sizeof(*out));
+}
+uint32_t bt_sample_clk32k_pin(uint32_t samples, uint32_t *or_out, uint32_t *and_out) {
+    (void)samples;
+    if (or_out != NULL) *or_out = BT_PCL_CLK_EN;
+    if (and_out != NULL) *and_out = BT_PCL_CLK_EN;
+    return 0U;
+}
+int  bt_pmu_read_regs(uint8_t start_reg, uint8_t *out, uint32_t len) {
+    (void)start_reg;
+    if (out != NULL) memset(out, 0, len);
+    return BT_OK;
+}
+uint32_t bt_get_hq_pkt(uint8_t *out, uint32_t cap, uint16_t *full_len_out) {
+    (void)out; (void)cap;
+    if (full_len_out != NULL) *full_len_out = 0U;
+    return 0U;
+}
+int  bt_bccmd_get_pskey(uint16_t pskey, uint16_t *words_out, uint16_t max_words, uint16_t *words_len_out) {
+    (void)pskey;
+    if (words_out != NULL && max_words > 0U) words_out[0] = 0x1234U;
+    if (words_len_out != NULL) *words_len_out = 1U;
+    return BT_OK;
+}
+int  bt_set_discoverable(int on) { (void)on; return BT_OK; }
+int  bt_set_local_name(const char *name) { (void)name; return BT_OK; }
+int  bt_scan(uint8_t dur, struct bt_scan_dev *out, uint32_t max_d, uint32_t *out_cnt) {
+    (void)dur; (void)out; (void)max_d;
+    if (out_cnt != NULL) *out_cnt = 0U;
+    return BT_OK;
+}
+int  bt_probe(struct bt_probe_result *res, uint32_t prtc_extra) {
+    (void)prtc_extra; memset(res, 0, sizeof(*res)); res->uart_ok = 1U; return BT_OK;
+}
+
 int main(void) {
     shell_init();
 
@@ -495,6 +616,9 @@ int main(void) {
     assert(shell_exec_line("wifi connect TestAP secretpass") == 0);
     assert(shell_exec_line("wifi disconnect") == 0);
     assert(shell_exec_line("wifi off") == 0);
+    assert(shell_exec_line("wifi wmi 003a 01 01") == 0);
+    assert(shell_exec_line("wifi wmi 003b") == 0);
+    assert(shell_exec_line("wifi wmi zzz") == -1);
     assert(shell_exec_line("wifi bogus") == -1);
     /* Async wifi_svc dispatch path */
     g_mock_wifi_svc_running = 1;
@@ -515,6 +639,45 @@ int main(void) {
     g_mock_wifi_svc_running = 0;
 
     /* Subcommand bounds */
+    assert(shell_exec_line("bt status") == 0);
+    assert(shell_exec_line("bt diag") == 0);
+    assert(shell_exec_line("bt dump") == 0);
+    assert(shell_exec_line("wifi diag") == 0);
+    assert(shell_exec_line("audio diag") == 0);
+    assert(shell_exec_line("bt up") == 0);
+    assert(shell_exec_line("bt psget 1ea") == 0);
+    assert(shell_exec_line("bt pio") == 0);
+    assert(shell_exec_line("bt pio 6 6") == 0);
+    assert(shell_exec_line("bt hcird") == 0);
+    assert(shell_exec_line("bt wrsttest 0") == 0);
+    assert(shell_exec_line("bt wrsttest 11") == 0);
+    assert(shell_exec_line("bt wrsttest 12") == -1);
+    assert(shell_exec_line("bt debug") == 0);
+    assert(shell_exec_line("bt varscan") == 0);
+    assert(shell_exec_line("bt varscan full") == 0);
+    assert(shell_exec_line("bt varscan 2819 281c") == 0);
+    assert(shell_exec_line("bt varscan 281c 2819") == -1);
+    assert(shell_exec_line("bt varscan 2800 2c00") == -1);
+    assert(shell_exec_line("bt ch 12 00") == -1);
+    assert(shell_exec_line("bt ch 16 00") == -1);
+    assert(shell_exec_line("bt radiotest 0") == 0);
+    assert(shell_exec_line("bt radiotest 2 2441") == 0);
+    assert(shell_exec_line("bt buildname") == 0);
+    assert(shell_exec_line("bt patchtest") == 0);
+    assert(shell_exec_line("bt patchtest 5") == 0);
+    assert(shell_exec_line("bt patchtest all") == 0);
+    assert(shell_exec_line("bt patchtest 8") == -1);
+    assert(shell_exec_line("bt vis on") == 0);
+    assert(shell_exec_line("bt name CatFishOS") == 0);
+    assert(shell_exec_line("bt scan 2") == 0);
+    assert(shell_exec_line("bt off") == 0);
+    assert(shell_exec_line("bt pwr on") == 0);
+    assert(shell_exec_line("bt init") == 0);
+    assert(shell_exec_line("bt sweep") == -1);
+    assert(shell_exec_line("bt probe") == 0);
+    assert(shell_exec_line("bt raw c0 da dc") == 0);
+    assert(shell_exec_line("bt reset e4800130 500 700") == 0);
+    assert(shell_exec_line("bt bogus") == -1);
     assert(shell_exec_line("lcd bl 75") == 0 && g_lcd_bl == 75U);
     assert(shell_exec_line("lcd bl 101") == -1);
     assert(shell_exec_line("lcd fill f800") == 0 && g_lcd_fill_val == 0xF800U);
@@ -526,6 +689,14 @@ int main(void) {
     assert(shell_exec_line("clk dvfs sched") == 0 && g_dvfs == CPU_DVFS_SCHED);
     assert(shell_exec_line("log level dbg") == 0 && g_log_lvl == LOG_LEVEL_DBG);
     assert(shell_exec_line("pm timeout 60 15") == 0 && g_pm_sleep_ms == 60000U && g_pm_dim_ms == 15000U);
+    assert(shell_exec_line("pcl") == 0);
+    assert(shell_exec_line("pcl 44") == 0);
+    assert(shell_exec_line("pcl 31 35") == 0);
+    assert(shell_exec_line("pcl 4b") == -1);
+    assert(shell_exec_line("pcl 10 4b") == -1);
+    assert(shell_exec_line("pcl 20 10") == -1);
+    assert(shell_exec_line("scu") == 0);
+    assert(shell_exec_line("scu extra") == -1);
 
     /* Freeform fb command */
     assert(shell_exec_line("fb   hello world") == 0 && g_fb_puts == 1U);

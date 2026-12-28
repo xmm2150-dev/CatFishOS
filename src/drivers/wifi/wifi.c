@@ -1984,6 +1984,16 @@ int wifi_disconnect(void) {
     return wmi_send(WMI_DISCONNECT_CMDID, NULL, 0U);
 }
 
+int wifi_wmi_raw_cmd(uint16_t cmd_id, const uint8_t *body, uint16_t body_len) {
+    if (s_st.link_state < WIFI_STATE_WMI_READY) {
+        return WIFI_ERR_STATE;
+    }
+    if (body_len > 0U && body == NULL) {
+        return WIFI_ERR_INVAL;
+    }
+    return wmi_send(cmd_id, body, body_len);
+}
+
 void wifi_get_state(struct wifi_state *out) {
     if (out != NULL) {
         *out = s_st;

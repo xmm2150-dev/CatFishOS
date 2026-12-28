@@ -81,6 +81,8 @@ struct sd_info {
     uint8_t  vmmc_on;
     uint8_t  dma_mode;
     uint8_t  irq_mode;
+    uint8_t  high_speed;
+    uint8_t  acmd12_mode;
     uint8_t  card_present;
     uint32_t last_err;
 };
@@ -108,9 +110,13 @@ void sd_set_irq_wait(sd_irq_wait_fn_t fn);
 /* ICU source 96 interrupt handler (ack + mask completed bits + latch). */
 void sd_irq_handler(uint32_t src);
 
-/* Enable/disable SDMA mode (PIO fallback when disabled) or ICU 96 IRQ mode. */
+/* Enable/disable SDMA mode, ICU 96 IRQ mode, or Auto-CMD12. */
 int  sd_set_dma_mode(int enable);
 int  sd_set_irq_mode(int enable);
+int  sd_set_acmd12_mode(int enable);
+
+/* Switch card (CMD6) and host controller between Default and High Speed. */
+int  sd_set_high_speed(int enable);
 
 /* Read-only card presence check (PRESENT_STATE bit 16). */
 int  sd_card_present(void);

@@ -415,12 +415,20 @@ void bt_usif3_dump_regs(struct bt_usif3_regs *out) { memset(out, 0, sizeof(*out)
 void bt_get_state(struct bt_state *out) { memset(out, 0, sizeof(*out)); }
 
 #include "fs.h"
+#include "mm.h"
 #include "sd.h"
+#include <stdlib.h>
+void *kmalloc_aligned(size_t size, size_t align) { (void)align; return malloc(size); }
+void *kmalloc_dma(size_t size, size_t align) { (void)align; return malloc(size); }
+void  kfree(void *ptr) { free(ptr); }
+void  kfree_dma(void *ptr) { free(ptr); }
 void sd_probe(struct sd_regs *out) { memset(out, 0, sizeof(*out)); }
 void sd_set_pinmux(int on) { (void)on; }
 void sd_set_vmmc(int on) { (void)on; }
 int  sd_set_dma_mode(int enable) { (void)enable; return SD_OK; }
 int  sd_set_irq_mode(int enable) { (void)enable; return SD_OK; }
+int  sd_set_acmd12_mode(int enable) { (void)enable; return SD_OK; }
+int  sd_set_high_speed(int enable) { (void)enable; return SD_OK; }
 int  sd_card_present(void) { return 1; }
 void sd_get_stats(struct sd_stats *out) { memset(out, 0, sizeof(*out)); }
 void sd_reset_stats(void) {}

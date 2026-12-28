@@ -5,6 +5,7 @@
 
 #include "sd.h"
 #include "delay.h"
+#include "mm.h"
 #include "mmio.h"
 #include "time.h"
 
@@ -69,11 +70,12 @@ static void sd_print_info(void) {
     sd_get_info(&info);
     sd_get_stats(&st);
     uint32_t mb = info.block_count >> 11;
-    klogf("[SD] init=%u mux=%u vmmc=%u v2=%u sdhc=%u width=%u dma=%u irq=%u cd=%u\n",
+    klogf("[SD] init=%u mux=%u vmmc=%u v2=%u sdhc=%u w=%u hs=%u dma=%u irq=%u ac12=%u cd=%u\n",
           (unsigned)info.initialized, (unsigned)info.pinmux_on,
           (unsigned)info.vmmc_on, (unsigned)info.is_v2,
           (unsigned)info.is_sdhc, (unsigned)info.bus_width,
-          (unsigned)info.dma_mode, (unsigned)info.irq_mode,
+          (unsigned)info.high_speed, (unsigned)info.dma_mode,
+          (unsigned)info.irq_mode, (unsigned)info.acmd12_mode,
           (unsigned)info.card_present);
     klogf("  ver=%u rca=%x clk=%u/%uHz ocr=%x blocks=%u (~%u MiB)\n",
           (unsigned)info.host_ver, (unsigned)info.rca,
@@ -159,6 +161,27 @@ int shell_cmd_sd(int argc, char *argv[]) {
         }
         int rc = sd_set_irq_mode((int)on);
         klogf("[SD] irq=%u rc=%d\n", (unsigned)on, rc);
+        return rc;
+    }
+    if (str_eq(argv[1], "hs")) {
+        uint32_t on = 0U;
+        if (argc < 3 || parse_u32_dec(argv[2], &on) != 0 || on > 1U) {
+            klogf("[SD] usage: sd hs <0|1>\n");
+            return -1;
+        }
+        int rc = sd_set_high_speed((int)on);
+        klogf("[SD] hs=%u rc=%d\n", (unsigned)on, rc);
+        sd_print_info();
+        return rc;
+    }
+    if (str_eq(argv[1], "acmd12")) {
+        uint32_t on = 0U;
+        if (argc < 3 || parse_u32_dec(argv[2], &on) != 0 || on > 1U) {
+            klogf("[SD] usage: sd acmd12 <0|1>\n");
+            return -1;
+        }
+        int rc = sd_set_acmd12_mode((int)on);
+        klogf("[SD] acmd12=%u rc=%d\n", (unsigned)on, rc);
         return rc;
     }
     if (str_eq(argv[1], "hwinit")) {
@@ -287,13 +310,41 @@ int shell_cmd_sd(int argc, char *argv[]) {
         return (match && rrc == SD_OK) ? 0 : -1;
     }
     if (str_eq(argv[1], "bench")) {
-        uint32_t blocks = 128U;
+        uint32_t blocks = 2048U;
+        uint32_t max_chunk = 128U;
+        int uncached = 0;
         if (argc >= 3 && (parse_u32_dec(argv[2], &blocks) != 0 || blocks == 0U)) {
-            klogf("[SD] usage: sd bench [blocks]\n");
+            klogf("[SD] usage: sd bench [blocks] [chunk_blk] [dma]\n");
             return -1;
         }
-        if (blocks > 4096U) {
-            blocks = 4096U;
+        if (argc >= 4 && (parse_u32_dec(argv[3], &max_chunk) != 0 || max_chunk == 0U)) {
+            klogf("[SD] usage: sd bench [blocks] [chunk_blk] [dma]\n");
+            return -1;
+        }
+        if (argc >= 5 && str_eq(argv[4], "dma")) {
+            uncached = 1;
+        }
+        if (blocks > 16384U) {
+            blocks = 16384U;
+        }
+        if (max_chunk > 512U) {
+            max_chunk = 512U;
+        }
+        uint8_t *buf = s_sd_bench;
+        int dyn = 0;
+        if (max_chunk > 8U) {
+            uint32_t bytes = max_chunk * SD_BLOCK_SIZE;
+            void *p = uncached ? kmalloc_dma(bytes, 32U)
+                               : kmalloc_aligned(bytes, 32U);
+            if (p != NULL) {
+                buf = (uint8_t *)p;
+                dyn = 1;
+            } else {
+                max_chunk = 8U;
+                uncached = 0;
+            }
+        } else {
+            uncached = 0;
         }
         struct sd_info info;
         sd_get_info(&info);
@@ -302,26 +353,42 @@ int shell_cmd_sd(int argc, char *argv[]) {
         uint32_t t0 = uptime_ms();
         uint32_t left = blocks;
         uint32_t lba = 0U;
+        int rc = SD_OK;
         while (left > 0U) {
-            uint32_t chunk = (left > 8U) ? 8U : left;
-            int rc = sd_read_blocks(lba, chunk, s_sd_bench);
+            uint32_t chunk = (left > max_chunk) ? max_chunk : left;
+            rc = sd_read_blocks(lba, chunk, buf);
             if (rc != SD_OK) {
                 klogf("[SD] bench read lba=%u rc=%d\n", (unsigned)lba, rc);
-                return rc;
+                break;
             }
             lba += chunk;
             left -= chunk;
         }
         uint32_t dt = uptime_ms() - t0;
         sd_get_stats(&after);
+        if (dyn) {
+            if (uncached) {
+                kfree_dma(buf);
+            } else {
+                kfree(buf);
+            }
+        }
+        if (rc != SD_OK) {
+            return rc;
+        }
         uint32_t kb = blocks >> 1;
         uint32_t kbps = (dt > 0U) ? ((kb * 1000U) / dt) : 0U;
-        klogf("[SD] bench %u blk (%u KiB) in %ums -> %u KiB/s (dma=%u irq=%u dirqs=%u)\n",
-              (unsigned)blocks, (unsigned)kb, (unsigned)dt, (unsigned)kbps,
+        klogf("[SD] bench %u blk (%u KiB) ch=%u %s in %ums -> %u KiB/s\n",
+              (unsigned)blocks, (unsigned)kb, (unsigned)max_chunk,
+              uncached ? "uncached" : "cached",
+              (unsigned)dt, (unsigned)kbps);
+        klogf("  hs=%u clk=%uHz dma=%u irq=%u ac12=%u dirqs=%u\n",
+              (unsigned)info.high_speed, (unsigned)info.cur_clk_hz,
               (unsigned)info.dma_mode, (unsigned)info.irq_mode,
+              (unsigned)info.acmd12_mode,
               (unsigned)(after.irq_hits - before.irq_hits));
         return 0;
     }
-    klogf("[SD] usage: sd [status|probe|detect|mux|vmmc|afe|dma|irq|hwinit|init|off|clk|width|cmd|read|mbr|wrtest|bench]\n");
+    klogf("[SD] usage: sd [status|probe|detect|mux|vmmc|afe|dma|irq|hs|acmd12|hwinit|init|off|clk|width|cmd|read|mbr|wrtest|bench]\n");
     return -1;
 }

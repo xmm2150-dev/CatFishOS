@@ -19,7 +19,7 @@ Working on real hardware (`ram-boot`):
 
 Known issues / unfinished:
 - USB logging still hits a 64-byte cut / `EP 0x81` `EPIPE` loop on boot in some runs.
-- microSD / SDMMC1 (`CONFIG_SD=1`, SDHCI at `0xE1400000`) works at 4-bit / 24 MHz with PIO, SDMA (`6400 KiB/s`), ICU 96 IRQ mode, and FatFs R0.16 (FAT16/32 + exFAT read/write verified on a 64 GiB card); card detect debounce and UI integration are not implemented yet.
+- microSD / SDMMC1 (`CONFIG_SD=1`, SDHCI at `0xE1400000`) works at 4-bit / 48 MHz High Speed with PIO, zero-copy SDMA (`22260 KiB/s` raw read), Auto-CMD12, ICU 96 IRQ mode, and FatFs R0.16 (FAT16/32 + exFAT verified on a 64 GiB card at `18285 KiB/s` read / `9142 KiB/s` write); card detect debounce and UI integration are not implemented yet.
 - Bluetooth (`CONFIG_BT=1`, CSR8810 over USIF3) is experimental and silent over the air.
 - Cellular modem / GSM / EDGE (SIM, voice calls, SMS, mobile data) is not implemented.
 - Camera, sensors (proximity/accelerometer), and vibrator motor are not implemented.

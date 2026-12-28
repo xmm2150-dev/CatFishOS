@@ -4,7 +4,9 @@
 #include "shell_priv.h"
 
 #include "fs.h"
+#include "mm.h"
 #include "sd.h"
+#include "time.h"
 
 #include <stddef.h>
 
@@ -34,7 +36,12 @@ static int fs_do_mount(void) {
             return irc;
         }
         (void)sd_set_bus_width(4U);
-        (void)sd_set_clk_hz(24000000U);
+        (void)sd_set_dma_mode(1);
+        (void)sd_set_acmd12_mode(1);
+        (void)sd_set_irq_mode(1);
+        if (sd_set_high_speed(1) != SD_OK) {
+            (void)sd_set_clk_hz(24000000U);
+        }
         sd_get_info(&si);
     }
     s_sd_dev.block_count = si.block_count;
@@ -248,6 +255,53 @@ int shell_cmd_fs(int argc, char *argv[]) {
               ok, (unsigned)got, rrc);
         return (ok && rrc == FS_OK) ? 0 : -1;
     }
-    klogf("[FS] usage: fs [mount|unmount|info|ls [p]|cat <p> [n]|hexdump <p> [n]|write <p> <t>|append <p> <t>|mkdir <p>|rm <p>|selftest]\n");
+    if (str_eq(argv[1], "bench")) {
+        static const char path[] = "catfish_bench.bin";
+        uint32_t kib = 256U;
+        if (argc >= 3 && (parse_u32_dec(argv[2], &kib) != 0 || kib == 0U)) {
+            klogf("[FS] usage: fs bench [kib]\n");
+            return -1;
+        }
+        if (kib > 2048U) {
+            kib = 2048U;
+        }
+        uint32_t bytes = kib * 1024U;
+        uint8_t *buf = (uint8_t *)kmalloc_aligned(bytes, 32U);
+        if (buf == NULL) {
+            klogf("[FS] bench alloc %u KiB failed\n", (unsigned)kib);
+            return -1;
+        }
+        for (uint32_t i = 0U; i < bytes; i++) {
+            buf[i] = (uint8_t)((i * 13U + 7U) & 0xFFU);
+        }
+        uint32_t t0 = uptime_ms();
+        int wrc = fs_write(path, buf, bytes, 0);
+        uint32_t wdt = uptime_ms() - t0;
+        if (wrc != FS_OK) {
+            kfree(buf);
+            klogf("[FS] bench write rc=%d fr=%d\n", wrc, fs_last_err());
+            return wrc;
+        }
+        buf[0] ^= 0xFFU;
+        uint32_t got = 0U;
+        t0 = uptime_ms();
+        int rrc = fs_read(path, 0U, buf, bytes, &got);
+        uint32_t rdt = uptime_ms() - t0;
+        int ok = (rrc == FS_OK && got == bytes);
+        for (uint32_t i = 0U; ok && i < bytes; i++) {
+            if (buf[i] != (uint8_t)((i * 13U + 7U) & 0xFFU)) {
+                ok = 0;
+            }
+        }
+        kfree(buf);
+        int urc = fs_unlink(path);
+        uint32_t wkbps = (wdt > 0U) ? ((kib * 1000U) / wdt) : 0U;
+        uint32_t rkbps = (rdt > 0U) ? ((kib * 1000U) / rdt) : 0U;
+        klogf("[FS] bench %u KiB: wr=%ums (%u KiB/s) rd=%ums (%u KiB/s) ok=%d rm=%d\n",
+              (unsigned)kib, (unsigned)wdt, (unsigned)wkbps,
+              (unsigned)rdt, (unsigned)rkbps, ok, urc);
+        return (ok && urc == FS_OK) ? 0 : -1;
+    }
+    klogf("[FS] usage: fs [mount|unmount|info|ls [p]|cat <p> [n]|hexdump <p> [n]|write <p> <t>|append <p> <t>|mkdir <p>|rm <p>|selftest|bench [kib]]\n");
     return -1;
 }

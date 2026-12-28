@@ -75,6 +75,7 @@ struct tcp_ctx {
     uint32_t snd_nxt;
     uint32_t rcv_nxt;
     uint32_t last_tx_ms;
+    uint16_t peer_wnd;
     uint16_t tx_len;
     uint8_t  tx_buf[NET_TCP_TX_SIZE];
     uint16_t rx_head;
@@ -86,11 +87,13 @@ static struct net_state  s_st;
 static struct arp_entry  s_arp[NET_ARP_CACHE_SIZE];
 static uint32_t          s_arp_next_slot;
 static uint8_t           s_arp_pend_valid;
+static uint8_t           s_arp_pend_retries;
 static uint32_t          s_arp_pend_ip;
 static uint16_t          s_arp_pend_len;
 static uint32_t          s_arp_pend_ms;
 static uint8_t           s_arp_pend_buf[NET_MAX_IP_PKT];
 static uint8_t           s_tx_ip_buf[NET_MAX_IP_PKT];
+static uint8_t           s_tx_l4_buf[NET_MAX_IP_PKT - 20U];
 static uint16_t          s_ip_id;
 static uint16_t          s_port_ctr;
 static uint32_t          s_xid_ctr = 0x43415401U;
@@ -400,6 +403,7 @@ static int ip4_send_raw(uint32_t src_ip, uint32_t dst_ip, uint8_t proto,
     s_arp_pend_ip = nh;
     s_arp_pend_len = total;
     s_arp_pend_ms = now_ms;
+    s_arp_pend_retries = 0U;
     s_arp_pend_valid = 1U;
     static const uint8_t zero_mac[6] = { 0U };
     return send_arp_pkt(1U, k_bcast_mac, s_st.ip, zero_mac, nh);
@@ -412,7 +416,7 @@ static int udp_send(uint32_t src_ip, uint16_t sport, uint32_t dst_ip, uint16_t d
     if ((uint32_t)len + 8U + 20U > NET_MAX_IP_PKT) {
         return NET_ERR_INVAL;
     }
-    uint8_t udp[NET_MAX_IP_PKT - 20U];
+    uint8_t *udp = s_tx_l4_buf;
     uint16_t ulen = (uint16_t)(8U + len);
     put_be16(udp + 0U, sport);
     put_be16(udp + 2U, dport);
@@ -448,10 +452,10 @@ static void handle_icmp_rx(uint32_t src_ip, uint32_t dst_ip, uint8_t ttl,
     uint8_t code = p[1];
 
     if (type == 8U && code == 0U && s_st.ip != 0U && dst_ip == s_st.ip) {
-        uint8_t reply[NET_MAX_IP_PKT - 20U];
-        if (len > sizeof(reply)) {
+        if (len > sizeof(s_tx_l4_buf)) {
             return;
         }
+        uint8_t *reply = s_tx_l4_buf;
         net_copy(reply, p, len);
         reply[0] = 0U; /* Echo Reply */
         put_be16(reply + 2U, 0U);
@@ -640,6 +644,9 @@ static void handle_dhcp_rx(const uint8_t *p, uint16_t len, uint32_t now_ms) {
         s_st.dhcp_state = NET_DHCP_REQUEST;
         (void)dhcp_send_msg(3U, yiaddr, server_id, now_ms);
     } else if (s_st.dhcp_state == NET_DHCP_REQUEST && msg_type == 5U && yiaddr != 0U) {
+        if (s_dhcp.server_id != 0U && server_id != 0U && server_id != s_dhcp.server_id) {
+            return;
+        }
         s_st.ip = yiaddr;
         s_st.mask = (mask != 0U) ? mask : s_dhcp.offered_mask;
         s_st.gw = (gw != 0U) ? gw : s_dhcp.offered_gw;
@@ -819,7 +826,7 @@ static int tcp_send_seg(uint8_t flags, const uint8_t *opts, uint16_t opt_len,
     if ((uint32_t)total + 20U > NET_MAX_IP_PKT || (opt_len & 3U) != 0U) {
         return NET_ERR_INVAL;
     }
-    uint8_t seg[NET_MAX_IP_PKT - 20U];
+    uint8_t *seg = s_tx_l4_buf;
     put_be16(seg + 0U, s_tcp.local_port);
     put_be16(seg + 2U, s_tcp.remote_port);
     put_be32(seg + 4U, seq);
@@ -892,6 +899,9 @@ int net_tcp_send(const uint8_t *data, uint16_t len, uint32_t now_ms) {
     if (len > NET_TCP_TX_SIZE) {
         len = NET_TCP_TX_SIZE;
     }
+    if (s_tcp.peer_wnd > 0U && len > s_tcp.peer_wnd) {
+        len = s_tcp.peer_wnd;
+    }
     net_copy(s_tcp.tx_buf, data, len);
     s_tcp.tx_len = len;
     s_tcp.retries = 0U;
@@ -958,6 +968,7 @@ static void handle_tcp_rx(uint32_t src_ip, const uint8_t *p, uint16_t len, uint3
     uint32_t seq = get_be32(p + 4U);
     uint32_t ack = get_be32(p + 8U);
     uint8_t flags = p[13];
+    s_tcp.peer_wnd = get_be16(p + 14U);
     const uint8_t *payld = p + hdr_len;
     uint16_t plen = (uint16_t)(len - hdr_len);
 
@@ -1059,6 +1070,9 @@ static void handle_udp_rx(uint32_t src_ip, uint32_t dst_ip,
     if (dport == NET_DHCP_CLIENT_PORT) {
         handle_dhcp_rx(p + 8U, (uint16_t)(ulen - 8U), now_ms);
     } else if (s_dns.active && dport == s_dns.sport) {
+        if (s_dns.server_ip != 0U && src_ip != s_dns.server_ip) {
+            return;
+        }
         handle_dns_rx(p + 8U, (uint16_t)(ulen - 8U));
     }
 }
@@ -1175,9 +1189,15 @@ void net_tick(uint32_t now_ms) {
     s_last_now_ms = now_ms;
 
     if (s_arp_pend_valid && (uint32_t)(now_ms - s_arp_pend_ms) >= 100U) {
-        s_arp_pend_ms = now_ms;
-        static const uint8_t zero_mac[6] = { 0U };
-        (void)send_arp_pkt(1U, k_bcast_mac, s_st.ip, zero_mac, s_arp_pend_ip);
+        if (s_arp_pend_retries >= 5U) {
+            s_arp_pend_valid = 0U;
+            s_arp_pend_retries = 0U;
+        } else {
+            s_arp_pend_retries++;
+            s_arp_pend_ms = now_ms;
+            static const uint8_t zero_mac[6] = { 0U };
+            (void)send_arp_pkt(1U, k_bcast_mac, s_st.ip, zero_mac, s_arp_pend_ip);
+        }
     }
 
     if ((s_st.dhcp_state == NET_DHCP_DISCOVER || s_st.dhcp_state == NET_DHCP_REQUEST) &&

@@ -103,6 +103,7 @@ static void svc_save_cred(const char *ssid, const char *pass, uint8_t has_pass) 
     if (slen == 0U) {
         return;
     }
+    uint32_t flags = irq_save();
     int slot = -1;
     for (uint32_t i = 0U; i < WIFI_SVC_MAX_SAVED; i++) {
         if (s_saved[i].used && svc_str_eq(s_saved[i].ssid, ssid)) {
@@ -126,6 +127,7 @@ static void svc_save_cred(const char *ssid, const char *pass, uint8_t has_pass) 
     } else {
         s_saved[slot].pass[0] = '\0';
     }
+    irq_restore(flags);
 }
 
 static const struct wifi_saved_cred *svc_find_cred(const char *ssid) {
@@ -508,14 +510,20 @@ static void svc_do_http(const char *host, const char *path) {
         return;
     }
 
-    static char req[256];
+    static char req[512];
     size_t pos = 0U;
     req[0] = '\0';
     pos = append_str(req, sizeof(req), pos, "GET ");
     pos = append_str(req, sizeof(req), pos, (path != NULL && path[0] != '\0') ? path : "/");
     pos = append_str(req, sizeof(req), pos, " HTTP/1.0\r\nHost: ");
     pos = append_str(req, sizeof(req), pos, host);
-    pos = append_str(req, sizeof(req), pos, "\r\nUser-Agent: CatFishOS/0.2\r\nConnection: close\r\n\r\n");
+    pos = append_str(req, sizeof(req), pos, "\r\nUser-Agent: CatFishOS\r\nConnection: close\r\n\r\n");
+    if (pos + 1U >= sizeof(req)) {
+        klogf("[NET] http request too long\n");
+        net_tcp_close(uptime_ms());
+        svc_net_active_end();
+        return;
+    }
 
     rc = net_tcp_send((const uint8_t *)req, (uint16_t)pos, uptime_ms());
     if (rc <= 0) {
@@ -594,11 +602,16 @@ static void svc_do_boot(uint32_t mode) {
           (unsigned)d.r1c284,
           (unsigned)d.int0400, (unsigned)d.int0404, (unsigned)d.int0408,
           (unsigned)d.c450, (unsigned)d.hi_app, (unsigned)d.hi_end, (unsigned)d.bmi_rx_fb);
-    klogf("[WIFI] ready blk=%x clk=%u mac=%x:%x:%x:%x:%x:%x\n",
-          (unsigned)d.hi_blk_sz, (unsigned)d.hi_refclk,
-          (unsigned)st.mac_addr[0], (unsigned)st.mac_addr[1],
-          (unsigned)st.mac_addr[2], (unsigned)st.mac_addr[3],
-          (unsigned)st.mac_addr[4], (unsigned)st.mac_addr[5]);
+    if (rc == WIFI_OK) {
+        klogf("[WIFI] ready blk=%x clk=%u mac=%x:%x:%x:%x:%x:%x\n",
+              (unsigned)d.hi_blk_sz, (unsigned)d.hi_refclk,
+              (unsigned)st.mac_addr[0], (unsigned)st.mac_addr[1],
+              (unsigned)st.mac_addr[2], (unsigned)st.mac_addr[3],
+              (unsigned)st.mac_addr[4], (unsigned)st.mac_addr[5]);
+    } else {
+        klogf("[WIFI] boot failed rc=%d stage=%u detail=%x\n",
+              rc, (unsigned)d.stage, (unsigned)d.detail);
+    }
     s_prev_link_state = st.link_state;
 }
 

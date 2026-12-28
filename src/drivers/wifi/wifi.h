@@ -190,7 +190,9 @@ typedef void (*wifi_eth_rx_cb_t)(const uint8_t src[ATH6KL_ETH_ALEN],
                                  uint16_t len,
                                  void *ctx);
 void wifi_set_eth_rx_cb(wifi_eth_rx_cb_t cb, void *ctx);
+#ifdef CATFISHOS_HOST_TEST
 void wifi_wpa_set_snonce_override(const uint8_t *snonce32);
+#endif
 int wifi_set_passphrase(const char *ssid, const char *passphrase);
 int wifi_connect_open(const char *ssid, uint16_t freq_mhz);
 int wifi_connect_wpa2_psk(const char *ssid, uint16_t freq_mhz);

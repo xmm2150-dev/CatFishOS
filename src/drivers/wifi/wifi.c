@@ -59,8 +59,10 @@ static uint8_t  s_tx_buf[WIFI_MAX_MBOX_IO];
 static uint8_t  s_rx_buf[WIFI_MAX_MBOX_IO];
 static uint8_t  s_eapol_buf[WIFI_MAX_EAPOL_FRAME];
 static uint8_t  s_eapol_unwrapped[256];
+#ifdef CATFISHOS_HOST_TEST
 static uint8_t  s_snonce_override[WIFI_WPA_NONCE_LEN];
 static uint8_t  s_snonce_override_set;
+#endif
 static uint8_t  s_pstream_be_created;
 static uint32_t s_snonce_ctr;
 
@@ -172,7 +174,9 @@ int wifi_init(const struct wifi_ops *ops) {
     wifi_zero(&s_wpa, sizeof(s_wpa));
     /* Preserve s_eth_rx_cb/s_eth_rx_ctx across driver re-init (e.g. wifi_ar6k_boot_fw());
      * upper layers detach explicitly with wifi_set_eth_rx_cb(NULL, NULL). */
+#ifdef CATFISHOS_HOST_TEST
     s_snonce_override_set = 0U;
+#endif
     s_pstream_be_created = 0U;
 
     if (ops != NULL) {
@@ -1194,6 +1198,7 @@ void wifi_set_eth_rx_cb(wifi_eth_rx_cb_t cb, void *ctx) {
     s_eth_rx_ctx = ctx;
 }
 
+#ifdef CATFISHOS_HOST_TEST
 void wifi_wpa_set_snonce_override(const uint8_t *snonce32) {
     if (snonce32 == NULL) {
         s_snonce_override_set = 0U;
@@ -1203,12 +1208,15 @@ void wifi_wpa_set_snonce_override(const uint8_t *snonce32) {
         s_snonce_override_set = 1U;
     }
 }
+#endif
 
 static void generate_snonce(uint8_t out[WIFI_WPA_NONCE_LEN]) {
+#ifdef CATFISHOS_HOST_TEST
     if (s_snonce_override_set != 0U) {
         wifi_copy(out, s_snonce_override, WIFI_WPA_NONCE_LEN);
         return;
     }
+#endif
     uint8_t seed[ATH6KL_ETH_ALEN + ATH6KL_ETH_ALEN + WIFI_WPA_NONCE_LEN + 8U];
     wifi_copy(seed + 0U, s_st.mac_addr, ATH6KL_ETH_ALEN);
     wifi_copy(seed + 6U, s_st.conn_bssid, ATH6KL_ETH_ALEN);
@@ -1339,6 +1347,14 @@ static int install_gtk_key(uint8_t gtk_id, const uint8_t *gtk, uint8_t gtk_len,
                                gtk, gtk_len, rsc, zero_mac);
 }
 
+static int wifi_ct_eq(const uint8_t *a, const uint8_t *b, size_t n) {
+    uint8_t diff = 0U;
+    for (size_t i = 0U; i < n; i++) {
+        diff |= (uint8_t)(a[i] ^ b[i]);
+    }
+    return (diff == 0U) ? 1 : 0;
+}
+
 static int verify_eapol_mic(uint8_t *frame, uint32_t frame_len, const uint8_t kck[16]) {
     uint8_t rx_mic[16];
     wifi_copy(rx_mic, frame + 81U, 16U);
@@ -1346,7 +1362,7 @@ static int verify_eapol_mic(uint8_t *frame, uint32_t frame_len, const uint8_t kc
     uint8_t calc[WIFI_WPA_SHA1_LEN];
     wifi_hmac_sha1(kck, 16U, frame, frame_len, calc);
     wifi_copy(frame + 81U, rx_mic, 16U);
-    return wifi_mem_eq(rx_mic, calc, 16U);
+    return wifi_ct_eq(rx_mic, calc, 16U);
 }
 
 static void handle_eapol_rx(const uint8_t src_mac[ATH6KL_ETH_ALEN],
@@ -1485,13 +1501,22 @@ static void handle_eapol_rx(const uint8_t src_mac[ATH6KL_ETH_ALEN],
         s_st.eapol_tx_count++;
 
         static const uint8_t zero_rsc[8] = { 0U };
-        if (wifi_add_cipher_key(0U, WMI_CRYPT_AES, WMI_KEY_USAGE_PAIRWISE,
-                                s_wpa.ptk + 32U, 16U, zero_rsc,
-                                s_st.conn_bssid) == WIFI_OK) {
+        int ptk_rc = wifi_add_cipher_key(0U, WMI_CRYPT_AES, WMI_KEY_USAGE_PAIRWISE,
+                                         s_wpa.ptk + 32U, 16U, zero_rsc,
+                                         s_st.conn_bssid);
+        if (ptk_rc == WIFI_OK) {
             s_st.key_ptk_ok = 1U;
         }
-        if (has_gtk != 0U && install_gtk_key(gtk_id, gtk, gtk_len, rsc) == WIFI_OK) {
-            s_st.key_gtk_ok = 1U;
+        int gtk_rc = WIFI_OK;
+        if (has_gtk != 0U) {
+            gtk_rc = install_gtk_key(gtk_id, gtk, gtk_len, rsc);
+            if (gtk_rc == WIFI_OK) {
+                s_st.key_gtk_ok = 1U;
+            }
+        }
+        if (ptk_rc != WIFI_OK || gtk_rc != WIFI_OK) {
+            s_st.eapol_state = WIFI_EAPOL_ERR;
+            return;
         }
         s_st.assoc_ok = 1U;
         s_st.eapol_state = WIFI_EAPOL_DONE;
@@ -1540,11 +1565,15 @@ static void handle_eapol_rx(const uint8_t src_mac[ATH6KL_ETH_ALEN],
         wifi_copy(g2 + 81U, mic, 16U);
 
         if (wifi_send_eth_frame(s_st.conn_bssid, WMI_ETH_P_EAPOL,
-                                g2, (uint16_t)sizeof(g2)) == WIFI_OK) {
-            s_st.eapol_tx_count++;
+                                g2, (uint16_t)sizeof(g2)) != WIFI_OK) {
+            s_st.eapol_state = WIFI_EAPOL_ERR;
+            return;
         }
+        s_st.eapol_tx_count++;
         if (install_gtk_key(gtk_id, gtk, gtk_len, rsc) == WIFI_OK) {
             s_st.key_gtk_ok = 1U;
+        } else {
+            s_st.eapol_state = WIFI_EAPOL_ERR;
         }
     }
 }

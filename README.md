@@ -19,7 +19,13 @@ Working on real hardware (`ram-boot`):
 
 Known issues / unfinished:
 - USB logging still hits a 64-byte cut / `EP 0x81` `EPIPE` loop on boot in some runs.
+- microSD / SDMMC1 (`CONFIG_SD=1`, SDHCI at `0xE1400000`) works in PIO mode at 4-bit / 24 MHz (init, MBR, read, write/verify); IRQ, DMA, card detect, and a filesystem (FAT/exFAT) are not implemented yet.
 - Bluetooth (`CONFIG_BT=1`, CSR8810 over USIF3) is experimental and silent over the air.
+- Cellular modem / GSM / EDGE (SIM, voice calls, SMS, mobile data) is not implemented.
+- Camera, sensors (proximity/accelerometer), and vibrator motor are not implemented.
+- No writable filesystem or persistent user storage (OneNAND access is strictly read-only).
+- LCD DBI readback returns `0,0,0,0`.
+- Live hardware checks still pending: FM radio sensitivity re-test, PMU ADC channels and charging, UI visual pass, and sleep/wake IRQ-storm soak tests.
 - Proprietary firmware blobs (`audio_dsp_v3`, `fmr_fw`, `wifi_fw`, BT PSKeys) are not included in this repository. They live in an untracked `vendor/` directory; the `Makefile` checks for them with `$(wildcard ...)`.
 
 ## Build and run

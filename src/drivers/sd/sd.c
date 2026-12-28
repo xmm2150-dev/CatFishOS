@@ -1,0 +1,815 @@
+/*
+ * sd.c - Standard SDHCI host controller driver (SDMMC1 @ 0xE1400000).
+ *
+ * Uses PIO transfers first for safe bring-up without D-cache DMA hazards.
+ * Follows CatFishOS driver isolation: no kernel, UI, or net headers, no
+ * floating point, and no 64-bit division.
+ */
+#include "sd.h"
+
+#include "delay.h"
+#include "mmio.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* Standard SDHCI register offsets from SDMMC_BASE (0xE1400000). */
+#define SDHCI_DMA_ADDR        0x00U
+#define SDHCI_BLK_SIZE        0x04U
+#define SDHCI_BLK_COUNT       0x06U
+#define SDHCI_ARGUMENT        0x08U
+#define SDHCI_XFER_MODE       0x0CU
+#define SDHCI_COMMAND         0x0EU
+#define SDHCI_RESPONSE0       0x10U
+#define SDHCI_BUFFER          0x20U
+#define SDHCI_PRESENT_STATE   0x24U
+#define SDHCI_HOST_CONTROL    0x28U
+#define SDHCI_POWER_CONTROL   0x29U
+#define SDHCI_CLOCK_CONTROL   0x2CU
+#define SDHCI_TIMEOUT_CONTROL 0x2EU
+#define SDHCI_SW_RESET        0x2FU
+#define SDHCI_INT_STATUS      0x30U
+#define SDHCI_INT_ENABLE      0x34U
+#define SDHCI_SIGNAL_ENABLE   0x38U
+#define SDHCI_CAPABILITIES    0x40U
+#define SDHCI_CAPABILITIES_1  0x44U
+#define SDHCI_SLOT_INT_STAT   0xFCU
+#define SDHCI_HOST_VERSION    0xFEU
+
+/* PRESENT_STATE bits */
+#define SDHCI_CMD_INHIBIT     (1U << 0)
+#define SDHCI_DAT_INHIBIT     (1U << 1)
+#define SDHCI_SPACE_AVAILABLE (1U << 10)
+#define SDHCI_DATA_AVAILABLE  (1U << 11)
+#define SDHCI_CARD_PRESENT    (1U << 16)
+#define SDHCI_CARD_STABLE     (1U << 17)
+
+/* HOST_CONTROL / POWER_CONTROL bits */
+#define SDHCI_CTRL_4BITBUS    (1U << 1)
+#define SDHCI_CTRL_HISPD      (1U << 2)
+#define SDHCI_CTRL_DMA_MASK   0x18U
+#define SDHCI_POWER_ON        0x01U
+#define SDHCI_POWER_300       0x0CU
+#define SDHCI_POWER_330       0x0EU
+
+/* CLOCK_CONTROL bits */
+#define SDHCI_CLK_INT_EN      (1U << 0)
+#define SDHCI_CLK_INT_STABLE  (1U << 1)
+#define SDHCI_CLK_SD_EN       (1U << 2)
+#define SDHCI_CLK_DIV_SHIFT   8U
+#define SDHCI_CLK_DIV_HI_SH   6U
+
+/* SW_RESET bits */
+#define SDHCI_RESET_ALL       0x01U
+#define SDHCI_RESET_CMD       0x02U
+#define SDHCI_RESET_DAT       0x04U
+
+/* XFER_MODE bits */
+#define SDHCI_TRNS_BLK_CNT_EN (1U << 1)
+#define SDHCI_TRNS_READ       (1U << 4)
+#define SDHCI_TRNS_MULTI      (1U << 5)
+
+/* COMMAND bits */
+#define SDHCI_CMD_RESP_NONE   0x00U
+#define SDHCI_CMD_RESP_LONG   0x01U
+#define SDHCI_CMD_RESP_SHORT  0x02U
+#define SDHCI_CMD_RESP_BUSY   0x03U
+#define SDHCI_CMD_CRC         0x08U
+#define SDHCI_CMD_INDEX       0x10U
+#define SDHCI_CMD_DATA        0x20U
+
+/* INT_STATUS bits */
+#define SDHCI_INT_RESPONSE    (1U << 0)
+#define SDHCI_INT_DATA_END    (1U << 1)
+#define SDHCI_INT_SPACE_AVAIL (1U << 4)
+#define SDHCI_INT_DATA_AVAIL  (1U << 5)
+#define SDHCI_INT_ERROR       (1U << 15)
+#define SDHCI_INT_TIMEOUT     (1U << 16)
+#define SDHCI_INT_CRC         (1U << 17)
+#define SDHCI_INT_END_BIT     (1U << 18)
+#define SDHCI_INT_INDEX       (1U << 19)
+#define SDHCI_INT_DATA_TMO    (1U << 20)
+#define SDHCI_INT_DATA_CRC    (1U << 21)
+#define SDHCI_INT_DATA_ENDBIT (1U << 22)
+#define SDHCI_INT_ERR_MASK    0xFFFF8000U
+#define SDHCI_INT_ENABLE_PIO  0x177F00FFU
+
+/* CAPABILITIES fields */
+#define SDHCI_CAP_CLK_SHIFT   8U
+#define SDHCI_CAP_CLK_MASK    0x3FU
+#define SDHCI_CAP_CLK_V3_MASK 0xFFU
+
+/* SD commands */
+#define SD_CMD_GO_IDLE        0U
+#define SD_CMD_ALL_SEND_CID   2U
+#define SD_CMD_SEND_REL_ADDR  3U
+#define SD_CMD_SELECT_CARD    7U
+#define SD_CMD_SEND_IF_COND   8U
+#define SD_CMD_SEND_CSD       9U
+#define SD_CMD_STOP_TRANS     12U
+#define SD_CMD_SET_BLOCKLEN   16U
+#define SD_CMD_READ_SINGLE    17U
+#define SD_CMD_READ_MULTI     18U
+#define SD_CMD_WRITE_SINGLE   24U
+#define SD_CMD_WRITE_MULTI    25U
+#define SD_CMD_APP_CMD        55U
+#define SD_ACMD_SET_BUS_WIDTH 6U
+#define SD_ACMD_SEND_OP_COND  41U
+
+#define SD_OCR_HCS            (1U << 30)
+#define SD_OCR_BUSY           (1U << 31)
+#define SD_OCR_32_33_34       0x00FF8000U
+
+#define SD_SPIN_RESET         100000U
+#define SD_SPIN_CLK           100000U
+#define SD_SPIN_CMD           200000U
+#define SD_SPIN_DATA          500000U
+#define SD_ACMD41_RETRIES     1000U
+
+/* Stock SCU/PMU offsets inspected by sd_probe() */
+#define SD_SCU_10B8           (SCU_BASE + 0x10B8U)
+#define SD_SCU_10BC           (SCU_BASE + 0x10BCU)
+#define SD_SCU_10C0           (SCU_BASE + 0x10C0U)
+#define SD_SCU_10C4           (SCU_BASE + 0x10C4U)
+#define SD_SCU_20A8           (SCU_BASE + 0x20A8U)
+#define SD_PMU_AFE_220        (PMU_AFE_BASE + 0x220U)
+/* Stock sub_401CFAC4 -> pmu_afe_ctrl(9, 12, on) -> sub_4009F6BC/sub_4009F5F4:
+ *   bits [15:14] = 0b11 (0xC000, volt index 11 from 12)
+ *   bits [17:16] = 0b11 (0x30000, mode 2 = ON) or 0b00 (OFF).
+ */
+#define SD_AFE_VMMC_MASK      0x0003C000U
+#define SD_AFE_VMMC_ON        0x0003C000U
+
+static struct sd_info s_sd;
+static uint32_t s_saved_pcl_11_16[6];
+static uint32_t s_saved_pcl_63;
+static uint8_t  s_pcl_saved;
+
+static inline uint32_t sd_rd32(uint32_t off) {
+    return rd32(SDMMC_BASE + off);
+}
+
+static inline void sd_wr32(uint32_t off, uint32_t val) {
+    wr32(SDMMC_BASE + off, val);
+}
+
+static inline uint16_t sd_rd16(uint32_t off) {
+    uint32_t w = rd32(SDMMC_BASE + (off & ~3U));
+    return (uint16_t)((w >> ((off & 2U) * 8U)) & 0xFFFFU);
+}
+
+static inline void sd_wr16(uint32_t off, uint16_t val) {
+    uint32_t addr = SDMMC_BASE + (off & ~3U);
+    uint32_t sh = (off & 2U) * 8U;
+    uint32_t w = rd32(addr);
+    w = (w & ~(0xFFFFU << sh)) | ((uint32_t)val << sh);
+    wr32(addr, w);
+}
+
+static inline uint8_t sd_rd8(uint32_t off) {
+    uint32_t w = rd32(SDMMC_BASE + (off & ~3U));
+    return (uint8_t)((w >> ((off & 3U) * 8U)) & 0xFFU);
+}
+
+static inline void sd_wr8(uint32_t off, uint8_t val) {
+    uint32_t addr = SDMMC_BASE + (off & ~3U);
+    uint32_t sh = (off & 3U) * 8U;
+    uint32_t w = rd32(addr);
+    w = (w & ~(0xFFU << sh)) | ((uint32_t)val << sh);
+    wr32(addr, w);
+}
+
+static void sd_zero(void *dst, size_t n) {
+    uint8_t *p = (uint8_t *)dst;
+    for (size_t i = 0U; i < n; i++) {
+        p[i] = 0U;
+    }
+}
+
+static uint32_t get_le32_u(const uint8_t *p) {
+    return (uint32_t)p[0] |
+           ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static void put_le32_u(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)((v >> 8) & 0xFFU);
+    p[2] = (uint8_t)((v >> 16) & 0xFFU);
+    p[3] = (uint8_t)((v >> 24) & 0xFFU);
+}
+
+static int sd_reset_mask(uint8_t mask) {
+    sd_wr8(SDHCI_SW_RESET, mask);
+    for (uint32_t i = 0U; i < SD_SPIN_RESET; i++) {
+        if ((sd_rd8(SDHCI_SW_RESET) & mask) == 0U) {
+            return SD_OK;
+        }
+        platform_udelay(1U);
+    }
+    return SD_ERR_RESET;
+}
+
+static uint32_t sd_detect_base_clk(void) {
+    uint32_t cap = sd_rd32(SDHCI_CAPABILITIES);
+    uint8_t ver = (uint8_t)(sd_rd16(SDHCI_HOST_VERSION) & 0xFFU);
+    uint32_t mask = (ver >= 2U) ? SDHCI_CAP_CLK_V3_MASK : SDHCI_CAP_CLK_MASK;
+    uint32_t mhz = (cap >> SDHCI_CAP_CLK_SHIFT) & mask;
+    if (mhz == 0U) {
+        return SD_BASE_CLK_FALLBACK;
+    }
+    return mhz * 1000000U;
+}
+
+static uint32_t sd_parse_csd_blocks(const uint32_t csd[4]) {
+    /*
+     * SDHCI strips the trailing CRC7 byte from R2 responses and shifts
+     * bits [127:8] down into [119:0]:
+     *   csd[3] holds CSD[127:96] shifted right by 8 -> CSD[127:126] at [23:22].
+     */
+    uint32_t csd_ver = (csd[3] >> 22) & 0x3U;
+    if (csd_ver == 1U) {
+        /* CSD v2.0 (SDHC/SDXC): C_SIZE is 22 bits at CSD[69:48] -> csd[1][29:8]. */
+        uint32_t c_size = (csd[1] >> 8) & 0x003FFFFFU;
+        /* Total 512B blocks = (c_size + 1) * 1024 */
+        if (c_size >= 0x3FFFFFU) {
+            return 0xFFFFFFFFU;
+        }
+        return (c_size + 1U) << 10;
+    }
+    /* CSD v1.0 (SDSC): compute capacity without 64-bit math. */
+    uint32_t read_bl_len = (csd[2] >> 8) & 0x0FU;
+    uint32_t c_size = ((csd[2] & 0x3U) << 10) | ((csd[1] >> 22) & 0x3FFU);
+    uint32_t c_size_mult = (csd[1] >> 7) & 0x7U;
+    if (read_bl_len < 9U || read_bl_len > 11U) {
+        return 0U;
+    }
+    uint32_t shift = (c_size_mult + 2U) + (read_bl_len - 9U);
+    if (shift >= 20U) {
+        return 0U;
+    }
+    return (c_size + 1U) << shift;
+}
+
+static uint16_t sd_encode_cmd(uint8_t cmd_idx, uint8_t resp_type, int has_data) {
+    uint16_t flags = 0U;
+    switch (resp_type) {
+    case SD_RESP_NONE:
+        flags = SDHCI_CMD_RESP_NONE;
+        break;
+    case SD_RESP_R2:
+        flags = SDHCI_CMD_RESP_LONG | SDHCI_CMD_CRC;
+        break;
+    case SD_RESP_R1B:
+        flags = SDHCI_CMD_RESP_BUSY | SDHCI_CMD_CRC | SDHCI_CMD_INDEX;
+        break;
+    case SD_RESP_R3:
+        flags = SDHCI_CMD_RESP_SHORT;
+        break;
+    case SD_RESP_R1:
+    case SD_RESP_R6:
+    case SD_RESP_R7:
+    default:
+        flags = SDHCI_CMD_RESP_SHORT | SDHCI_CMD_CRC | SDHCI_CMD_INDEX;
+        break;
+    }
+    if (has_data) {
+        flags |= SDHCI_CMD_DATA;
+    }
+    return (uint16_t)(((uint16_t)cmd_idx << 8) | flags);
+}
+
+static int sd_wait_inhibit(int wait_dat) {
+    uint32_t mask = SDHCI_CMD_INHIBIT | (wait_dat ? SDHCI_DAT_INHIBIT : 0U);
+    for (uint32_t i = 0U; i < SD_SPIN_CMD; i++) {
+        if ((sd_rd32(SDHCI_PRESENT_STATE) & mask) == 0U) {
+            return SD_OK;
+        }
+        platform_udelay(1U);
+    }
+    return SD_ERR_TIMEOUT;
+}
+
+static int sd_exec_cmd(uint8_t cmd_idx, uint32_t arg, uint8_t resp_type,
+                       int has_data, uint16_t xfer_mode, uint16_t nblocks,
+                       uint32_t resp_out[4]) {
+    s_sd.last_cmd = cmd_idx;
+    s_sd.last_pstate = sd_rd32(SDHCI_PRESENT_STATE);
+    int rc = sd_wait_inhibit(has_data || (resp_type == SD_RESP_R1B));
+    if (rc != SD_OK) {
+        s_sd.last_err = (uint32_t)rc;
+        return rc;
+    }
+
+    sd_wr32(SDHCI_INT_STATUS, 0xFFFFFFFFU);
+    if (has_data) {
+        sd_wr32(SDHCI_BLK_SIZE, ((uint32_t)nblocks << 16) | SD_BLOCK_SIZE);
+    }
+    sd_wr32(SDHCI_ARGUMENT, arg);
+    uint16_t cmd_reg = sd_encode_cmd(cmd_idx, resp_type, has_data);
+    uint16_t xm = has_data ? xfer_mode : 0U;
+#ifdef CATFISHOS_HOST_MMIO_HOOK
+    /* Single 32-bit write keeps host mock from re-triggering prior CMD. */
+    sd_wr32(SDHCI_XFER_MODE, ((uint32_t)cmd_reg << 16) | xm);
+#else
+    /* Match stock sub_401CF18C: write XFER_MODE (+0x0C) then COMMAND (+0x0E). */
+    wr16(SDMMC_BASE + SDHCI_XFER_MODE, xm);
+    wr16(SDMMC_BASE + SDHCI_COMMAND, cmd_reg);
+#endif
+
+    uint32_t stat = 0U;
+    uint32_t i;
+    for (i = 0U; i < SD_SPIN_CMD; i++) {
+        stat = sd_rd32(SDHCI_INT_STATUS);
+        if ((stat & (SDHCI_INT_RESPONSE | SDHCI_INT_ERROR)) != 0U) {
+            break;
+        }
+        platform_udelay(1U);
+    }
+    s_sd.last_int_stat = stat;
+    s_sd.last_pstate = sd_rd32(SDHCI_PRESENT_STATE);
+
+    if ((stat & SDHCI_INT_ERROR) != 0U) {
+        sd_wr32(SDHCI_INT_STATUS, stat);
+        (void)sd_reset_mask(SDHCI_RESET_CMD);
+        if (has_data) {
+            (void)sd_reset_mask(SDHCI_RESET_DAT);
+        }
+        if ((stat & SDHCI_INT_TIMEOUT) != 0U) {
+            rc = SD_ERR_TIMEOUT;
+        } else if ((stat & SDHCI_INT_CRC) != 0U) {
+            rc = SD_ERR_CMD_CRC;
+        } else {
+            rc = SD_ERR_CMD_ERR;
+        }
+        s_sd.last_err = (uint32_t)rc;
+        return rc;
+    }
+    if (i == SD_SPIN_CMD) {
+        (void)sd_reset_mask(SDHCI_RESET_CMD);
+        s_sd.last_err = (uint32_t)SD_ERR_TIMEOUT;
+        return SD_ERR_TIMEOUT;
+    }
+
+    if (resp_out != NULL) {
+        resp_out[0] = sd_rd32(SDHCI_RESPONSE0);
+        resp_out[1] = sd_rd32(SDHCI_RESPONSE0 + 4U);
+        resp_out[2] = sd_rd32(SDHCI_RESPONSE0 + 8U);
+        resp_out[3] = sd_rd32(SDHCI_RESPONSE0 + 12U);
+    }
+
+    /* Clear only response bit so data status flags remain intact. */
+    sd_wr32(SDHCI_INT_STATUS, SDHCI_INT_RESPONSE);
+
+    if (resp_type == SD_RESP_R1B) {
+        for (uint32_t j = 0U; j < SD_SPIN_DATA; j++) {
+            stat = sd_rd32(SDHCI_INT_STATUS);
+            if ((stat & SDHCI_INT_ERROR) != 0U) {
+                sd_wr32(SDHCI_INT_STATUS, stat);
+                (void)sd_reset_mask(SDHCI_RESET_DAT);
+                s_sd.last_err = (uint32_t)SD_ERR_DATA_ERR;
+                return SD_ERR_DATA_ERR;
+            }
+            if ((stat & SDHCI_INT_DATA_END) != 0U) {
+                sd_wr32(SDHCI_INT_STATUS, SDHCI_INT_DATA_END);
+                break;
+            }
+            platform_udelay(1U);
+        }
+    }
+    s_sd.last_err = 0U;
+    return SD_OK;
+}
+
+static int sd_pio_wait_flag(uint32_t int_flag, uint32_t pstate_flag) {
+    for (uint32_t i = 0U; i < SD_SPIN_DATA; i++) {
+        uint32_t stat = sd_rd32(SDHCI_INT_STATUS);
+        if ((stat & SDHCI_INT_ERROR) != 0U) {
+            s_sd.last_int_stat = stat;
+    s_sd.last_pstate = sd_rd32(SDHCI_PRESENT_STATE);
+            sd_wr32(SDHCI_INT_STATUS, stat);
+            return SD_ERR_DATA_ERR;
+        }
+        if ((stat & int_flag) != 0U || (sd_rd32(SDHCI_PRESENT_STATE) & pstate_flag) != 0U) {
+            sd_wr32(SDHCI_INT_STATUS, int_flag);
+            return SD_OK;
+        }
+        platform_udelay(1U);
+    }
+    return SD_ERR_TIMEOUT;
+}
+
+static int sd_wait_data_end(void) {
+    for (uint32_t i = 0U; i < SD_SPIN_DATA; i++) {
+        uint32_t stat = sd_rd32(SDHCI_INT_STATUS);
+        if ((stat & SDHCI_INT_ERROR) != 0U) {
+            s_sd.last_int_stat = stat;
+    s_sd.last_pstate = sd_rd32(SDHCI_PRESENT_STATE);
+            sd_wr32(SDHCI_INT_STATUS, stat);
+            return SD_ERR_DATA_ERR;
+        }
+        if ((stat & SDHCI_INT_DATA_END) != 0U) {
+            sd_wr32(SDHCI_INT_STATUS, SDHCI_INT_DATA_END);
+            return SD_OK;
+        }
+        platform_udelay(1U);
+    }
+    return SD_ERR_TIMEOUT;
+}
+
+void sd_probe(struct sd_regs *out) {
+    if (out == NULL) {
+        return;
+    }
+    sd_zero(out, sizeof(*out));
+    out->sys_addr      = sd_rd32(SDHCI_DMA_ADDR);
+    out->blk_size_cnt  = sd_rd32(SDHCI_BLK_SIZE);
+    out->arg           = sd_rd32(SDHCI_ARGUMENT);
+    out->xfer_cmd      = sd_rd32(SDHCI_XFER_MODE);
+    out->resp[0]       = sd_rd32(SDHCI_RESPONSE0);
+    out->resp[1]       = sd_rd32(SDHCI_RESPONSE0 + 4U);
+    out->resp[2]       = sd_rd32(SDHCI_RESPONSE0 + 8U);
+    out->resp[3]       = sd_rd32(SDHCI_RESPONSE0 + 12U);
+    out->present_state = sd_rd32(SDHCI_PRESENT_STATE);
+    out->host_pwr_ctrl = sd_rd32(SDHCI_HOST_CONTROL);
+    out->clk_to_rst    = sd_rd32(SDHCI_CLOCK_CONTROL);
+    out->int_status    = sd_rd32(SDHCI_INT_STATUS);
+    out->int_enable    = sd_rd32(SDHCI_INT_ENABLE);
+    out->signal_enable = sd_rd32(SDHCI_SIGNAL_ENABLE);
+    out->capabilities  = sd_rd32(SDHCI_CAPABILITIES);
+    out->capabilities1 = sd_rd32(SDHCI_CAPABILITIES_1);
+    out->slot_ver      = sd_rd32(SDHCI_SLOT_INT_STAT);
+    out->scu_10b8      = rd32(SD_SCU_10B8);
+    out->scu_10bc      = rd32(SD_SCU_10BC);
+    out->scu_10c0      = rd32(SD_SCU_10C0);
+    out->scu_10c4      = rd32(SD_SCU_10C4);
+    out->scu_20a8      = rd32(SD_SCU_20A8);
+    out->pmu_afe_220   = rd32(SD_PMU_AFE_220);
+    for (uint32_t i = 0U; i < 6U; i++) {
+        out->pcl_11_16[i] = rd32(PCL_REG(11U + i));
+    }
+    out->pcl_63 = rd32(PCL_REG(63U));
+}
+
+void sd_set_pinmux(int on) {
+    if (on) {
+        if (!s_pcl_saved) {
+            for (uint32_t i = 0U; i < 6U; i++) {
+                s_saved_pcl_11_16[i] = rd32(PCL_REG(11U + i));
+            }
+            s_saved_pcl_63 = rd32(PCL_REG(63U));
+            s_pcl_saved = 1U;
+        }
+        for (uint32_t i = 0U; i < 6U; i++) {
+            wr32(PCL_REG(11U + i), 0x0011U);
+        }
+        wr32(PCL_REG(63U), 0x0002U);
+        s_sd.pinmux_on = 1U;
+    } else if (s_pcl_saved) {
+        for (uint32_t i = 0U; i < 6U; i++) {
+            wr32(PCL_REG(11U + i), s_saved_pcl_11_16[i]);
+        }
+        wr32(PCL_REG(63U), s_saved_pcl_63);
+        s_sd.pinmux_on = 0U;
+    }
+}
+
+void sd_set_vmmc(int on) {
+    if (on) {
+        (void)mmio_rmw32(SD_PMU_AFE_220, SD_AFE_VMMC_MASK, SD_AFE_VMMC_ON);
+        s_sd.vmmc_on = 1U;
+        platform_mdelay(5U);
+    } else {
+        (void)mmio_rmw32(SD_PMU_AFE_220, SD_AFE_VMMC_MASK, 0U);
+        s_sd.vmmc_on = 0U;
+    }
+}
+
+int sd_set_clk_hz(uint32_t target_hz) {
+    if (target_hz == 0U) {
+        return SD_ERR_ARG;
+    }
+    uint32_t base = (s_sd.base_clk_hz != 0U) ? s_sd.base_clk_hz : sd_detect_base_clk();
+    s_sd.base_clk_hz = base;
+
+    uint16_t clk = 0U;
+    uint32_t div = 1U;
+    if (s_sd.host_ver >= 2U) {
+        /* SDHCI v3.0 10-bit divided clock: freq = base / (2 * div), div=0 -> base. */
+        if (target_hz < base) {
+            while (div < 1023U && (base / (2U * div)) > target_hz) {
+                div++;
+            }
+        } else {
+            div = 0U;
+        }
+        clk = (uint16_t)(((div & 0xFFU) << SDHCI_CLK_DIV_SHIFT) |
+                         (((div >> 8) & 0x3U) << SDHCI_CLK_DIV_HI_SH));
+        s_sd.cur_clk_hz = (div == 0U) ? base : (base / (2U * div));
+    } else {
+        /* SDHCI v1/v2 power-of-2 divider: freq = base / div. */
+        while (div < 256U && (base / div) > target_hz) {
+            div <<= 1;
+        }
+        uint32_t reg_div = div >> 1;
+        clk = (uint16_t)((reg_div & 0xFFU) << SDHCI_CLK_DIV_SHIFT);
+        s_sd.cur_clk_hz = base / div;
+    }
+
+    sd_wr16(SDHCI_CLOCK_CONTROL, 0U);
+    clk |= SDHCI_CLK_INT_EN;
+    sd_wr16(SDHCI_CLOCK_CONTROL, clk);
+
+    uint32_t i;
+    for (i = 0U; i < SD_SPIN_CLK; i++) {
+        if ((sd_rd16(SDHCI_CLOCK_CONTROL) & SDHCI_CLK_INT_STABLE) != 0U) {
+            break;
+        }
+        platform_udelay(1U);
+    }
+    if (i == SD_SPIN_CLK) {
+        s_sd.last_err = (uint32_t)SD_ERR_CLK;
+        return SD_ERR_CLK;
+    }
+
+    clk |= SDHCI_CLK_SD_EN;
+    sd_wr16(SDHCI_CLOCK_CONTROL, clk);
+    platform_mdelay(1U);
+    return SD_OK;
+}
+
+int sd_host_set_width(uint8_t width) {
+    uint8_t hc = sd_rd8(SDHCI_HOST_CONTROL);
+    hc = (uint8_t)(hc & ~(SDHCI_CTRL_4BITBUS | SDHCI_CTRL_DMA_MASK));
+    if (width == 4U) {
+        hc |= SDHCI_CTRL_4BITBUS;
+    } else if (width != 1U) {
+        return SD_ERR_ARG;
+    }
+    sd_wr8(SDHCI_HOST_CONTROL, hc);
+    s_sd.bus_width = width;
+    return SD_OK;
+}
+
+int sd_hw_init(void) {
+    int rc = sd_reset_mask(SDHCI_RESET_ALL);
+    if (rc != SD_OK) {
+        s_sd.last_err = (uint32_t)rc;
+        return rc;
+    }
+
+    s_sd.host_ver = (uint8_t)(sd_rd16(SDHCI_HOST_VERSION) & 0xFFU);
+    s_sd.base_clk_hz = sd_detect_base_clk();
+
+    /* Match stock sub_401CFAC4 / sub_401CD28C: enable VMMC, then 3.3V bus power. */
+    sd_set_vmmc(1);
+    sd_wr8(SDHCI_HOST_CONTROL, 0U);
+    sd_wr8(SDHCI_POWER_CONTROL, SDHCI_POWER_330 | SDHCI_POWER_ON);
+    sd_wr8(SDHCI_TIMEOUT_CONTROL, 0x0EU);
+    sd_wr32(SDHCI_INT_ENABLE, SDHCI_INT_ENABLE_PIO);
+    sd_wr32(SDHCI_SIGNAL_ENABLE, 0U);
+    sd_wr32(SDHCI_INT_STATUS, 0xFFFFFFFFU);
+    s_sd.bus_width = 1U;
+
+    rc = sd_set_clk_hz(400000U);
+    if (rc != SD_OK) {
+        return rc;
+    }
+    platform_mdelay(5U);
+    return SD_OK;
+}
+
+int sd_raw_cmd(uint8_t cmd_idx, uint32_t arg, uint8_t resp_type,
+               uint32_t resp_out[4]) {
+    return sd_exec_cmd(cmd_idx, arg, resp_type, 0, 0U, 0U, resp_out);
+}
+
+static int sd_app_cmd(uint8_t acmd, uint32_t arg, uint8_t resp_type,
+                      uint32_t resp_out[4]) {
+    uint32_t r[4];
+    uint32_t rca_arg = ((uint32_t)s_sd.rca) << 16;
+    int rc = sd_exec_cmd(SD_CMD_APP_CMD, rca_arg, SD_RESP_R1, 0, 0U, 0U, r);
+    if (rc != SD_OK) {
+        return rc;
+    }
+    return sd_exec_cmd(acmd, arg, resp_type, 0, 0U, 0U, resp_out);
+}
+
+int sd_init(void) {
+    uint32_t r[4] = { 0U, 0U, 0U, 0U };
+    s_sd.initialized = 0U;
+    s_sd.is_v2 = 0U;
+    s_sd.is_sdhc = 0U;
+    s_sd.rca = 0U;
+    s_sd.block_count = 0U;
+
+    int rc = sd_hw_init();
+    if (rc != SD_OK) {
+        return rc;
+    }
+
+    rc = sd_exec_cmd(SD_CMD_GO_IDLE, 0U, SD_RESP_NONE, 0, 0U, 0U, NULL);
+    if (rc != SD_OK) {
+        return rc;
+    }
+    platform_mdelay(2U);
+
+    /* CMD8: check SD v2.0 voltage range (2.7-3.6V, check pattern 0xAA). */
+    rc = sd_exec_cmd(SD_CMD_SEND_IF_COND, 0x000001AAU, SD_RESP_R7, 0, 0U, 0U, r);
+    if (rc == SD_OK && (r[0] & 0xFFFU) == 0x1AAU) {
+        s_sd.is_v2 = 1U;
+    }
+
+    uint32_t ocr_arg = SD_OCR_32_33_34 | (s_sd.is_v2 ? SD_OCR_HCS : 0U);
+    uint32_t tries;
+    for (tries = 0U; tries < SD_ACMD41_RETRIES; tries++) {
+        rc = sd_app_cmd(SD_ACMD_SEND_OP_COND, ocr_arg, SD_RESP_R3, r);
+        if (rc != SD_OK) {
+            return rc;
+        }
+        if ((r[0] & SD_OCR_BUSY) != 0U) {
+            s_sd.ocr = r[0];
+            s_sd.is_sdhc = ((r[0] & SD_OCR_HCS) != 0U) ? 1U : 0U;
+            break;
+        }
+        platform_mdelay(2U);
+    }
+    if (tries == SD_ACMD41_RETRIES) {
+        s_sd.last_err = (uint32_t)SD_ERR_TIMEOUT;
+        return SD_ERR_TIMEOUT;
+    }
+
+    rc = sd_exec_cmd(SD_CMD_ALL_SEND_CID, 0U, SD_RESP_R2, 0, 0U, 0U, s_sd.cid);
+    if (rc != SD_OK) {
+        return rc;
+    }
+
+    rc = sd_exec_cmd(SD_CMD_SEND_REL_ADDR, 0U, SD_RESP_R6, 0, 0U, 0U, r);
+    if (rc != SD_OK) {
+        return rc;
+    }
+    s_sd.rca = (uint16_t)(r[0] >> 16);
+
+    rc = sd_exec_cmd(SD_CMD_SEND_CSD, ((uint32_t)s_sd.rca) << 16,
+                     SD_RESP_R2, 0, 0U, 0U, s_sd.csd);
+    if (rc != SD_OK) {
+        return rc;
+    }
+    s_sd.block_count = sd_parse_csd_blocks(s_sd.csd);
+
+    rc = sd_exec_cmd(SD_CMD_SELECT_CARD, ((uint32_t)s_sd.rca) << 16,
+                     SD_RESP_R1B, 0, 0U, 0U, r);
+    if (rc != SD_OK) {
+        return rc;
+    }
+
+    if (!s_sd.is_sdhc) {
+        rc = sd_exec_cmd(SD_CMD_SET_BLOCKLEN, SD_BLOCK_SIZE,
+                         SD_RESP_R1, 0, 0U, 0U, r);
+        if (rc != SD_OK) {
+            return rc;
+        }
+    }
+
+    /* Conservative post-init clock bump; caller can step up further live. */
+    (void)sd_set_clk_hz(12000000U);
+    s_sd.initialized = 1U;
+    return SD_OK;
+}
+
+int sd_set_bus_width(uint8_t width) {
+    if (!s_sd.initialized) {
+        return SD_ERR_STATE;
+    }
+    if (width != 1U && width != 4U) {
+        return SD_ERR_ARG;
+    }
+    uint32_t arg = (width == 4U) ? 2U : 0U;
+    uint32_t r[4];
+    int rc = sd_app_cmd(SD_ACMD_SET_BUS_WIDTH, arg, SD_RESP_R1, r);
+    if (rc != SD_OK) {
+        return rc;
+    }
+    return sd_host_set_width(width);
+}
+
+int sd_read_blocks(uint32_t lba, uint32_t count, void *buf) {
+    if (!s_sd.initialized) {
+        return SD_ERR_STATE;
+    }
+    if (buf == NULL || count == 0U || count > 0xFFFFU) {
+        return SD_ERR_ARG;
+    }
+
+    uint32_t addr = s_sd.is_sdhc ? lba : (lba * SD_BLOCK_SIZE);
+    uint8_t cmd = (count > 1U) ? SD_CMD_READ_MULTI : SD_CMD_READ_SINGLE;
+    uint16_t xfer = SDHCI_TRNS_READ |
+                    ((count > 1U) ? (SDHCI_TRNS_MULTI | SDHCI_TRNS_BLK_CNT_EN) : 0U);
+    int rc = sd_exec_cmd(cmd, addr, SD_RESP_R1, 1, xfer, (uint16_t)count, NULL);
+    if (rc != SD_OK) {
+        return rc;
+    }
+
+    uint8_t *dst = (uint8_t *)buf;
+    for (uint32_t b = 0U; b < count; b++) {
+        rc = sd_pio_wait_flag(SDHCI_INT_DATA_AVAIL, SDHCI_DATA_AVAILABLE);
+        if (rc != SD_OK) {
+            (void)sd_reset_mask(SDHCI_RESET_DAT);
+            if (count > 1U) {
+                (void)sd_exec_cmd(SD_CMD_STOP_TRANS, 0U, SD_RESP_R1B, 0, 0U, 0U, NULL);
+            }
+            return rc;
+        }
+        for (uint32_t w = 0U; w < SD_BLOCK_SIZE / 4U; w++) {
+            uint32_t word = sd_rd32(SDHCI_BUFFER);
+            put_le32_u(dst, word);
+            dst += 4U;
+        }
+    }
+
+    rc = sd_wait_data_end();
+    if (count > 1U) {
+        int sr = sd_exec_cmd(SD_CMD_STOP_TRANS, 0U, SD_RESP_R1B, 0, 0U, 0U, NULL);
+        if (rc == SD_OK) {
+            rc = sr;
+        }
+    }
+    if (rc != SD_OK) {
+        (void)sd_reset_mask(SDHCI_RESET_DAT);
+    }
+    return rc;
+}
+
+int sd_write_blocks(uint32_t lba, uint32_t count, const void *buf) {
+    if (!s_sd.initialized) {
+        return SD_ERR_STATE;
+    }
+    if (buf == NULL || count == 0U || count > 0xFFFFU) {
+        return SD_ERR_ARG;
+    }
+
+    uint32_t addr = s_sd.is_sdhc ? lba : (lba * SD_BLOCK_SIZE);
+    uint8_t cmd = (count > 1U) ? SD_CMD_WRITE_MULTI : SD_CMD_WRITE_SINGLE;
+    uint16_t xfer = (count > 1U) ? (SDHCI_TRNS_MULTI | SDHCI_TRNS_BLK_CNT_EN) : 0U;
+    int rc = sd_exec_cmd(cmd, addr, SD_RESP_R1, 1, xfer, (uint16_t)count, NULL);
+    if (rc != SD_OK) {
+        return rc;
+    }
+
+    const uint8_t *src = (const uint8_t *)buf;
+    for (uint32_t b = 0U; b < count; b++) {
+        rc = sd_pio_wait_flag(SDHCI_INT_SPACE_AVAIL, SDHCI_SPACE_AVAILABLE);
+        if (rc != SD_OK) {
+            (void)sd_reset_mask(SDHCI_RESET_DAT);
+            if (count > 1U) {
+                (void)sd_exec_cmd(SD_CMD_STOP_TRANS, 0U, SD_RESP_R1B, 0, 0U, 0U, NULL);
+            }
+            return rc;
+        }
+        for (uint32_t w = 0U; w < SD_BLOCK_SIZE / 4U; w++) {
+            sd_wr32(SDHCI_BUFFER, get_le32_u(src));
+            src += 4U;
+        }
+    }
+
+    rc = sd_wait_data_end();
+    if (count > 1U) {
+        int sr = sd_exec_cmd(SD_CMD_STOP_TRANS, 0U, SD_RESP_R1B, 0, 0U, 0U, NULL);
+        if (rc == SD_OK) {
+            rc = sr;
+        }
+    }
+    if (rc != SD_OK) {
+        (void)sd_reset_mask(SDHCI_RESET_DAT);
+    }
+    return rc;
+}
+
+void sd_get_info(struct sd_info *out) {
+    if (out != NULL) {
+        *out = s_sd;
+    }
+}
+
+void sd_deinit(int restore_pinmux) {
+    sd_wr16(SDHCI_CLOCK_CONTROL, 0U);
+    sd_wr8(SDHCI_POWER_CONTROL, 0U);
+    if (s_sd.vmmc_on) {
+        sd_set_vmmc(0);
+    }
+    sd_wr32(SDHCI_INT_ENABLE, 0U);
+    sd_wr32(SDHCI_SIGNAL_ENABLE, 0U);
+    if (restore_pinmux) {
+        sd_set_pinmux(0);
+    }
+    s_sd.initialized = 0U;
+    s_sd.cur_clk_hz = 0U;
+}
+
+void sd_host_reset_state(void) {
+    sd_zero(&s_sd, sizeof(s_sd));
+    sd_zero(s_saved_pcl_11_16, sizeof(s_saved_pcl_11_16));
+    s_saved_pcl_63 = 0U;
+    s_pcl_saved = 0U;
+}

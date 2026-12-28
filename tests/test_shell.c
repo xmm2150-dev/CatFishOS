@@ -413,6 +413,26 @@ void net_fmt_ip4(uint32_t ip, char *buf, size_t cap) {
 
 void bt_usif3_dump_regs(struct bt_usif3_regs *out) { memset(out, 0, sizeof(*out)); }
 void bt_get_state(struct bt_state *out) { memset(out, 0, sizeof(*out)); }
+
+#include "sd.h"
+void sd_probe(struct sd_regs *out) { memset(out, 0, sizeof(*out)); }
+void sd_set_pinmux(int on) { (void)on; }
+void sd_set_vmmc(int on) { (void)on; }
+int  sd_hw_init(void) { return SD_OK; }
+int  sd_set_clk_hz(uint32_t target_hz) { (void)target_hz; return SD_OK; }
+int  sd_raw_cmd(uint8_t idx, uint32_t arg, uint8_t rt, uint32_t out[4]) {
+    (void)idx; (void)arg; (void)rt; if (out) memset(out, 0, 16); return SD_OK;
+}
+int  sd_init(void) { return SD_OK; }
+int  sd_set_bus_width(uint8_t w) { (void)w; return SD_OK; }
+int  sd_read_blocks(uint32_t lba, uint32_t cnt, void *buf) {
+    (void)lba; memset(buf, 0, cnt * SD_BLOCK_SIZE); return SD_OK;
+}
+int  sd_write_blocks(uint32_t lba, uint32_t cnt, const void *buf) {
+    (void)lba; (void)cnt; (void)buf; return SD_OK;
+}
+void sd_get_info(struct sd_info *out) { memset(out, 0, sizeof(*out)); }
+void sd_deinit(int restore_pinmux) { (void)restore_pinmux; }
 int  bt_power_en(int on) { (void)on; return BT_OK; }
 int  bt_hw_power_on(void) { return BT_OK; }
 int  bt_hw_power_off(void) { return BT_OK; }

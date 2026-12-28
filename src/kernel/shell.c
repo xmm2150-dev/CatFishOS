@@ -1003,6 +1003,9 @@ static const struct shell_cmd s_cmds[] = {
 #if CATFISHOS_CONFIG_BT
     { "bt",      "bt [status|diag|up|off|debug|varscan [full|lo hi]|radiotest <id> [p1 p2 p3]|patchtest|wrsttest [0..11]|psget <hex>|scan|vis|name|...]", "CSR8810 BT (USIF3 0xE2100000)", shell_cmd_bt, 1U, SHELL_MAX_TOKENS },
 #endif
+#if CATFISHOS_CONFIG_SD
+    { "sd",      "sd [status|probe|diag|mux|hwinit|init|off|clk|width|cmd|rd|wr|wr16|pcl|scu|afe|vmmc|read|mbr|wrtest]", "SDHCI microSD (0xE1400000)", shell_cmd_sd, 1U, 6U },
+#endif
     { "clk",     "clk [26|208|test [ms]|dvfs <off|idle|sched>]", "CPU clock & DVFS",                             cmd_clk,     1U, 3U },
     { "log",     "log [level <err|info|dbg>|input <0|1>]",      "log verbosity & input trace",                     cmd_log,     1U, 3U },
 };

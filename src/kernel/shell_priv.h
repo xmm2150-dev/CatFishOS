@@ -108,5 +108,8 @@ int shell_cmd_wifi(int argc, char *argv[]);
 #if CATFISHOS_CONFIG_BT
 int shell_cmd_bt(int argc, char *argv[]);
 #endif
+#if CATFISHOS_CONFIG_SD
+int shell_cmd_sd(int argc, char *argv[]);
+#endif
 
 #endif /* CATFISHOS_SHELL_PRIV_H */

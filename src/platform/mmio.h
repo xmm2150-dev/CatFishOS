@@ -35,6 +35,7 @@
 #define USIF1_BASE      0xE1100000U /* /tyCo/0 (CODE sub_4023441C) */
 #define USIF2_BASE      0xE1200000U /* /tyCo/1: AR6005G WiFi SPI 26 MHz (CODE sub_4005E3D4/4023441C) */
 #define USIF3_BASE      0xE2100000U /* /tyCo/2: CSR8810 BT UART 115200 (CODE sub_4007B224/4023441C) */
+#define SDMMC_BASE      0xE1400000U /* SDMMC1 SDHCI controller (CODE sub_401CDE50, ICU 96) */
 
 #ifdef CATFISHOS_HOST_MMIO_HOOK
 uint32_t host_mmio_rd32(uint32_t addr);

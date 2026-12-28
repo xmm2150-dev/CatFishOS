@@ -31,6 +31,7 @@ INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel -Isrc/ui \
              -Isrc/drivers/lcd -Isrc/drivers/rtc -Isrc/drivers/kpd \
              -Isrc/drivers/i2c -Isrc/drivers/tsp -Isrc/drivers/pmu \
              -Isrc/drivers/audio -Isrc/drivers/fmr -Isrc/drivers/wifi -Isrc/drivers/bt \
+             -Isrc/drivers/sd \
              -I$(VENDOR_DIR)/wifi -I$(VENDOR_DIR)/bt
 
 # Device profile (configs/<name>_defconfig or explicit path).
@@ -43,10 +44,12 @@ DEFCONFIG_FILE := configs/$(DEFCONFIG)
 else
 DEFCONFIG_FILE := configs/$(DEFCONFIG)_defconfig
 endif
-ifeq ($(filter clean list-configs test test-%,$(MAKECMDGOALS)),)
+ifneq ($(filter-out clean list-configs test test-%,$(MAKECMDGOALS)),)
 ifeq ($(wildcard $(DEFCONFIG_FILE)),)
 $(error Missing defconfig '$(DEFCONFIG_FILE)'; run 'make list-configs')
 endif
+include $(DEFCONFIG_FILE)
+else ifeq ($(MAKECMDGOALS),)
 include $(DEFCONFIG_FILE)
 endif
 
@@ -59,6 +62,7 @@ CONFIG_WIFI ?= 1
 CONFIG_FMR ?= 1
 CONFIG_AUDIO ?= 1
 CONFIG_BT ?= 0
+CONFIG_SD ?= 0
 CONFIG_SELFTEST ?= 0
 CONFIG_DEVMEM ?= $(DEBUG)
 CONFIG_AUDIO_NAND ?= 0
@@ -96,6 +100,7 @@ CFLAGS    := $(CPUFLAGS) $(OPT_FLAG) -Wall -Wextra -Werror -ffreestanding -fno-b
              -DCATFISHOS_CONFIG_FMR=$(CONFIG_FMR) \
              -DCATFISHOS_CONFIG_AUDIO=$(CONFIG_AUDIO) \
              -DCATFISHOS_CONFIG_BT=$(CONFIG_BT) \
+             -DCATFISHOS_CONFIG_SD=$(CONFIG_SD) \
              -DCATFISHOS_CONFIG_SELFTEST=$(CONFIG_SELFTEST) \
              -DCATFISHOS_CONFIG_DEVMEM=$(CONFIG_DEVMEM) \
              -DCATFISHOS_CONFIG_AUDIO_NAND=$(CONFIG_AUDIO_NAND) \
@@ -131,7 +136,7 @@ BUILD_DIR := build
 BUILD_CFG := DEFCONFIG=$(DEFCONFIG) DEVICE_NAME=$(DEVICE_NAME) DEVICE_MODEL=$(DEVICE_MODEL) \
              TOOLCHAIN=$(TOOLCHAIN) LTO=$(LTO) DEBUG=$(DEBUG) OPT_FLAG=$(OPT_FLAG) \
              CONFIG_WIFI=$(CONFIG_WIFI) CONFIG_FMR=$(CONFIG_FMR) CONFIG_AUDIO=$(CONFIG_AUDIO) \
-             CONFIG_BT=$(CONFIG_BT) CONFIG_SELFTEST=$(CONFIG_SELFTEST) \
+             CONFIG_BT=$(CONFIG_BT) CONFIG_SD=$(CONFIG_SD) CONFIG_SELFTEST=$(CONFIG_SELFTEST) \
              CONFIG_DEVMEM=$(CONFIG_DEVMEM) CONFIG_AUDIO_NAND=$(CONFIG_AUDIO_NAND) \
              LCD_PANEL_BOE=$(LCD_PANEL_BOE) LCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT)
 CFG_STAMP := $(BUILD_DIR)/config.stamp
@@ -145,6 +150,7 @@ _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
 VPATH := src/arch/arm1176 src/platform src/kernel src/ui src/ui/sys src/ui/apps src/drivers/usb src/drivers/icu \
          src/drivers/timer src/drivers/lcd src/drivers/rtc src/drivers/kpd \
          src/drivers/i2c src/drivers/tsp src/drivers/pmu src/drivers/audio src/drivers/fmr src/drivers/wifi src/drivers/bt \
+         src/drivers/sd \
          $(VENDOR_DIR)/audio $(VENDOR_DIR)/fmr $(VENDOR_DIR)/wifi $(VENDOR_DIR)/bt
 SRCS_S := src/arch/arm1176/start.S \
           src/arch/arm1176/ctx_switch.S \
@@ -202,6 +208,9 @@ ifeq ($(CONFIG_BT),1)
 SRCS_C += src/kernel/shell_bt.c src/drivers/bt/bt.c src/drivers/bt/bt_bcsp.c \
           src/drivers/bt/bt_bccmd.c $(VENDOR_DIR)/bt/bt_pskeys.c
 endif
+ifeq ($(CONFIG_SD),1)
+SRCS_C += src/kernel/shell_sd.c src/drivers/sd/sd.c
+endif
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/board_power.o $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o $(BUILD_DIR)/onenand_ro.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
@@ -241,6 +250,9 @@ endif
 ifeq ($(CONFIG_BT),1)
 OBJS += $(BUILD_DIR)/shell_bt.o $(BUILD_DIR)/bt.o $(BUILD_DIR)/bt_bcsp.o \
         $(BUILD_DIR)/bt_bccmd.o $(BUILD_DIR)/bt_pskeys.o
+endif
+ifeq ($(CONFIG_SD),1)
+OBJS += $(BUILD_DIR)/shell_sd.o $(BUILD_DIR)/sd.o
 endif
 
 all: $(BUILD_DIR)/CatFishOS.bin
@@ -307,12 +319,12 @@ HOST_CFLAGS := -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
                -DCATFISHOS_HOST_TEST -DCATFISHOS_DEBUG=$(DEBUG) \
                -DCATFISHOS_CONFIG_WIFI=1 -DCATFISHOS_CONFIG_FMR=1 \
                -DCATFISHOS_CONFIG_AUDIO=1 \
-               -DCATFISHOS_CONFIG_BT=1 -DCATFISHOS_CONFIG_SELFTEST=1 \
+               -DCATFISHOS_CONFIG_BT=1 -DCATFISHOS_CONFIG_SD=1 -DCATFISHOS_CONFIG_SELFTEST=1 \
                -DCATFISHOS_CONFIG_DEVMEM=1 -DCATFISHOS_CONFIG_AUDIO_NAND=1 \
                -DCATFISHOS_COMPILER=\"$(notdir $(HOST_CC))\" -DCATFISHOS_OPT=\"-O2\" \
                $(INCDIRS)
 
-TEST_NAMES := mm mmu irq_storm pmu pm rtc kernel_edge audio wifi bt net shell ui_host
+TEST_NAMES := mm mmu irq_storm pmu pm rtc kernel_edge audio wifi bt sd net shell ui_host
 
 $(BUILD_DIR)/test_mm: tests/test_mm.c src/kernel/mm.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_mm.c src/kernel/mm.c -o $@
@@ -334,10 +346,12 @@ $(BUILD_DIR)/test_wifi: tests/test_wifi.c src/platform/board_power.c src/drivers
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_wifi.c src/platform/board_power.c src/drivers/wifi/wifi.c src/drivers/wifi/wifi_bmi.c src/drivers/wifi/wifi_eapol.c src/drivers/wifi/wifi_hw.c $(VENDOR_DIR)/wifi/wifi_fw.c src/drivers/wifi/wifi_wpa.c -o $@
 $(BUILD_DIR)/test_bt: tests/test_bt.c src/platform/board_power.c src/drivers/bt/bt.c src/drivers/bt/bt_bcsp.c src/drivers/bt/bt_bccmd.c $(VENDOR_DIR)/bt/bt_pskeys.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_bt.c src/platform/board_power.c src/drivers/bt/bt.c src/drivers/bt/bt_bcsp.c src/drivers/bt/bt_bccmd.c $(VENDOR_DIR)/bt/bt_pskeys.c -o $@
+$(BUILD_DIR)/test_sd: tests/test_sd.c src/platform/delay.c src/drivers/sd/sd.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_sd.c src/platform/delay.c src/drivers/sd/sd.c -o $@
 $(BUILD_DIR)/test_net: tests/test_net.c src/kernel/net.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c -o $@
-$(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c -o $@
+$(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_sd.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_sd.c -o $@
 $(BUILD_DIR)/test_ui_host: tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) -o $@
 

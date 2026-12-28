@@ -48,4 +48,4 @@ jobs:
 
       - name: Run vendor-free ASan/UBSan host tests
         run: |
-          make test TEST_NAMES="mm mmu irq_storm pmu pm rtc kernel_edge net shell"
+          make test TEST_NAMES="mm mmu irq_storm pmu pm rtc kernel_edge sd net shell"

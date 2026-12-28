@@ -90,7 +90,7 @@ static void fm_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
         ui_fmt_str(info, sizeof(info), &pos, st.speaker ? " | SPK" : " | HS");
     } else {
         fm_fmt_hex(info, sizeof(info), &pos, st.raw_id);
-        ui_fmt_str(info, sizeof(info), &pos, " (OFF)");
+        ui_fmt_str(info, sizeof(info), &pos, st.powered ? " (TUNING)" : " (OFF)");
     }
     gfx_draw_text(ctx, (int16_t)(ox + 16), 146, &g_font_ui_sm, info, t->text_sec);
 

@@ -1048,17 +1048,11 @@ static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
     ui_srv_wifi_get(&wst);
     uint8_t cur_wifi_lvl = wifi_signal_level(&wst);
 
-    if (!need_full_render &&
-        (cur_min != s_last_min || cur_usb != s_last_usb ||
-         cur_bat != s_last_bat_pct || pst.charging != s_last_chg ||
-         wst.link_state != s_last_wifi_st || cur_wifi_lvl != s_last_wifi_lvl ||
-         wst.ip != s_last_wifi_ip)) {
-        ui_notify_sync_system();
-        gfx_set_clip(&s_ctx, 0, 0, UI_W, UI_STATUSBAR_H);
-        render_statusbar();
-        gfx_reset_clip(&s_ctx);
-        (void)lcd_present();
-    }
+    int sb_dirty = (!need_full_render &&
+                    (cur_min != s_last_min || cur_usb != s_last_usb ||
+                     cur_bat != s_last_bat_pct || pst.charging != s_last_chg ||
+                     wst.link_state != s_last_wifi_st || cur_wifi_lvl != s_last_wifi_lvl ||
+                     wst.ip != s_last_wifi_ip));
 
     if (!ui_shade_is_open()) {
         const struct ui_screen_ops *ops = ui_get_screen_ops(s_screen);
@@ -1069,12 +1063,18 @@ static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
                 need_full_render = 1;
             }
         }
-    } else {
+    } else if (sb_dirty) {
         need_full_render = 1;
     }
 
     if (need_full_render) {
         ui_render_all();
+    } else if (sb_dirty) {
+        ui_notify_sync_system();
+        gfx_set_clip(&s_ctx, 0, 0, UI_W, UI_STATUSBAR_H);
+        render_statusbar();
+        gfx_reset_clip(&s_ctx);
+        (void)lcd_present();
     }
 }
 

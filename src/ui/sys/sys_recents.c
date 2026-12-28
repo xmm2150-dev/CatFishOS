@@ -70,7 +70,7 @@ static void recents_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     if (cnt == 0U) {
         ui_draw_centered_text(ctx, (int16_t)(ox + 120), (int16_t)(oy + 166),
                               &g_font_ui_md, "No recent apps",
-                              GFX_RGB(0x33, 0xB5, 0xE5), GFX_RGB(0, 0, 0));
+                              t->accent, GFX_RGB(0, 0, 0));
     } else {
         int32_t top = recents_top_y(cnt) + oy;
         for (uint32_t v = 0U; v < cnt; v++) {
@@ -101,7 +101,7 @@ static void recents_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
             }
             if (hot) {
                 gfx_fill_rect_a4(ctx, tx, ty, UI_THUMB_W, UI_THUMB_H,
-                                 GFX_RGB(0x33, 0xB5, 0xE5), 4);
+                                 t->accent, 4);
             }
             gfx_rect_outline(ctx, (int16_t)(tx - 1), (int16_t)(ty - 1),
                              UI_THUMB_W + 2, UI_THUMB_H + 2,

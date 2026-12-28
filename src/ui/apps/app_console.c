@@ -19,14 +19,28 @@ static uint16_t       s_con_lines;
 static uint32_t       s_con_last_seq;
 static uint8_t        s_con_init;
 
+static char con_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+static int con_match_ci(const char *s, size_t len, size_t pos, const char *kw) {
+    size_t k = 0U;
+    while (kw[k] != '\0') {
+        if (pos + k >= len || con_lower(s[pos + k]) != kw[k]) {
+            return 0;
+        }
+        k++;
+    }
+    return 1;
+}
+
 static int str_has_err(const char *s, size_t len) {
     for (size_t i = 0U; i + 2U < len; i++) {
-        if ((s[i] == 'e' && s[i + 1U] == 'r' && s[i + 2U] == 'r') ||
-            (s[i] == 'E' && s[i + 1U] == 'X' && s[i + 2U] == 'C')) {
-            return 1;
-        }
-        if (i + 3U < len &&
-            s[i] == 'f' && s[i + 1U] == 'a' && s[i + 2U] == 'i' && s[i + 3U] == 'l') {
+        if (con_match_ci(s, len, i, "err") ||
+            con_match_ci(s, len, i, "exc") ||
+            con_match_ci(s, len, i, "fail") ||
+            con_match_ci(s, len, i, "warn") ||
+            con_match_ci(s, len, i, "panic")) {
             return 1;
         }
     }

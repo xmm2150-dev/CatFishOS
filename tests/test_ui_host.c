@@ -665,8 +665,8 @@ int main(void) {
     step_time(40U);
     uint16_t about_mid_snap[LCD_WIDTH * LCD_HEIGHT];
     memcpy(about_mid_snap, g_fb, sizeof(about_mid_snap));
-    /* Row 5 (Open Source Licenses) shifted up by 100 px (y~188..234) */
-    tap(120, 219);
+    /* Row 4 (Open Source Licenses) shifted up by 100 px (y~142..188) */
+    tap(120, 173);
     step_time(220U);
     save_ppm("build/ui_licenses.ppm");
     tap(120, 260); /* Row 4: Photos -> Photo Licenses */
@@ -684,7 +684,7 @@ int main(void) {
 
     /* Confirm SET_ABOUT stayed scrolled at the exact same position */
     assert(memcmp(about_mid_snap, g_fb, sizeof(about_mid_snap)) == 0);
-    tap(120, 219); /* Re-enter SET_LICENSES from preserved scrolled position */
+    tap(120, 173); /* Re-enter SET_LICENSES from preserved scrolled position */
     step_time(220U);
     send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT); /* End Call -> full close to Home */
     step_time(240U);

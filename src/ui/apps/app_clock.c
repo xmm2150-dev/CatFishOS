@@ -93,7 +93,7 @@ static void clock_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     gfx_fill_rect(ctx, ox, UI_ROWS_Y0, UI_W, (int16_t)(UI_H - UI_ROWS_Y0), t->bg);
 
     if (s_clk_tab == 0U) {
-        ui_draw_analog_clock(ctx, (int16_t)(ox + UI_W / 2), 160, 56);
+        ui_draw_analog_dial(ctx, (int16_t)(ox + UI_W / 2), 160, 56);
         uint32_t hh = 0U, mm = 0U, ss = 0U;
         ui_srv_get_hms(&hh, &mm, &ss, NULL);
         char buf[16];

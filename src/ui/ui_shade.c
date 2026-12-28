@@ -3,7 +3,7 @@
  *
  * Stage 0: Dynamic Notification Center (ongoing USB/Charging/Stopwatch + alerts,
  *          swipe-to-dismiss, Clear All, tap-to-open; zero static fake stubs).
- * Stage 1: Editable 2-column Quick Settings tile grid (12 real tiles, Edit mode
+ * Stage 1: Editable 2-column Quick Settings tile grid (13 tiles, Edit mode
  *          with add/remove, drag-reorder, tap-swap, reset, and Brightness SeekBar).
  */
 
@@ -73,6 +73,7 @@ static int16_t s_shade_down_y;
 static int16_t s_shade_start_y;
 static int16_t s_qs_start_scroll;
 static int16_t s_notif_scroll;
+static struct ui_notification s_nlist[UI_NOTIF_MAX];
 static int16_t s_notif_start_scroll;
 static int16_t s_notif_max_scroll;
 static int8_t  s_notif_swipe_idx = -1;
@@ -295,13 +296,14 @@ static void qs_exec_tile(enum qs_tile_id id) {
     case QS_WIFI: {
         struct ui_wifi_stats wst;
         ui_srv_wifi_get(&wst);
-        if (wst.link_state < 4U) {
-            int rc = ui_srv_wifi_set_power(1);
+        int want_on = (wst.link_state < 4U) ? 1 : 0;
+        int rc = ui_srv_wifi_set_power(want_on);
+        if (want_on) {
             ui_show_toast((rc == 0) ? "Starting Wi-Fi..." : "Wi-Fi busy");
-            ui_request_render();
         } else {
-            ui_srv_open_settings_page(11); /* SET_WIFI */
+            ui_show_toast((rc == 0) ? "Stopping Wi-Fi..." : "Wi-Fi busy");
         }
+        ui_request_render();
         break;
     }
     case QS_SLEEP:
@@ -487,7 +489,7 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
                 ui_request_render();
                 return 1;
             }
-            if (s_shade_page == 1U && x >= 150 && x < 196) {
+            if (s_shade_page == 1U && x >= 152 && x < 196) {
                 if (ui_is_locked()) {
                     ui_show_toast("Unlock device first");
                     return 1;
@@ -511,12 +513,12 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
 
         if (s_shade_page == 1U && s_qs_edit && y >= base_y + 244 && y < bot - 14) {
             if (s_qs_sel >= 0 && (uint8_t)s_qs_sel < s_qs_count) {
-                if (x < 78) {
+                if (x < 81) {
                     if (s_qs_sel > 0) {
                         qs_swap_slots((uint8_t)s_qs_sel, (uint8_t)(s_qs_sel - 1));
                         s_qs_sel--;
                     }
-                } else if (x < 156) {
+                } else if (x < 157) {
                     if ((uint8_t)(s_qs_sel + 1) < s_qs_count) {
                         qs_swap_slots((uint8_t)s_qs_sel, (uint8_t)(s_qs_sel + 1));
                         s_qs_sel++;
@@ -561,8 +563,7 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
                 int16_t ny = (int16_t)(y - (base_y + SHADE_NOTIF_Y - s_notif_scroll));
                 if (y >= base_y + SHADE_NOTIF_Y && ny >= 0) {
                     int idx = (int)(ny / SHADE_NOTIF_H);
-                    struct ui_notification nlist[UI_NOTIF_MAX];
-                    uint32_t ncnt = ui_notify_list(nlist, UI_NOTIF_MAX);
+                    uint32_t ncnt = ui_notify_list(s_nlist, UI_NOTIF_MAX);
                     if (idx >= 0 && (uint32_t)idx < ncnt) {
                         s_shade_hot = (int8_t)idx;
                     }
@@ -636,8 +637,7 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
             if (ui_abs16(dx) > UI_DRAG_SLOP || ui_abs16(dy) > UI_DRAG_SLOP) {
                 if (s_shade_page == 0U && s_shade_hot >= 0 && !ui_is_locked() &&
                     ui_abs16(dx) >= ui_abs16(dy)) {
-                    struct ui_notification nlist[UI_NOTIF_MAX];
-                    uint32_t ncnt = ui_notify_list(nlist, UI_NOTIF_MAX);
+                    uint32_t ncnt = ui_notify_list(s_nlist, UI_NOTIF_MAX);
                     if ((uint32_t)s_shade_hot < ncnt) {
                         s_shade_drag = 4U;
                         s_notif_swipe_idx = s_shade_hot;
@@ -756,10 +756,9 @@ int ui_shade_handle_input(const struct ipc_msg *msg) {
             return 1;
         }
         if (s_shade_page == 0U && hot >= 0) {
-            struct ui_notification nlist[UI_NOTIF_MAX];
-            uint32_t ncnt = ui_notify_list(nlist, UI_NOTIF_MAX);
+            uint32_t ncnt = ui_notify_list(s_nlist, UI_NOTIF_MAX);
             if ((uint32_t)hot < ncnt) {
-                ui_notify_activate(&nlist[hot]);
+                ui_notify_activate(&s_nlist[hot]);
                 return 1;
             }
         } else if (s_shade_page == 1U && hot >= 0) {
@@ -847,8 +846,7 @@ static void draw_notif_card(struct gfx_ctx *ctx, int16_t ox, int16_t y,
 }
 
 static void render_notifications(struct gfx_ctx *ctx, int16_t base_y, int translucent) {
-    struct ui_notification nlist[UI_NOTIF_MAX];
-    uint32_t cnt = ui_notify_list(nlist, UI_NOTIF_MAX);
+    uint32_t cnt = ui_notify_list(s_nlist, UI_NOTIF_MAX);
     int16_t view_y0 = (int16_t)(base_y + SHADE_NOTIF_Y);
     int16_t view_h = 200;
     s_notif_max_scroll = (cnt > 4U) ? (int16_t)((cnt - 4U) * SHADE_NOTIF_H) : 0;
@@ -863,16 +861,16 @@ static void render_notifications(struct gfx_ctx *ctx, int16_t base_y, int transl
         ui_draw_centered_text(ctx, UI_W / 2, (int16_t)(base_y + 124), &g_font_ui_md,
                               "No notifications", GFX_RGB(0xAA, 0xAA, 0xAA), GFX_RGB(0, 0, 0));
     } else {
-        gfx_set_clip(ctx, 0, view_y0, UI_W, view_h);
+        gfx_set_clip(ctx, 0, view_y0, UI_W, (int16_t)(view_y0 + view_h));
         for (uint32_t i = 0U; i < cnt; i++) {
             int16_t ox = (s_notif_swipe_idx == (int8_t)i) ? s_notif_swipe_dx : 0;
             int16_t ry = (int16_t)(view_y0 + (int16_t)i * SHADE_NOTIF_H - s_notif_scroll);
             if (ry + SHADE_NOTIF_H <= view_y0 || ry >= view_y0 + view_h) {
                 continue;
             }
-            draw_notif_card(ctx, ox, ry, &nlist[i], s_shade_hot == (int8_t)i, translucent);
+            draw_notif_card(ctx, ox, ry, &s_nlist[i], s_shade_hot == (int8_t)i, translucent);
         }
-        gfx_set_clip(ctx, 0, UI_STATUSBAR_H, UI_W, (int16_t)(base_y + SHADE_MAX_Y - UI_STATUSBAR_H));
+        gfx_set_clip(ctx, 0, UI_STATUSBAR_H, UI_W, (int16_t)(base_y + SHADE_MAX_Y));
     }
 
     ui_draw_centered_text(ctx, UI_W / 2, (int16_t)(base_y + 252), &g_font_ui_sm,
@@ -1065,8 +1063,7 @@ void ui_shade_render(struct gfx_ctx *ctx, int translucent) {
                               GFX_RGB(0x88, 0x88, 0x88));
 
         if (s_shade_page == 0U) {
-            struct ui_notification nlist[UI_NOTIF_MAX];
-            uint32_t cnt = ui_notify_list(nlist, UI_NOTIF_MAX);
+            uint32_t cnt = ui_notify_list(s_nlist, UI_NOTIF_MAX);
             if (cnt > 0U) {
                 ui_kit_draw_key(ctx, 146, (int16_t)(base_y + 8), 48, 22, "CLEAR",
                                 GFX_RGB(0x20, 0x20, 0x24), t->text_pri, 0);
@@ -1089,7 +1086,7 @@ void ui_shade_render(struct gfx_ctx *ctx, int translucent) {
         render_quick_settings(ctx, base_y, &st, translucent);
     }
 
-    gfx_set_clip(ctx, 0, UI_STATUSBAR_H, UI_W, (int16_t)(UI_H - UI_STATUSBAR_H));
+    gfx_set_clip(ctx, 0, UI_STATUSBAR_H, UI_W, UI_H);
 
     if (translucent) {
         gfx_fill_rect_a4(ctx, 0, (int16_t)(y1 - 14), UI_W, 13, GFX_RGB(0x0A, 0x0A, 0x0A), 12U);

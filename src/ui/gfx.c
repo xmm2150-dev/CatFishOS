@@ -531,8 +531,19 @@ void gfx_blit_rgb565(struct gfx_ctx *ctx, int16_t x, int16_t y,
     for (int16_t row = 0; row < h; row++) {
         uint16_t *dst = ctx->fb + ((int32_t)(y + row) * ctx->w) + x;
         const uint16_t *src = rgb565 + ((uint32_t)(sy0 + row) * iw) + (uint32_t)sx0;
-        for (int16_t col = 0; col < w; col++) {
-            dst[col] = src[col];
+        int16_t rem = w;
+        if (rem >= 2 && ((((uintptr_t)dst) | ((uintptr_t)src)) & 3U) == 0U) {
+            uint32_t *d32 = (uint32_t *)dst;
+            const uint32_t *s32 = (const uint32_t *)src;
+            while (rem >= 2) {
+                *d32++ = *s32++;
+                rem -= 2;
+            }
+            dst = (uint16_t *)d32;
+            src = (const uint16_t *)s32;
+        }
+        while (rem-- > 0) {
+            *dst++ = *src++;
         }
     }
     dirty_rows(ctx, y, (int16_t)(y + h));

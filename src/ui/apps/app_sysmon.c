@@ -102,7 +102,7 @@ static void sysmon_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     ui_fmt_u32(l0, sizeof(l0), &pos, st.lcd_dma_irqs);
     ui_fmt_str(l0, sizeof(l0), &pos, " frm | ");
     ui_fmt_u32(l0, sizeof(l0), &pos, st.lcd_dma_wfis);
-    ui_fmt_str(l0, sizeof(l0), &pos, " wfi | 83 FPS");
+    ui_fmt_str(l0, sizeof(l0), &pos, " wfi");
     ui_draw_list_row(ctx, &s_sys_pg.list, ox, 3U, "Display GRA DMA", l0,
                      st.lcd_dma_on ? "IRQ" : "POLL", st.lcd_dma_on, UI_ROW_PLAIN, 0);
 

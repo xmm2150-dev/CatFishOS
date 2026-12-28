@@ -46,7 +46,7 @@ static const struct settings_cat s_set_cats[SET_MAIN_CAT_CNT] = {
     { SET_BATTERY,  "Battery",            &g_ic_set_battery },
     { SET_USB,      "USB & Connectivity", &g_ic_set_usb },
     { SET_INPUT,    "Input & Touch",      &g_ic_set_input },
-    { SET_MEMORY,   "Storage & Memory",   &g_ic_set_storage },
+    { SET_MEMORY,   "Memory",             &g_ic_set_storage },
     { SET_DATETIME, "Date & Time",        &g_ic_set_time },
     { SET_ABOUT,    "About CatFishOS",    &g_ic_set_about }
 };
@@ -225,17 +225,17 @@ static int16_t set_cat_rel_y(int idx) {
 
 static uint16_t settings_sub_rows(enum settings_page p) {
     switch (p) {
-    case SET_DISPLAY:        return 8U;
+    case SET_DISPLAY:        return 7U;
     case SET_SOUND:          return 7U;
-    case SET_BATTERY:        return 5U;
+    case SET_BATTERY:        return 2U;
     case SET_WIFI:           return (uint16_t)(2U + s_wifi_bss_cnt);
     case SET_WIFI_ADV:       return 7U;
     case SET_WIFI_SAVED:     return (uint16_t)((s_wifi_saved_cnt > 0U) ? s_wifi_saved_cnt : 1U);
-    case SET_USB:            return 3U;
-    case SET_INPUT:          return 3U;
-    case SET_MEMORY:         return 4U;
-    case SET_DATETIME:       return 5U;
-    case SET_ABOUT:          return 10U;
+    case SET_USB:            return 2U;
+    case SET_INPUT:          return 1U;
+    case SET_MEMORY:         return 3U;
+    case SET_DATETIME:       return 3U;
+    case SET_ABOUT:          return 9U;
     case SET_LICENSES:       return 5U;
     case SET_PHOTO_LICENSES: return (uint16_t)ui_srv_wallpaper_count();
     default:                 return (uint16_t)SET_MAIN_CAT_CNT;
@@ -537,7 +537,7 @@ static void settings_on_row_tap(void *user, int row) {
                             &s_ed_hh, &s_ed_mm, &s_ed_ss);
         s_dt_edit = (row == 0) ? 1U : 2U;
         s_dt_hot = -1;
-    } else if (s_set_page == SET_ABOUT && row == 5) {
+    } else if (s_set_page == SET_ABOUT && row == 4) {
         settings_open_page(SET_LICENSES, 1);
         return;
     } else if (s_set_page == SET_LICENSES && row == 4) {
@@ -1083,8 +1083,6 @@ static void settings_render_display(struct gfx_ctx *ctx, int16_t ox,
     ui_draw_list_row(ctx, list, ox, 6U, "CPU Frequency Scaling",
                      st->dvfs_sched ? "Auto 26-208 MHz (Sched)" : "Fixed 208 MHz",
                      st->dvfs_sched ? "AUTO" : "MAX", st->dvfs_sched, UI_ROW_TOGGLE, st->dvfs_sched);
-    ui_draw_list_row(ctx, list, ox, 7U, "Display Panel",
-                     "240x320 QVGA LCD", NULL, 0, UI_ROW_PLAIN, 0);
 }
 
 static void settings_render_sound(struct gfx_ctx *ctx, int16_t ox,
@@ -1157,24 +1155,10 @@ static void settings_render_battery(struct gfx_ctx *ctx, int16_t ox,
                      chg_src, chg_badge,
                      (st->charging || st->charge_full) ? 1 : 0, UI_ROW_PLAIN, 0);
     ui_draw_list_row(ctx, list, ox, 1U, "USB Charging",
-                     st->chg_user_off ? "Paused by user" : "Charging enabled",
-                     NULL, st->charging, UI_ROW_TOGGLE, st->chg_user_off ? 0 : 1);
-    ui_draw_list_row(ctx, list, ox, 2U, "Battery Health",
-                     st->battery_ok ? "Good (Li-Ion)" : "No battery detected",
-                     st->battery_ok ? "GOOD" : "NONE",
-                     st->battery_ok, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 3U, "Power Management",
-                     st->pmu_present ? "MAX8985 PMIC" : "Not detected",
-                     st->pmu_present ? "ON" : "OFF",
-                     st->pmu_present, UI_ROW_PLAIN, 0);
-
-    struct ui_bat_hist_meta bmeta;
-    (void)ui_srv_get_bat_history(NULL, 0U, &bmeta);
-    char l0[48];
-    size_t pos = 0U;
-    ui_fmt_u32(l0, sizeof(l0), &pos, bmeta.count);
-    ui_fmt_str(l0, sizeof(l0), &pos, " samples (24h window)");
-    ui_draw_list_row(ctx, list, ox, 4U, "History Log", l0, "24H", 0, UI_ROW_PLAIN, 0);
+                     (st->charger_type == 0U) ? "No cable connected"
+                     : (st->chg_user_off ? "Paused by user" : "Charging enabled"),
+                     NULL, st->charging, UI_ROW_TOGGLE,
+                     (st->charger_type != 0U && !st->chg_user_off) ? 1 : 0);
 
     settings_render_battery_chart(ctx, ox, st);
 }
@@ -1185,12 +1169,9 @@ static void settings_render_usb(struct gfx_ctx *ctx, int16_t ox,
     ui_draw_list_row(ctx, list, ox, 0U, "USB Connection",
                      st->usb_cfg ? "USB cable connected" : "Disconnected",
                      st->usb_cfg ? "ON" : "OFF", st->usb_cfg, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 1U, "USB Role",
-                     st->usb_cfg ? "Data & Charging" : "Standby",
-                     st->usb_cfg ? "ACTIVE" : "IDLE", st->usb_cfg, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 2U, "USB Controller",
-                     "USB 2.0 OTG",
-                     st->dwc2_irq_on ? "ON" : "OFF", st->dwc2_irq_on, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 1U, "USB Interrupts",
+                     st->dwc2_irq_on ? "IRQ mode" : "Polling fallback",
+                     st->dwc2_irq_on ? "IRQ" : "POLL", st->dwc2_irq_on, UI_ROW_PLAIN, 0);
 }
 
 static void settings_render_input(struct gfx_ctx *ctx, int16_t ox,
@@ -1199,10 +1180,6 @@ static void settings_render_input(struct gfx_ctx *ctx, int16_t ox,
     ui_draw_list_row(ctx, list, ox, 0U, "Touchscreen",
                      st->tsp_present ? "Capacitive multi-touch" : "Unavailable",
                      st->tsp_present ? "ON" : "OFF", st->tsp_present, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 1U, "Hardware Keys",
-                     "Home, Power, Volume Up/Down", "ON", 1, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 2U, "Touch Keys",
-                     "Menu (Left), Back (Right)", "ON", 1, UI_ROW_PLAIN, 0);
 }
 
 static void settings_render_memory(struct gfx_ctx *ctx, int16_t ox,
@@ -1231,10 +1208,8 @@ static void settings_render_memory(struct gfx_ctx *ctx, int16_t ox,
     pos = 0U;
     ui_fmt_u32(l0, sizeof(l0), &pos, st->mm_allocs);
     ui_fmt_str(l0, sizeof(l0), &pos, " live allocations");
-    ui_draw_list_row(ctx, list, ox, 2U, "Kernel Memory",
-                     l0, "OK", 1, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 3U, "NVRAM Protection",
-                     "Calibration & IMEI locked", "LOCKED", 1, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 2U, "Heap Allocations",
+                     l0, NULL, 0, UI_ROW_PLAIN, 0);
 }
 
 static void settings_render_datetime(struct gfx_ctx *ctx, int16_t ox,
@@ -1259,14 +1234,10 @@ static void settings_render_datetime(struct gfx_ctx *ctx, int16_t ox,
 
     ui_srv_fmt_date(l0, sizeof(l0), yr, mo, dy, wd);
     ui_draw_list_row(ctx, list, ox, 1U, "Set Date", l0, "EDIT", 1, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 2U, "Clock Source", "32.768 kHz RTC",
-                     NULL, 0, UI_ROW_PLAIN, 0);
     pos = 0U;
     ui_fmt_u32(l0, sizeof(l0), &pos, st->uptime_ms / 1000U);
     ui_fmt_str(l0, sizeof(l0), &pos, " s");
-    ui_draw_list_row(ctx, list, ox, 3U, "System Uptime", l0, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 4U, "System Tick", "250 Hz (4 ms)",
-                     NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 2U, "System Uptime", l0, NULL, 0, UI_ROW_PLAIN, 0);
 }
 
 static void settings_render_about(struct gfx_ctx *ctx, int16_t ox,
@@ -1288,21 +1259,19 @@ static void settings_render_about(struct gfx_ctx *ctx, int16_t ox,
                      "Samsung GT-S5222", NULL, 0, UI_ROW_PLAIN, 0);
     ui_draw_list_row(ctx, list, ox, 2U, "Processor",
                      cpu_line, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 3U, "Memory Protection",
-                     "MMU SVC32 / USR32", NULL, 0, UI_ROW_PLAIN, 0);
     pos = 0U;
     ui_fmt_u32(l0, sizeof(l0), &pos, nth);
     ui_fmt_str(l0, sizeof(l0), &pos, " active threads");
-    ui_draw_list_row(ctx, list, ox, 4U, "Kernel Scheduler", l0, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 5U, "Open Source Licenses",
+    ui_draw_list_row(ctx, list, ox, 3U, "Kernel Scheduler", l0, NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 4U, "Open Source Licenses",
                      "GPLv3, Apache 2.0, CC0", ">", 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 6U, "Build Type",
+    ui_draw_list_row(ctx, list, ox, 5U, "Build Type",
                      bi.build_type, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 7U, "Build Timestamp",
+    ui_draw_list_row(ctx, list, ox, 6U, "Build Timestamp",
                      bi.build_datetime, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 8U, "Compiler",
+    ui_draw_list_row(ctx, list, ox, 7U, "Compiler",
                      bi.compiler, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 9U, "Optimization Flags",
+    ui_draw_list_row(ctx, list, ox, 8U, "Optimization Flags",
                      bi.opt_flags, NULL, 0, UI_ROW_PLAIN, 0);
 }
 
@@ -1376,8 +1345,8 @@ static void settings_render_wifi_pw(struct gfx_ctx *ctx, int16_t ox) {
     const char *disp = (s_wifi_pw_len > 0U)
                      ? ((s_wifi_pw_len > 28U) ? (s_wifi_pw_buf + s_wifi_pw_len - 28U) : s_wifi_pw_buf)
                      : "(empty)";
-    gfx_draw_text(ctx, (int16_t)(ox + 14), 114, &g_font_ui_md, disp,
-                  (s_wifi_pw_len > 0U) ? t->text_pri : t->text_sec);
+    gfx_draw_text_clipped(ctx, (int16_t)(ox + 14), 114, 212, &g_font_ui_md, disp,
+                          (s_wifi_pw_len > 0U) ? t->text_pri : t->text_sec);
 
     /* 3 x 10 char rows (y = 148, 190, 232) + bottom action row (y = 274) */
     for (int r = 0; r < 3; r++) {
@@ -1432,7 +1401,7 @@ static int settings_wifi_pw_input(const struct ipc_msg *msg) {
     int16_t x = (int16_t)msg->arg[0];
     int16_t y = (int16_t)msg->arg[1];
     if (msg->type == IPC_MSG_TOUCH_DOWN) {
-        if (y >= UI_STATUSBAR_H && y < UI_CONTENT_Y0 && x < 72) {
+        if (y >= UI_STATUSBAR_H && y < UI_CONTENT_Y0 && x < 34) {
             s_wifi_pw_mode = 0U;
             ui_request_render();
             return 1;
@@ -1629,9 +1598,12 @@ static void settings_render_wifi_saved(struct gfx_ctx *ctx, int16_t ox,
 static void settings_render_page(struct gfx_ctx *ctx, enum settings_page page, int16_t ox) {
     const struct ui_theme *t = ui_theme_cur();
     gfx_set_clip(ctx, ox, UI_STATUSBAR_H, UI_W, UI_H);
+    const struct gfx_icon_a4 *act_ic = (s_dt_edit == 0U && s_wifi_pw_mode == 0U &&
+                                        (page == SET_WIFI || page == SET_WIFI_SAVED))
+                                       ? &g_ic_menu_refresh : NULL;
     ui_draw_actionbar(ctx, ox, 0, settings_page_title(page),
                       (page == SET_MAIN) ? &g_ic_app_settings : NULL,
-                      1, NULL, (s_dt_edit != 0U || s_wifi_pw_mode != 0U) ? NULL : &g_ic_menu_refresh,
+                      1, NULL, act_ic,
                       (page == s_set_page) ? s_set_pg.act_hot : UI_ACT_HIT_NONE);
 
     gfx_set_clip(ctx, ox, UI_CONTENT_Y0, UI_W, UI_H);

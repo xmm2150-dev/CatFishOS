@@ -117,7 +117,7 @@ static void bc1_blit_cover(struct gfx_ctx *ctx, int16_t dx, int16_t dy,
             }
         }
         if (ctx->track_dirty && ctx->dirty_cb != NULL) {
-            ctx->dirty_cb((uint16_t)y0, (uint16_t)(y1 - 1));
+            ctx->dirty_cb((uint16_t)y0, (uint16_t)y1);
         }
         return;
     }
@@ -175,7 +175,7 @@ static void bc1_blit_cover(struct gfx_ctx *ctx, int16_t dx, int16_t dy,
     }
 
     if (ctx->track_dirty && ctx->dirty_cb != NULL) {
-        ctx->dirty_cb((uint16_t)y0, (uint16_t)(y1 - 1));
+        ctx->dirty_cb((uint16_t)y0, (uint16_t)y1);
     }
 }
 

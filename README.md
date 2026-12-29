@@ -7,26 +7,25 @@ Output goes over USB (`058b:0041`, Bulk IN `EP 0x81` logs, Bulk OUT `EP 0x02` sh
 ## Status
 
 Working on real hardware (`ram-boot`):
-- ARMv6KZ kernel with MMU, write-back D-cache, ITCM high vectors (`0xFFFF0000`), preemptive SVC32/USR32 threads, `SWI` syscalls, coalescing heap + uncached DMA pool, IPC dispatcher (`cpu_wfi()` idle), `250 Hz` CAPCOM tick
+- ARMv6KZ kernel: MMU, WB D-cache, ITCM vectors (`0xFFFF0000`), SVC32/USR32 threads, `SWI` syscalls, heap + DMA pool, `cpu_wfi()` IPC dispatcher, `250 Hz` tick
 - USB log + interactive shell (`host/usb_log_reader.py`)
-- LCD (ILI9341 DBI + GRA DMA), 1-wire backlight, battery guard, `fbcon`
-- RTC / OSC32K, pure-IRQ 4-key keypad (`ICU 71`), pure-IRQ capacitive touch (`ICU 30`)
-- MAX8985 PMIC / ADC battery readout
-- TeakLite audio DSP + AFE (with optional vendor firmware)
-- On-die FM radio (with optional vendor firmware)
-- AR6005G Wi-Fi over USIF2 SPI (WPA2-PSK, ICMP/DHCP/DNS/TCP; requires vendor firmware)
-- 240x320 UI compositor with launcher, settings, clock, sysmon, console, calculator, touch test, recorder, FM radio
+- LCD (ILI9341 DBI + GRA DMA), backlight, battery guard, `fbcon`
+- RTC / OSC32K, IRQ keypad (`ICU 71`), IRQ capacitive touch (`ICU 30`)
+- MAX8985 PMIC, 10-bit ADC (`VBAT` `ch8`), charger control
+- TeakLite audio DSP + AFE (optional `vendor/` blob)
+- AR6005G Wi-Fi over USIF2 SPI (WPA2-PSK, `lwIP 2.2.1` dual-stack IPv4 + IPv6: DHCP/SLAAC, ICMP/ICMPv6, DNS A/AAAA, HTTP)
+- microSD / SDMMC1 (4-bit / 48 MHz High Speed, PIO + SDMA + `ICU 96` IRQ) and `FatFs R0.16` (FAT16/32 + exFAT read/write)
+- 240x320 UI compositor (launcher, settings, clock, sysmon, console, calculator, touch test, recorder, FM radio)
 
-Known issues / unfinished:
-- USB logging still hits a 64-byte cut / `EP 0x81` `EPIPE` loop on boot in some runs.
-- microSD / SDMMC1 (`CONFIG_SD=1`, SDHCI at `0xE1400000`) works at 4-bit / 48 MHz High Speed with PIO, zero-copy SDMA (`22260 KiB/s` raw read), Auto-CMD12, ICU 96 IRQ mode, and FatFs R0.16 (FAT16/32 + exFAT verified on a 64 GiB card at `18285 KiB/s` read / `9142 KiB/s` write); card detect debounce and UI integration are not implemented yet.
-- Bluetooth (`CONFIG_BT=1`, CSR8810 over USIF3) is experimental and silent over the air.
-- Cellular modem / GSM / EDGE (SIM, voice calls, SMS, mobile data) is not implemented.
-- Camera, sensors (proximity/accelerometer), and vibrator motor are not implemented.
-- No writable filesystem or persistent user storage (OneNAND access is strictly read-only).
+Not working / unfinished:
+- FM radio works only partially — tunes a few stations weakly and misses others; root cause unknown.
+- USB log can still hit a 64-byte cut / `EP 0x81` `EPIPE` loop on boot in some runs.
+- Bluetooth (CSR8810, USIF3) is broken/paused — HCI responds over UART, but nothing goes out over the air (`CLKN` runs ~7.5% fast).
+- Cellular modem (GSM) is partial / in development — RX works (scans GSM-900/DCS-1800 carriers, captures I/Q bursts, and decodes FCCH/SCH/BCCH SI4 on host); TX, SIM, calls, SMS, and EDGE are not implemented yet.
+- Camera, proximity/accelerometer, and vibrator.
+- OneNAND is read-only; persistent storage is on microSD only.
 - LCD DBI readback returns `0,0,0,0`.
-- Live hardware checks still pending: FM radio sensitivity re-test, PMU ADC channels and charging, UI visual pass, and sleep/wake IRQ-storm soak tests.
-- Proprietary firmware blobs (`audio_dsp_v3`, `fmr_fw`, `wifi_fw`, BT PSKeys) are not included in this repository. They live in an untracked `vendor/` directory; the `Makefile` checks for them with `$(wildcard ...)`.
+- Firmware blobs for audio, FM, Wi-Fi, BT, and GSM RF tables are not in this repo (they go in `vendor/`).
 
 ## Build and run
 
@@ -46,7 +45,7 @@ make DEFCONFIG=pmb8815_minimal all check
 make TOOLCHAIN=clang OPT_FLAG=-O2 LTO=1 all check test
 
 # Optional CLI overrides (CLI > defconfig > Makefile fallback):
-# DEBUG=1, CONFIG_WIFI=0, CONFIG_FMR=0, CONFIG_AUDIO=0, CONFIG_BT=1,
+# DEBUG=1, CONFIG_WIFI=0, CONFIG_FMR=0, CONFIG_AUDIO=0, CONFIG_BT=1, CONFIG_GSM_RX=0,
 # CONFIG_SELFTEST=1, CONFIG_DEVMEM=1, CONFIG_AUDIO_NAND=1, LCD_PANEL_BOE=1
 ```
 

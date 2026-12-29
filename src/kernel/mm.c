@@ -114,6 +114,9 @@ static void *arena_alloc(struct mm_arena *a, size_t size, size_t align) {
 
         uintptr_t b_addr = (uintptr_t)b;
         uintptr_t min_pay = b_addr + sizeof(struct mm_block);
+        if (min_pay > UINTPTR_MAX - mask) {
+            continue;
+        }
         uintptr_t pay = (min_pay + mask) & ~mask;
         if (pay != min_pay && (pay - min_pay) < sizeof(struct mm_block)) {
             /* Ensure any alignment prefix is large enough for a valid FREE header. */
@@ -291,7 +294,9 @@ void *krealloc(void *ptr, size_t new_size) {
 
     uint32_t flags = irq_save();
     struct mm_block *b = (struct mm_block *)((uintptr_t)ptr - sizeof(struct mm_block));
-    if (b->magic != MM_MAGIC_USED) {
+    if (b->magic != MM_MAGIC_USED || b->size < sizeof(struct mm_block) ||
+        (b->size & (MM_MIN_ALIGN - 1U)) != 0U ||
+        (uintptr_t)b + b->size > a->end) {
         irq_restore(flags);
         return NULL;
     }
@@ -367,7 +372,13 @@ size_t mm_dma_total_bytes(void) {
 #pragma GCC push_options
 #pragma GCC optimize("no-tree-loop-distribute-patterns")
 #endif
-static MM_NO_BUILTIN void mm_fill_bytes(void *dst, uint8_t v, size_t len) {
+#ifndef CATFISHOS_HOST_TEST
+#define USER_MEM_TEXT __attribute__((section(".user.text.mem"), used, noinline))
+#else
+#define USER_MEM_TEXT
+#endif
+
+static USER_MEM_TEXT MM_NO_BUILTIN void mm_fill_bytes(void *dst, uint8_t v, size_t len) {
     uint8_t *d = (uint8_t *)dst;
     while (len != 0U && (((uintptr_t)d) & 3U) != 0U) {
         *d++ = v;
@@ -396,7 +407,7 @@ static MM_NO_BUILTIN void mm_fill_bytes(void *dst, uint8_t v, size_t len) {
     }
 }
 
-static void mm_copy_fwd(void *dst, const void *src, size_t len) {
+static USER_MEM_TEXT MM_NO_BUILTIN void mm_copy_fwd(void *dst, const void *src, size_t len) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
     if (len >= 4U && ((((uintptr_t)d) ^ ((uintptr_t)s)) & 3U) == 0U) {
@@ -437,23 +448,23 @@ void mm_copy(void *dst, const void *src, size_t len) {
 }
 
 #ifndef CATFISHOS_HOST_TEST
-__attribute__((used)) MM_NO_BUILTIN void *memset(void *dst, int c, size_t len) {
+USER_MEM_TEXT MM_NO_BUILTIN void *memset(void *dst, int c, size_t len) {
     mm_fill_bytes(dst, (uint8_t)c, len);
     return dst;
 }
 
-__attribute__((used)) MM_NO_BUILTIN void *memcpy(void *dst, const void *src, size_t len) {
+USER_MEM_TEXT MM_NO_BUILTIN void *memcpy(void *dst, const void *src, size_t len) {
     mm_copy_fwd(dst, src, len);
     return dst;
 }
 
-__attribute__((used)) MM_NO_BUILTIN void *memmove(void *dst, const void *src, size_t len) {
+USER_MEM_TEXT MM_NO_BUILTIN void *memmove(void *dst, const void *src, size_t len) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
     if (d == s || len == 0U) {
         return dst;
     }
-    if ((uintptr_t)d < (uintptr_t)s || (uintptr_t)(d - s) >= len) {
+    if ((uintptr_t)d < (uintptr_t)s || ((uintptr_t)d - (uintptr_t)s) >= len) {
         mm_copy_fwd(dst, src, len);
     } else {
         d += len;
@@ -481,37 +492,38 @@ __attribute__((used)) MM_NO_BUILTIN void *memmove(void *dst, const void *src, si
 }
 
 #if defined(__clang__)
-/* AEABI memory/unaligned shims emitted by Clang/LLVM under arm-none-eabi. */
-__attribute__((used)) void __aeabi_memcpy(void *dst, const void *src, size_t n) {
+/* AEABI memory/unaligned shims emitted by Clang/LLVM under arm-none-eabi.
+ * Placed in .user.text.mem so USR32 code can call them safely. */
+USER_MEM_TEXT void __aeabi_memcpy(void *dst, const void *src, size_t n) {
     mm_copy_fwd(dst, src, n);
 }
-__attribute__((used)) void __aeabi_memcpy4(void *dst, const void *src, size_t n) {
+USER_MEM_TEXT void __aeabi_memcpy4(void *dst, const void *src, size_t n) {
     mm_copy_fwd(dst, src, n);
 }
-__attribute__((used)) void __aeabi_memcpy8(void *dst, const void *src, size_t n) {
+USER_MEM_TEXT void __aeabi_memcpy8(void *dst, const void *src, size_t n) {
     mm_copy_fwd(dst, src, n);
 }
-__attribute__((used)) void __aeabi_memclr4(void *dst, size_t n) {
+USER_MEM_TEXT void __aeabi_memclr4(void *dst, size_t n) {
     mm_fill_bytes(dst, 0U, n);
 }
-__attribute__((used)) void __aeabi_memclr8(void *dst, size_t n) {
+USER_MEM_TEXT void __aeabi_memclr8(void *dst, size_t n) {
     mm_fill_bytes(dst, 0U, n);
 }
-__attribute__((used)) uint32_t __aeabi_uread4(const void *src) {
+USER_MEM_TEXT uint32_t __aeabi_uread4(const void *src) {
     uint32_t v;
     mm_copy_fwd(&v, src, 4U);
     return v;
 }
-__attribute__((used)) uint32_t __aeabi_uwrite4(uint32_t val, void *dst) {
+USER_MEM_TEXT uint32_t __aeabi_uwrite4(uint32_t val, void *dst) {
     mm_copy_fwd(dst, &val, 4U);
     return val;
 }
-__attribute__((used)) uint64_t __aeabi_uread8(const void *src) {
+USER_MEM_TEXT uint64_t __aeabi_uread8(const void *src) {
     uint64_t v;
     mm_copy_fwd(&v, src, 8U);
     return v;
 }
-__attribute__((used)) uint64_t __aeabi_uwrite8(uint64_t val, void *dst) {
+USER_MEM_TEXT uint64_t __aeabi_uwrite8(uint64_t val, void *dst) {
     mm_copy_fwd(dst, &val, 8U);
     return val;
 }

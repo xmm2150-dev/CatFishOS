@@ -24,6 +24,8 @@ enum wifi_pm_policy {
 int wifi_svc_init(void);
 int wifi_svc_is_running(void);
 int wifi_svc_is_busy(void);
+int wifi_svc_hw_try_lock(int require_off);
+void wifi_svc_hw_unlock(void);
 int wifi_svc_has_saved_cred(const char *ssid);
 uint32_t wifi_svc_get_saved(char out_ssids[][33], uint8_t *out_has_pass, uint32_t max_entries);
 int wifi_svc_forget_cred(const char *ssid);

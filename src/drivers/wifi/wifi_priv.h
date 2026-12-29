@@ -34,7 +34,13 @@
 struct wifi_wpa_ctx {
     uint8_t  active;
     uint8_t  ptk_valid;
+    uint8_t  ptk_installed;
     uint8_t  grp_cipher;
+    uint8_t  replay_init;
+    uint8_t  last_replay[8];
+    uint8_t  last_gtk_id;
+    uint8_t  last_gtk_len;
+    uint8_t  last_gtk[WIFI_WPA_GTK_MAX_LEN];
     uint8_t  pmk[WIFI_WPA_PMK_LEN];
     uint8_t  anonce[WIFI_WPA_NONCE_LEN];
     uint8_t  snonce[WIFI_WPA_NONCE_LEN];

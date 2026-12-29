@@ -33,7 +33,11 @@ static void generate_snonce(uint8_t out[WIFI_WPA_NONCE_LEN]) {
     wifi_priv_copy(seed + 12U, wifi_priv_wpa.anonce, WIFI_WPA_NONCE_LEN);
     wifi_priv_snonce_ctr++;
     wifi_priv_put_le32(seed + 44U, wifi_priv_snonce_ctr);
-    wifi_priv_put_le32(seed + 48U, wifi_priv_st.rx_events ^ (wifi_priv_st.tx_cmds << 16) ^ 0x5A3CC3A5U);
+    uint32_t hw_ent = 0x5A3CC3A5U;
+#ifndef CATFISHOS_HOST_TEST
+    hw_ent ^= rd32(TIMER0_BASE + 0x20U) ^ rd32(TIMER0_BASE + 0x24U);
+#endif
+    wifi_priv_put_le32(seed + 48U, wifi_priv_st.rx_events ^ (wifi_priv_st.tx_cmds << 16) ^ hw_ent);
 
     uint8_t h0[WIFI_WPA_SHA1_LEN];
     uint8_t h1[WIFI_WPA_SHA1_LEN];
@@ -175,6 +179,18 @@ static int verify_eapol_mic(uint8_t *frame, uint32_t frame_len, const uint8_t kc
     return wifi_ct_eq(rx_mic, calc, 16U);
 }
 
+static int replay_is_greater(const uint8_t a[8], const uint8_t b[8]) {
+    for (uint32_t i = 0U; i < 8U; i++) {
+        if (a[i] > b[i]) {
+            return 1;
+        }
+        if (a[i] < b[i]) {
+            return 0;
+        }
+    }
+    return 0;
+}
+
 void wifi_priv_handle_eapol_rx(const uint8_t src_mac[ATH6KL_ETH_ALEN],
                             const uint8_t *payload, uint32_t len) {
     if (wifi_priv_wpa.active == 0U || len < EAPOL_KEY_HDR_LEN || len > sizeof(wifi_priv_eapol_buf)) {
@@ -200,10 +216,15 @@ void wifi_priv_handle_eapol_rx(const uint8_t src_mac[ATH6KL_ETH_ALEN],
     wifi_priv_copy(peer_mac, src_mac, ATH6KL_ETH_ALEN);
     if (wifi_priv_mem_eq(wifi_priv_st.conn_bssid, "\0\0\0\0\0\0", ATH6KL_ETH_ALEN)) {
         wifi_priv_copy(wifi_priv_st.conn_bssid, peer_mac, ATH6KL_ETH_ALEN);
+    } else if (!wifi_priv_mem_eq(peer_mac, wifi_priv_st.conn_bssid, ATH6KL_ETH_ALEN)) {
+        return;
     }
 
     uint16_t key_info = wifi_priv_get_be16(wifi_priv_eapol_buf + 5U);
     uint8_t desc_ver = (uint8_t)(key_info & 0x0007U);
+    if (desc_ver != 2U) {
+        return;
+    }
     uint8_t replay[8];
     uint8_t nonce[WIFI_WPA_NONCE_LEN];
     uint8_t rsc[8];
@@ -215,12 +236,23 @@ void wifi_priv_handle_eapol_rx(const uint8_t src_mac[ATH6KL_ETH_ALEN],
         return;
     }
 
+    if (wifi_priv_wpa.replay_init != 0U &&
+        !replay_is_greater(replay, wifi_priv_wpa.last_replay)) {
+        return;
+    }
+
     wifi_priv_st.eapol_rx_count++;
 
     /* Message 1/4: Pairwise=1, Ack=1, MIC=0, Install=0 */
     if ((key_info & (EAPOL_KEY_TYPE_PAIRWISE | EAPOL_KEY_ACK)) ==
             (EAPOL_KEY_TYPE_PAIRWISE | EAPOL_KEY_ACK) &&
         (key_info & (EAPOL_KEY_MIC | EAPOL_KEY_INSTALL)) == 0U) {
+        if (wifi_priv_wpa.ptk_installed != 0U ||
+            wifi_priv_st.eapol_state == WIFI_EAPOL_DONE) {
+            return;
+        }
+        wifi_priv_copy(wifi_priv_wpa.last_replay, replay, 8U);
+        wifi_priv_wpa.replay_init = 1U;
         wifi_priv_copy(wifi_priv_wpa.anonce, nonce, WIFI_WPA_NONCE_LEN);
         generate_snonce(wifi_priv_wpa.snonce);
         wifi_wpa_prf384(wifi_priv_wpa.pmk, wifi_priv_st.conn_bssid, wifi_priv_st.mac_addr,
@@ -263,30 +295,34 @@ void wifi_priv_handle_eapol_rx(const uint8_t src_mac[ATH6KL_ETH_ALEN],
             !wifi_priv_mem_eq(nonce, wifi_priv_wpa.anonce, WIFI_WPA_NONCE_LEN)) {
             return;
         }
+        if ((key_info & EAPOL_KEY_ENCRYPTED_DATA) == 0U ||
+            kd_len < 24U || (kd_len & 7U) != 0U ||
+            (uint32_t)(kd_len - 8U) > sizeof(wifi_priv_eapol_unwrapped)) {
+            return;
+        }
         if (!verify_eapol_mic(wifi_priv_eapol_buf, frame_len, wifi_priv_wpa.ptk)) {
             wifi_priv_st.eapol_state = WIFI_EAPOL_ERR;
             return;
         }
 
-        uint8_t has_gtk = 0U;
         uint8_t gtk_id = 0U;
         uint8_t gtk_len = 0U;
         uint8_t gtk[WIFI_WPA_GTK_MAX_LEN];
         wifi_priv_zero(gtk, sizeof(gtk));
-        if ((key_info & EAPOL_KEY_ENCRYPTED_DATA) != 0U &&
-            kd_len >= 24U && (kd_len & 7U) == 0U &&
-            (uint32_t)(kd_len - 8U) <= sizeof(wifi_priv_eapol_unwrapped)) {
-            size_t n_blk = (size_t)(kd_len / 8U) - 1U;
-            if (wifi_aes128_unwrap(wifi_priv_wpa.ptk + 16U, wifi_priv_eapol_buf + EAPOL_KEY_HDR_LEN,
-                                   n_blk, wifi_priv_eapol_unwrapped) != 0) {
-                wifi_priv_st.eapol_state = WIFI_EAPOL_ERR;
-                return;
-            }
-            if (wifi_wpa_parse_gtk_kde(wifi_priv_eapol_unwrapped, n_blk * 8U,
-                                       &gtk_id, gtk, &gtk_len) == 0) {
-                has_gtk = 1U;
-            }
+        size_t n_blk = (size_t)(kd_len / 8U) - 1U;
+        if (wifi_aes128_unwrap(wifi_priv_wpa.ptk + 16U, wifi_priv_eapol_buf + EAPOL_KEY_HDR_LEN,
+                               n_blk, wifi_priv_eapol_unwrapped) != 0) {
+            wifi_priv_st.eapol_state = WIFI_EAPOL_ERR;
+            return;
         }
+        if (wifi_wpa_parse_gtk_kde(wifi_priv_eapol_unwrapped, n_blk * 8U,
+                                   &gtk_id, gtk, &gtk_len) != 0) {
+            wifi_priv_st.eapol_state = WIFI_EAPOL_ERR;
+            return;
+        }
+
+        wifi_priv_copy(wifi_priv_wpa.last_replay, replay, 8U);
+        wifi_priv_wpa.replay_init = 1U;
 
         /* Send Message 4/4 unencrypted BEFORE installing pairwise PTK. */
         uint8_t m4[EAPOL_KEY_HDR_LEN];
@@ -310,18 +346,29 @@ void wifi_priv_handle_eapol_rx(const uint8_t src_mac[ATH6KL_ETH_ALEN],
         }
         wifi_priv_st.eapol_tx_count++;
 
-        static const uint8_t zero_rsc[8] = { 0U };
-        int ptk_rc = wifi_add_cipher_key(0U, WMI_CRYPT_AES, WMI_KEY_USAGE_PAIRWISE,
+        int ptk_rc = WIFI_OK;
+        if (wifi_priv_wpa.ptk_installed == 0U) {
+            static const uint8_t zero_rsc[8] = { 0U };
+            ptk_rc = wifi_add_cipher_key(0U, WMI_CRYPT_AES, WMI_KEY_USAGE_PAIRWISE,
                                          wifi_priv_wpa.ptk + 32U, 16U, zero_rsc,
                                          wifi_priv_st.conn_bssid);
-        if (ptk_rc == WIFI_OK) {
-            wifi_priv_st.key_ptk_ok = 1U;
+            if (ptk_rc == WIFI_OK) {
+                wifi_priv_wpa.ptk_installed = 1U;
+                wifi_priv_st.key_ptk_ok = 1U;
+            }
         }
         int gtk_rc = WIFI_OK;
-        if (has_gtk != 0U) {
+        int same_gtk = (wifi_priv_st.key_gtk_ok != 0U &&
+                        gtk_id == wifi_priv_wpa.last_gtk_id &&
+                        gtk_len == wifi_priv_wpa.last_gtk_len &&
+                        wifi_ct_eq(gtk, wifi_priv_wpa.last_gtk, gtk_len));
+        if (!same_gtk) {
             gtk_rc = install_gtk_key(gtk_id, gtk, gtk_len, rsc);
             if (gtk_rc == WIFI_OK) {
                 wifi_priv_st.key_gtk_ok = 1U;
+                wifi_priv_wpa.last_gtk_id = gtk_id;
+                wifi_priv_wpa.last_gtk_len = gtk_len;
+                wifi_priv_copy(wifi_priv_wpa.last_gtk, gtk, gtk_len);
             }
         }
         if (ptk_rc != WIFI_OK || gtk_rc != WIFI_OK) {
@@ -338,7 +385,8 @@ void wifi_priv_handle_eapol_rx(const uint8_t src_mac[ATH6KL_ETH_ALEN],
     if ((key_info & (EAPOL_KEY_TYPE_PAIRWISE | EAPOL_KEY_ACK | EAPOL_KEY_MIC |
                      EAPOL_KEY_SECURE | EAPOL_KEY_ENCRYPTED_DATA)) ==
             (EAPOL_KEY_ACK | EAPOL_KEY_MIC | EAPOL_KEY_SECURE | EAPOL_KEY_ENCRYPTED_DATA)) {
-        if (wifi_priv_wpa.ptk_valid == 0U || kd_len < 24U || (kd_len & 7U) != 0U ||
+        if (wifi_priv_st.eapol_state != WIFI_EAPOL_DONE ||
+            wifi_priv_wpa.ptk_valid == 0U || kd_len < 24U || (kd_len & 7U) != 0U ||
             (uint32_t)(kd_len - 8U) > sizeof(wifi_priv_eapol_unwrapped)) {
             return;
         }
@@ -361,6 +409,9 @@ void wifi_priv_handle_eapol_rx(const uint8_t src_mac[ATH6KL_ETH_ALEN],
             return;
         }
 
+        wifi_priv_copy(wifi_priv_wpa.last_replay, replay, 8U);
+        wifi_priv_wpa.replay_init = 1U;
+
         uint8_t g2[EAPOL_KEY_HDR_LEN];
         wifi_priv_zero(g2, sizeof(g2));
         g2[0] = 1U;
@@ -380,10 +431,19 @@ void wifi_priv_handle_eapol_rx(const uint8_t src_mac[ATH6KL_ETH_ALEN],
             return;
         }
         wifi_priv_st.eapol_tx_count++;
-        if (install_gtk_key(gtk_id, gtk, gtk_len, rsc) == WIFI_OK) {
-            wifi_priv_st.key_gtk_ok = 1U;
-        } else {
-            wifi_priv_st.eapol_state = WIFI_EAPOL_ERR;
+        int same_gtk = (wifi_priv_st.key_gtk_ok != 0U &&
+                        gtk_id == wifi_priv_wpa.last_gtk_id &&
+                        gtk_len == wifi_priv_wpa.last_gtk_len &&
+                        wifi_ct_eq(gtk, wifi_priv_wpa.last_gtk, gtk_len));
+        if (!same_gtk) {
+            if (install_gtk_key(gtk_id, gtk, gtk_len, rsc) == WIFI_OK) {
+                wifi_priv_st.key_gtk_ok = 1U;
+                wifi_priv_wpa.last_gtk_id = gtk_id;
+                wifi_priv_wpa.last_gtk_len = gtk_len;
+                wifi_priv_copy(wifi_priv_wpa.last_gtk, gtk, gtk_len);
+            } else {
+                wifi_priv_st.eapol_state = WIFI_EAPOL_ERR;
+            }
         }
     }
 }

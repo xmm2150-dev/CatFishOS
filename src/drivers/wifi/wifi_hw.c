@@ -694,10 +694,7 @@ static int ar6k_ops_mbox_read(void *ctx, uint8_t mbox, uint8_t *buf, uint32_t ca
         return WIFI_OK;
     }
     uint32_t plen = (avail < cap) ? avail : cap;
-    plen = (plen + (HIF_SPI_MBOX_BLOCK_SIZE - 1U)) & ~(HIF_SPI_MBOX_BLOCK_SIZE - 1U);
-    if (plen > cap) {
-        plen = cap & ~(HIF_SPI_MBOX_BLOCK_SIZE - 1U);
-    }
+    plen &= ~(HIF_SPI_MBOX_BLOCK_SIZE - 1U);
     if (plen < HTC_HDR_LENGTH) {
         return WIFI_OK;
     }

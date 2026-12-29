@@ -63,9 +63,11 @@ static int htc_connect_service(uint16_t svc_id, uint8_t *out_eid) {
         }
         if (got >= HTC_HDR_LENGTH) {
             uint16_t payld_len = wifi_priv_get_le16(wifi_priv_rx_buf + 2U);
+            if ((uint32_t)payld_len + HTC_HDR_LENGTH > got) {
+                return WIFI_ERR_PROTO;
+            }
             uint32_t data_len = payld_len;
-            if ((uint32_t)payld_len + HTC_HDR_LENGTH <= got &&
-                (wifi_priv_rx_buf[1] & HTC_FLG_RX_TRAILER) != 0U) {
+            if ((wifi_priv_rx_buf[1] & HTC_FLG_RX_TRAILER) != 0U) {
                 uint8_t tlen = wifi_priv_rx_buf[4];
                 if (tlen <= data_len) {
                     data_len -= tlen;
@@ -111,9 +113,11 @@ int wifi_htc_start(void) {
         }
         if (got >= HTC_HDR_LENGTH) {
             uint16_t payld_len = wifi_priv_get_le16(wifi_priv_rx_buf + 2U);
+            if ((uint32_t)payld_len + HTC_HDR_LENGTH > got) {
+                return WIFI_ERR_PROTO;
+            }
             uint32_t data_len = payld_len;
-            if ((uint32_t)payld_len + HTC_HDR_LENGTH <= got &&
-                (wifi_priv_rx_buf[1] & HTC_FLG_RX_TRAILER) != 0U) {
+            if ((wifi_priv_rx_buf[1] & HTC_FLG_RX_TRAILER) != 0U) {
                 uint8_t tlen = wifi_priv_rx_buf[4];
                 if (tlen <= data_len) {
                     data_len -= tlen;
@@ -641,7 +645,9 @@ static void handle_wmi_data(const uint8_t *buf, uint32_t len) {
     wifi_priv_st.last_rx_ethertype = ethertype;
     if (ethertype == WMI_ETH_P_EAPOL) {
         wifi_priv_handle_eapol_rx(src_mac, payld, plen);
-    } else if (wifi_priv_eth_rx_cb != NULL && plen <= 0xFFFFU) {
+    } else if (wifi_priv_st.link_state == WIFI_STATE_CONNECTED &&
+               (!wifi_priv_wpa.active || wifi_priv_st.key_ptk_ok != 0U) &&
+               wifi_priv_eth_rx_cb != NULL && plen <= 0xFFFFU) {
         wifi_priv_eth_rx_cb(src_mac, dst_mac, ethertype, payld, (uint16_t)plen, wifi_priv_eth_rx_ctx);
     }
 }
@@ -1047,7 +1053,9 @@ int wifi_wmi_raw_cmd(uint16_t cmd_id, const uint8_t *body, uint16_t body_len) {
 
 void wifi_get_state(struct wifi_state *out) {
     if (out != NULL) {
+        uint32_t flags = irq_save();
         *out = wifi_priv_st;
+        irq_restore(flags);
     }
 }
 
@@ -1055,11 +1063,13 @@ uint32_t wifi_get_bss_list(struct wifi_bss *out, uint32_t max_entries) {
     if (out == NULL || max_entries == 0U) {
         return 0U;
     }
+    uint32_t flags = irq_save();
     uint32_t copied = 0U;
     for (uint32_t i = 0U; i < WIFI_MAX_BSS && copied < max_entries; i++) {
         if (wifi_priv_bss[i].valid) {
             out[copied++] = wifi_priv_bss[i];
         }
     }
+    irq_restore(flags);
     return copied;
 }

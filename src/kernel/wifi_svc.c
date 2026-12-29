@@ -58,6 +58,7 @@ static ipc_port_t              s_port = IPC_PORT_NONE;
 static thread_id_t             s_tid = THREAD_INVALID_ID;
 static volatile int            s_running;
 static volatile int            s_busy;
+static volatile uint8_t        s_hw_locked;
 static struct wifi_svc_cmd     s_cmd;
 static struct wifi_saved_cred  s_saved[WIFI_SVC_MAX_SAVED];
 static uint32_t                s_saved_next;
@@ -184,7 +185,10 @@ int wifi_svc_forget_cred(const char *ssid) {
             s_saved[i].used = 0U;
             s_saved[i].has_pass = 0U;
             s_saved[i].ssid[0] = '\0';
-            s_saved[i].pass[0] = '\0';
+            volatile uint8_t *vp = (volatile uint8_t *)s_saved[i].pass;
+            for (size_t k = 0U; k < sizeof(s_saved[i].pass); k++) {
+                vp[k] = 0U;
+            }
             found = 1;
             break;
         }
@@ -650,17 +654,30 @@ static void svc_do_scan(const struct wifi_svc_cmd *cmd) {
 static void svc_do_connect(const struct wifi_svc_cmd *cmd) {
     net_reset();
     svc_net_active_begin();
-    const char *pass = cmd->has_pass ? cmd->pass : NULL;
-    if (pass == NULL) {
+    char pass_copy[65];
+    const char *pass = NULL;
+    if (cmd->has_pass) {
+        size_t plen = svc_strnlen(cmd->pass, sizeof(pass_copy) - 1U);
+        svc_copy_str(pass_copy, cmd->pass, plen);
+        pass = pass_copy;
+    } else {
+        uint32_t flags = irq_save();
         const struct wifi_saved_cred *saved = svc_find_cred(cmd->ssid);
         if (saved != NULL && saved->has_pass) {
-            pass = saved->pass;
+            size_t plen = svc_strnlen(saved->pass, sizeof(pass_copy) - 1U);
+            svc_copy_str(pass_copy, saved->pass, plen);
+            pass = pass_copy;
         }
+        irq_restore(flags);
     }
     int rc = (pass != NULL)
                  ? wifi_connect_wpa2_psk_passphrase(cmd->ssid, pass, 0U)
                  : wifi_connect_open(cmd->ssid, 0U);
     if (rc != WIFI_OK) {
+        volatile uint8_t *vp = (volatile uint8_t *)pass_copy;
+        for (size_t k = 0U; k < sizeof(pass_copy); k++) {
+            vp[k] = 0U;
+        }
         svc_net_active_end();
         klogf("[WIFI] connect rc=%d\n", rc);
         return;
@@ -697,6 +714,10 @@ static void svc_do_connect(const struct wifi_svc_cmd *cmd) {
     if (st.link_state == WIFI_STATE_CONNECTED) {
         svc_save_cred(cmd->ssid, pass, (pass != NULL) ? 1U : 0U);
         svc_do_dhcp(6000U);
+    }
+    volatile uint8_t *vp = (volatile uint8_t *)pass_copy;
+    for (size_t k = 0U; k < sizeof(pass_copy); k++) {
+        vp[k] = 0U;
     }
 }
 
@@ -744,6 +765,15 @@ static void wifi_svc_thread(void *arg) {
         struct ipc_msg msg;
         int rc = ipc_recv(s_port, &msg, wait_ms);
         if (rc == IPC_ERR_TIMEOUT) {
+            uint32_t tflags = irq_save();
+            int skip = (s_busy || s_hw_locked);
+            if (!skip) {
+                s_busy = 1;
+            }
+            irq_restore(tflags);
+            if (skip) {
+                continue;
+            }
             wifi_get_state(&st);
             if (st.link_state >= WIFI_STATE_HTC_READY) {
                 (void)svc_net_poll_step();
@@ -763,6 +793,9 @@ static void wifi_svc_thread(void *arg) {
                     s_prev_link_state = after.link_state;
                 }
             }
+            tflags = irq_save();
+            s_busy = 0;
+            irq_restore(tflags);
             continue;
         }
         if (rc != IPC_OK) {
@@ -821,7 +854,7 @@ static int svc_enqueue(const struct wifi_svc_cmd *cmd) {
         return WIFI_SVC_ERR;
     }
     uint32_t flags = irq_save();
-    if (s_busy) {
+    if (s_busy || s_hw_locked) {
         irq_restore(flags);
         return WIFI_SVC_BUSY;
     }
@@ -865,6 +898,7 @@ int wifi_svc_init(void) {
         return WIFI_SVC_ERR;
     }
     s_busy = 0;
+    s_hw_locked = 0U;
     s_prev_link_state = WIFI_STATE_OFF;
     if (thread_create("wifi", wifi_svc_thread, NULL, THREAD_PRIO_LOW,
                       8192U, &s_tid) != 0) {
@@ -881,7 +915,36 @@ int wifi_svc_is_running(void) {
 }
 
 int wifi_svc_is_busy(void) {
-    return s_busy;
+    return (s_busy || s_hw_locked) ? 1 : 0;
+}
+
+int wifi_svc_hw_try_lock(int require_off) {
+    uint32_t flags = irq_save();
+    if (!s_running) {
+        irq_restore(flags);
+        return WIFI_SVC_OK;
+    }
+    if (s_busy || s_hw_locked) {
+        irq_restore(flags);
+        return WIFI_SVC_BUSY;
+    }
+    if (require_off) {
+        struct wifi_state st;
+        wifi_get_state(&st);
+        if (st.link_state != WIFI_STATE_OFF) {
+            irq_restore(flags);
+            return WIFI_SVC_ERR;
+        }
+    }
+    s_hw_locked = 1U;
+    irq_restore(flags);
+    return WIFI_SVC_OK;
+}
+
+void wifi_svc_hw_unlock(void) {
+    uint32_t flags = irq_save();
+    s_hw_locked = 0U;
+    irq_restore(flags);
 }
 
 int wifi_svc_boot(uint32_t mode) {

@@ -860,7 +860,15 @@ int main(void) {
                      (const uint8_t *)"CatFishNet", 10U, 4096U, pmk, 32U);
     wifi_wpa_prf384(pmk, b1, st.mac_addr, anonce, snonce, ptk);
 
-    /* AP sends EAPOL-Key M1/4. */
+    /* Invalid GTK length (8 B) must be rejected by wifi_wpa_parse_gtk_kde. */
+    {
+        uint8_t bad_kde[16] = { 0xDDU, 14U, 0x00U, 0x0FU, 0xACU, 0x01U, 1U, 0U,
+                                1, 2, 3, 4, 5, 6, 7, 8 };
+        uint8_t gid = 0U, gbuf[32], glen = 0U;
+        assert(wifi_wpa_parse_gtk_kde(bad_kde, sizeof(bad_kde), &gid, gbuf, &glen) != 0);
+    }
+
+    /* AP sends spoofed EAPOL-Key M1/4 from wrong src_mac -> must be ignored. */
     uint8_t m1[99];
     memset(m1, 0, sizeof(m1));
     m1[0] = 1U; m1[1] = 3U; m1[2] = 0U; m1[3] = 95U;
@@ -868,6 +876,26 @@ int main(void) {
     m1[7] = 0U; m1[8] = 16U;
     m1[16] = 1U; /* replay=1 */
     memcpy(m1 + 17, anonce, 32U);
+    {
+        uint8_t evil_mac[6] = { 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x99 };
+        rx_push_eapol_from_ap(&mock, evil_mac, st.mac_addr, m1, sizeof(m1));
+        assert(wifi_poll(4U) == 1);
+        wifi_get_state(&st);
+        assert(st.eapol_state == WIFI_EAPOL_WAIT_M1 && st.eapol_tx_count == 0U);
+    }
+
+    /* Non-EAPOL data frame before PTK install must NOT reach eth_rx_cb. */
+    {
+        uint8_t pre_arp[6 + 22 + 28];
+        memset(pre_arp, 0, sizeof(pre_arp));
+        pre_arp[20] = 0xAA; pre_arp[21] = 0xAA; pre_arp[22] = 0x03;
+        pre_arp[26] = 0x08; pre_arp[27] = 0x06;
+        rx_push_htc(&mock, 2U, 0U, pre_arp, sizeof(pre_arp), NULL, 0U);
+        assert(wifi_poll(4U) == 1);
+        assert(g_eth_rx_hits == 0U);
+    }
+
+    /* AP sends legitimate EAPOL-Key M1/4. */
     rx_push_eapol_from_ap(&mock, b1, st.mac_addr, m1, sizeof(m1));
     assert(wifi_poll(4U) == 1);
     wifi_get_state(&st);
@@ -956,6 +984,35 @@ int main(void) {
     assert(mock.gtk_install_count == 2U && mock.gtk_cmd[0] == 2U);
     assert(memcmp(mock.gtk_cmd + 12, gtk2, 16U) == 0);
 
+    /* KRACK replay: replaying G1 (replay=3) and M3 (replay=2) must NOT reinstall keys. */
+    uint32_t tx_before = mock.tx_order_len;
+    rx_push_eapol_from_ap(&mock, b1, st.mac_addr, g1, sizeof(g1));
+    rx_push_eapol_from_ap(&mock, b1, st.mac_addr, m3, sizeof(m3));
+    assert(wifi_poll(4U) == 2);
+    assert(mock.gtk_install_count == 2U && mock.tx_order_len == tx_before);
+
+    /* KRACK duplicate-GTK with higher replay=4 must NOT call install_gtk_key again. */
+    g1[16] = 4U;
+    memset(g1 + 81, 0, 16U);
+    wifi_hmac_sha1(ptk, 16U, g1, sizeof(g1), calc);
+    memcpy(g1 + 81, calc, 16U);
+    rx_push_eapol_from_ap(&mock, b1, st.mac_addr, g1, sizeof(g1));
+    assert(wifi_poll(4U) == 1);
+    assert(mock.gtk_install_count == 2U);
+
+    /* KRACK M3 with higher replay=5 must NOT reinstall PTK (CVE-2017-13077). */
+    m3[16] = 5U;
+    memset(m3 + 81, 0, 16U);
+    wifi_hmac_sha1(ptk, 16U, m3, sizeof(m3), calc);
+    memcpy(m3 + 81, calc, 16U);
+    tx_before = mock.tx_order_len;
+    rx_push_eapol_from_ap(&mock, b1, st.mac_addr, m3, sizeof(m3));
+    assert(wifi_poll(4U) == 1);
+    /* Only M4 sent (no 0x10 PTK reinstall on tx_order). */
+    for (uint32_t ti = tx_before; ti < mock.tx_order_len; ti++) {
+        assert(mock.tx_order[ti] != 0x10U);
+    }
+
     wifi_wpa_set_snonce_override(NULL);
     mock.suppress_auto_connect_ev = 0;
 
@@ -1013,6 +1070,14 @@ int main(void) {
     assert(wifi_power_off() == WIFI_OK);
     wifi_get_state(&st);
     assert(st.link_state == WIFI_STATE_OFF && mock.powered == 0);
+
+    /* Truncated HTC READY payload (payld_len + HTC_HDR_LENGTH > got) -> WIFI_ERR_PROTO. */
+    {
+        uint8_t bad_hdr[6] = { HTC_ENDPOINT_0, 0U, 0x20U, 0x00U, 0U, 0U };
+        mock.rx_head = mock.rx_tail = 0U;
+        rx_push(&mock, bad_hdr, sizeof(bad_hdr));
+        assert(wifi_htc_start() == WIFI_ERR_PROTO);
+    }
 
     /* 6. Read-only USIF2 + PCL dump, then opt-in SPI init & polled xfer. */
     memset(g_pcl_regs, 0, sizeof(g_pcl_regs));

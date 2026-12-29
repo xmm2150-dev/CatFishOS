@@ -519,7 +519,7 @@ int wifi_wpa_parse_gtk_kde(const uint8_t *key_data, size_t len,
             key_data[off] == 0x00U && key_data[off + 1U] == 0x0FU &&
             key_data[off + 2U] == 0xACU && key_data[off + 3U] == 0x01U) {
             uint8_t glen = (uint8_t)(elen - 6U);
-            if (glen == 0U || glen > WIFI_WPA_GTK_MAX_LEN) {
+            if (glen != 16U && glen != 32U) {
                 return -1;
             }
             *out_key_id = (uint8_t)(key_data[off + 4U] & 0x03U);

@@ -1,609 +1,344 @@
 /*
- * app_settings_wifi.c - Settings Wi-Fi pages, AP/saved snapshots, and password UI.
+ * app_settings_wifi.c - Wi-Fi sub-page for Settings.
+ *
+ * Uses a filtered visible index array (s_vis_idx[]) so empty SSID slots never
+ * shift hit-tests away from the rendered AP rows.
  */
-
 #include "app_settings_priv.h"
 
-#include <stddef.h>
+#define WIFI_TOP_H 80 /* SwitchBar (42) + status/SCAN bar (38) */
+#define WIFI_ROW_H 48
 
-#define WIFI_AUTO_SCAN_MS 15000U
-#define WIFI_BSS_SNAP_MAX 12U
-#define WIFI_SAVED_MAX    4U
+static struct ui_abi_wifi_state s_st;
+static struct ui_scroll         s_sc;
+static uint8_t s_vis_idx[UI_ABI_MAX_WIFI];
+static uint8_t s_vis_count;
 
-static uint8_t              s_wifi_pw_mode;
-static uint8_t              s_wifi_kb_sym;
-static uint8_t              s_wifi_kb_shift;
-static int8_t               s_wifi_kb_hot = -1;
-static uint8_t              s_wifi_want_scan;
-static uint32_t             s_wifi_auto_scan_ms;
-static char                 s_wifi_target_ssid[33];
-static char                 s_wifi_pw_buf[64];
-static uint8_t              s_wifi_pw_len;
-static struct ui_wifi_bss   s_wifi_bss_snap[WIFI_BSS_SNAP_MAX];
-static uint32_t             s_wifi_bss_cnt;
-static struct ui_wifi_saved s_wifi_saved_snap[WIFI_SAVED_MAX];
-static uint32_t             s_wifi_saved_cnt;
+static uint8_t s_modal;
+static uint8_t s_shift;
+static char    s_sel_ssid[33];
+static char    s_pass[65];
+static uint8_t s_pass_len;
 
-static const char *const k_wifi_kb_lo[3]  = { "qwertyuiop", "asdfghjkl!", "zxcvbnm-_." };
-static const char *const k_wifi_kb_hi[3]  = { "QWERTYUIOP", "ASDFGHJKL@", "ZXCVBNM#?:" };
-static const char *const k_wifi_kb_sym[3] = { "1234567890", "!@#$%^&*()", "-_=+.,/?:;" };
+static const char *const s_kb_lo[3] = {
+    "qwertyuiop",
+    "asdfghjkl",
+    "zxcvbnm012",
+};
+static const char *const s_kb_hi[3] = {
+    "QWERTYUIOP",
+    "ASDFGHJKL",
+    "ZXCVBNM345",
+};
+static const char *const s_kb_syms = "6789.-_@!?";
 
-static int wifi_str_eq(const char *a, const char *b) {
-    size_t i = 0U;
-    while (a[i] != '\0' && b[i] != '\0') {
-        if (a[i] != b[i]) {
-            return 0;
+static void rebuild_vis_list(void) {
+    s_vis_count = 0U;
+    for (uint32_t i = 0U; i < s_st.bss_count && i < UI_ABI_MAX_WIFI; i++) {
+        if (s_st.aps[i].valid && s_st.aps[i].ssid[0] != '\0') {
+            s_vis_idx[s_vis_count++] = (uint8_t)i;
         }
-        i++;
     }
-    return (a[i] == b[i]) ? 1 : 0;
+    int32_t list_h = (int32_t)s_vis_count * WIFI_ROW_H + 8;
+    int32_t view_h = UI_BODY_H - WIFI_TOP_H;
+    ui_kit_scroll_set_max(&s_sc, (list_h > view_h) ? (list_h - view_h) : 0);
 }
 
-static void wifi_copy_ssid(char dst[33], const char *src) {
-    size_t i = 0U;
-    while (src[i] != '\0' && i < 32U) {
-        dst[i] = src[i];
-        i++;
-    }
-    dst[i] = '\0';
-}
-
-static void wifi_fmt_mac_hex(char out[18], const uint8_t mac[6]) {
-    static const char k_hex[] = "0123456789abcdef";
-    size_t p = 0U;
-    for (int i = 0; i < 6; i++) {
-        if (i > 0) {
-            out[p++] = ':';
-        }
-        out[p++] = k_hex[(mac[i] >> 4) & 0x0FU];
-        out[p++] = k_hex[mac[i] & 0x0FU];
-    }
-    out[p] = '\0';
-}
-
-static void wifi_refresh_snap(void) {
-    struct ui_wifi_stats wst;
-    ui_srv_wifi_get(&wst);
-    if (wst.link_state < 4U) {
-        s_wifi_bss_cnt = 0U;
+void settings_wifi_get_summary(char *out, uint32_t cap) {
+    if (!s_st.enabled) {
+        ui_strcpy(out, "Off", cap);
+    } else if (s_st.conn_ssid[0] != '\0') {
+        ui_strcpy(out, s_st.conn_ssid, cap);
     } else {
-        struct ui_wifi_bss raw[WIFI_BSS_SNAP_MAX];
-        uint32_t n = ui_srv_wifi_get_bss(raw, WIFI_BSS_SNAP_MAX);
-        uint8_t used[WIFI_BSS_SNAP_MAX];
-        for (uint32_t i = 0U; i < WIFI_BSS_SNAP_MAX; i++) {
-            used[i] = 0U;
-        }
-        uint32_t out_n = 0U;
-        /* Always pin the connected AP at index 0. */
-        if (wst.link_state == 7U && wst.ssid[0] != '\0') {
-            int found = -1;
-            for (uint32_t i = 0U; i < n; i++) {
-                if (raw[i].ssid[0] != '\0' && wifi_str_eq(raw[i].ssid, wst.ssid)) {
-                    found = (int)i;
-                    break;
-                }
-            }
-            if (found >= 0) {
-                s_wifi_bss_snap[out_n++] = raw[found];
-                used[found] = 1U;
-            } else {
-                struct ui_wifi_bss syn;
-                wifi_copy_ssid(syn.ssid, wst.ssid);
-                for (uint32_t k = 0U; k < 6U; k++) {
-                    syn.bssid[k] = 0U;
-                }
-                syn.freq_mhz = wst.freq_mhz;
-                syn.rssi_dbm = wst.rssi_dbm;
-                syn.sec_flags = 0U;
-                syn.saved = 0U;
-                s_wifi_bss_snap[out_n++] = syn;
-            }
-        }
-        /* Append remaining APs sorted by RSSI descending. */
-        while (out_n < WIFI_BSS_SNAP_MAX) {
-            int best = -1;
-            for (uint32_t i = 0U; i < n; i++) {
-                if (used[i]) {
-                    continue;
-                }
-                if (best < 0 || raw[i].rssi_dbm > raw[best].rssi_dbm) {
-                    best = (int)i;
-                }
-            }
-            if (best < 0) {
-                break;
-            }
-            used[best] = 1U;
-            s_wifi_bss_snap[out_n++] = raw[best];
-        }
-        s_wifi_bss_cnt = out_n;
-    }
-    if (settings_current_page() == SET_WIFI) {
-        settings_sync_list_rows((uint16_t)(2U + s_wifi_bss_cnt));
+        ui_strcpy(out, "On - Disconnected", cap);
     }
 }
 
-static void wifi_refresh_saved(void) {
-    s_wifi_saved_cnt = ui_srv_wifi_get_saved(s_wifi_saved_snap, WIFI_SAVED_MAX);
-    if (settings_current_page() == SET_WIFI_SAVED) {
-        settings_sync_list_rows((uint16_t)((s_wifi_saved_cnt > 0U) ? s_wifi_saved_cnt : 1U));
+void settings_wifi_tick(void) {
+    if (ui_srv_ctl(UI_CTL_WIFI_GET_STATE, &s_st, sizeof(s_st)) == 0) {
+        rebuild_vis_list();
     }
 }
 
-static void wifi_maybe_autoscan(int force) {
-    if (settings_current_page() != SET_WIFI || s_wifi_pw_mode != 0U) {
-        return;
-    }
-    struct ui_wifi_stats wst;
-    ui_srv_wifi_get(&wst);
-    if (wst.link_state < 4U || wst.busy || wst.scanning || wst.link_state == 6U) {
-        return;
-    }
-    uint32_t now = ui_srv_uptime_ms();
-    if (force || s_wifi_want_scan || (uint32_t)(now - s_wifi_auto_scan_ms) >= WIFI_AUTO_SCAN_MS) {
-        if (ui_srv_wifi_scan() == 0) {
-            s_wifi_want_scan = 0U;
-            s_wifi_auto_scan_ms = now;
-        }
+void settings_wifi_enter(void) {
+    s_modal = 0U;
+    s_shift = 0U;
+    ui_kit_scroll_init(&s_sc, 0);
+    settings_wifi_tick();
+}
+
+void settings_wifi_anim(uint32_t now_ms) {
+    if (!s_modal && ui_kit_scroll_tick(&s_sc, now_ms)) {
+        ui_srv_invalidate_band((int16_t)(UI_BODY_Y + WIFI_TOP_H), UI_H);
     }
 }
 
-static const char *wifi_kb_row_str(int row) {
-    if (s_wifi_kb_sym) {
-        return k_wifi_kb_sym[row];
-    }
-    return s_wifi_kb_shift ? k_wifi_kb_hi[row] : k_wifi_kb_lo[row];
-}
-
-static const char *wifi_sec_badge(uint8_t sec) {
-    if ((sec & (UI_WIFI_SEC_WPA2 | UI_WIFI_SEC_WPA3)) == (UI_WIFI_SEC_WPA2 | UI_WIFI_SEC_WPA3)) {
-        return "WPA2/3";
-    }
-    if ((sec & UI_WIFI_SEC_WPA3) != 0U) {
-        return "WPA3";
-    }
-    if ((sec & UI_WIFI_SEC_WPA2) != 0U) {
-        return "WPA2";
-    }
-    if ((sec & UI_WIFI_SEC_WPA) != 0U) {
-        return "WPA";
-    }
-    if ((sec & UI_WIFI_SEC_PRIV) != 0U) {
-        return "WEP";
-    }
-    return "OPEN";
-}
-
-static void wifi_render_pw(struct gfx_ctx *ctx, int16_t ox) {
-    const struct ui_theme *t = ui_theme_cur();
-    gfx_draw_text(ctx, (int16_t)(ox + 10), 66, &g_font_ui_bd, s_wifi_target_ssid, t->accent);
-    gfx_draw_text(ctx, (int16_t)(ox + 10), 86, &g_font_ui_sm, "Enter WPA2-PSK password (8..63):", t->text_sec);
-
-    gfx_fill_rect(ctx, (int16_t)(ox + 8), 106, 224, 30, GFX_RGB(0x10, 0x12, 0x16));
-    gfx_rect_outline(ctx, (int16_t)(ox + 8), 106, 224, 30, t->accent_dark);
-    const char *disp = (s_wifi_pw_len > 0U)
-                     ? ((s_wifi_pw_len > 28U) ? (s_wifi_pw_buf + s_wifi_pw_len - 28U) : s_wifi_pw_buf)
-                     : "(empty)";
-    gfx_draw_text_clipped(ctx, (int16_t)(ox + 14), 114, 212, &g_font_ui_md, disp,
-                          (s_wifi_pw_len > 0U) ? t->text_pri : t->text_sec);
-
-    /* 3 x 10 char rows (y = 148, 190, 232) + bottom action row (y = 274) */
-    for (int r = 0; r < 3; r++) {
-        const char *rs = wifi_kb_row_str(r);
-        int16_t ky = (int16_t)(148 + r * 42);
-        for (int c = 0; c < 10; c++) {
-            int16_t kx = (int16_t)(ox + c * 24 + 1);
-            char lbl[2] = { rs[c], '\0' };
-            int kid = r * 10 + c;
-            ui_kit_draw_key(ctx, kx, ky, 22, 36, lbl,
-                            GFX_RGB(0x1E, 0x20, 0x26), t->text_pri, s_wifi_kb_hot == kid);
-        }
-    }
-    ui_kit_draw_key(ctx, (int16_t)(ox + 2),   274, 56, 38, s_wifi_kb_sym ? "ABC" : "123",
-                    GFX_RGB(0x20, 0x24, 0x2C), t->text_pri, s_wifi_kb_hot == 30);
-    ui_kit_draw_key(ctx, (int16_t)(ox + 61),  274, 56, 38, s_wifi_kb_shift ? "low" : "UP",
-                    s_wifi_kb_shift ? t->accent_dark : GFX_RGB(0x20, 0x24, 0x2C),
-                    t->text_pri, s_wifi_kb_hot == 31);
-    ui_kit_draw_key(ctx, (int16_t)(ox + 120), 274, 56, 38, "DEL",
-                    GFX_RGB(0x2A, 0x1E, 0x20), t->text_pri, s_wifi_kb_hot == 32);
-    ui_kit_draw_key(ctx, (int16_t)(ox + 179), 274, 59, 38, "JOIN",
-                    t->accent_dark, GFX_RGB(0xFF, 0xFF, 0xFF), s_wifi_kb_hot == 33);
-}
-
-static int wifi_pw_hit(int16_t x, int16_t y) {
-    if (y >= 148 && y < 274) {
-        int r = (y - 148) / 42;
-        int c = x / 24;
-        if (r >= 0 && r < 3 && c >= 0 && c < 10) {
-            return r * 10 + c;
-        }
-        return -1;
-    }
-    if (y >= 274 && y < 316) {
-        if (x < 59)  return 30;
-        if (x < 118) return 31;
-        if (x < 177) return 32;
-        return 33;
-    }
-    return -1;
-}
-
-static void wifi_render_list(struct gfx_ctx *ctx, int16_t ox,
-                             const struct ui_list_state *list) {
-    if (s_wifi_pw_mode != 0U) {
-        wifi_render_pw(ctx, ox);
-        return;
-    }
-    struct ui_wifi_stats wst;
-    ui_srv_wifi_get(&wst);
-
-    char sub[56];
-    size_t pos = 0U;
-    if (wst.scanning) {
-        ui_fmt_str(sub, sizeof(sub), &pos, "Scanning...");
-    } else if (wst.link_state == 6U) {
-        ui_fmt_str(sub, sizeof(sub), &pos, "Connecting...");
-    } else if (wst.link_state == 7U && wst.ssid[0] != '\0') {
-        ui_fmt_str(sub, sizeof(sub), &pos, "Connected to ");
-        ui_fmt_str(sub, sizeof(sub), &pos, wst.ssid);
-    } else if (wst.link_state >= 4U) {
-        ui_fmt_str(sub, sizeof(sub), &pos, wst.busy ? "Working..." : "On");
-    } else {
-        ui_fmt_str(sub, sizeof(sub), &pos, "Off");
-    }
-    ui_draw_list_row(ctx, list, ox, 0U, "Wi-Fi", sub, NULL,
-                     wst.link_state == 7U, UI_ROW_TOGGLE, wst.link_state >= 4U);
-
-    for (uint32_t i = 0U; i < s_wifi_bss_cnt; i++) {
-        const struct ui_wifi_bss *b = &s_wifi_bss_snap[i];
-        const char *title = (b->ssid[0] != '\0') ? b->ssid : "<hidden>";
-        int is_cur = (wst.link_state == 7U && b->ssid[0] != '\0' &&
-                      wifi_str_eq(b->ssid, wst.ssid));
-        pos = 0U;
-        if (is_cur) {
-            ui_fmt_str(sub, sizeof(sub), &pos, "Connected | ");
-        }
-        ui_fmt_u32(sub, sizeof(sub), &pos, b->freq_mhz);
-        ui_fmt_str(sub, sizeof(sub), &pos, "MHz ");
-        ui_fmt_i32(sub, sizeof(sub), &pos, (int32_t)b->rssi_dbm);
-        ui_fmt_str(sub, sizeof(sub), &pos, "dBm");
-        if (b->saved && !is_cur) {
-            ui_fmt_str(sub, sizeof(sub), &pos, " | Saved");
-        }
-        ui_draw_list_row(ctx, list, ox, (uint16_t)(1U + i), title, sub,
-                         is_cur ? "CONN" : wifi_sec_badge(b->sec_flags),
-                         is_cur, UI_ROW_PLAIN, 0);
-    }
-
-    ui_draw_list_row(ctx, list, ox, (uint16_t)(1U + s_wifi_bss_cnt), "Advanced",
-                     "IP, ping, saved networks", ">", 0, UI_ROW_PLAIN, 0);
-}
-
-static void wifi_render_adv(struct gfx_ctx *ctx, int16_t ox,
-                            const struct ui_list_state *list) {
-    struct ui_wifi_stats wst;
-    ui_srv_wifi_get(&wst);
-    char sub[56], r0[20], sip[16], sgw[16], sdns[16], smask[16], smac[18];
-    size_t pos;
-
-    pos = 0U;
-    ui_fmt_u32(sub, sizeof(sub), &pos, s_wifi_saved_cnt);
-    ui_fmt_str(sub, sizeof(sub), &pos, (s_wifi_saved_cnt == 1U) ? " saved network" : " saved networks");
-    ui_draw_list_row(ctx, list, ox, 0U, "Saved networks", sub, ">",
-                     s_wifi_saved_cnt > 0U, UI_ROW_PLAIN, 0);
-
-    if (wst.ip != 0U) {
-        ui_srv_fmt_ip4(wst.ip, sip, sizeof(sip));
-        ui_draw_list_row(ctx, list, ox, 1U, "IP Address", sip, "DHCP", 1, UI_ROW_PLAIN, 0);
-    } else if (wst.dhcp_state == 1U || wst.dhcp_state == 2U) {
-        ui_draw_list_row(ctx, list, ox, 1U, "IP Address", "Obtaining IP...", "...", 0, UI_ROW_PLAIN, 0);
-    } else {
-        ui_draw_list_row(ctx, list, ox, 1U, "IP Address",
-                         (wst.link_state == 7U) ? "Tap to renew DHCP" : "Unavailable",
-                         "NONE", 0, UI_ROW_PLAIN, 0);
-    }
-
-    pos = 0U;
-    if (wst.gw != 0U) {
-        ui_srv_fmt_ip4(wst.gw, sgw, sizeof(sgw));
-        ui_srv_fmt_ip4(wst.dns, sdns, sizeof(sdns));
-        ui_fmt_str(sub, sizeof(sub), &pos, "GW ");
-        ui_fmt_str(sub, sizeof(sub), &pos, sgw);
-        ui_fmt_str(sub, sizeof(sub), &pos, " | DNS ");
-        ui_fmt_str(sub, sizeof(sub), &pos, sdns);
-    } else {
-        ui_fmt_str(sub, sizeof(sub), &pos, "Unavailable");
-    }
-    ui_draw_list_row(ctx, list, ox, 2U, "Gateway & DNS", sub, NULL, 0, UI_ROW_PLAIN, 0);
-
-    pos = 0U;
-    if (wst.ping_ok) {
-        ui_fmt_u32(r0, sizeof(r0), &pos, wst.ping_rtt_ms);
-        ui_fmt_str(r0, sizeof(r0), &pos, "ms");
-    } else {
-        ui_fmt_str(r0, sizeof(r0), &pos, (wst.gw != 0U) ? "PING" : "--");
-    }
-    ui_draw_list_row(ctx, list, ox, 3U, "Ping Gateway",
-                     (wst.gw != 0U) ? "Tap to send ICMP echo" : "Connect to Wi-Fi first",
-                     r0, wst.ping_ok, UI_ROW_PLAIN, 0);
-
-    if (wst.mask != 0U) {
-        ui_srv_fmt_ip4(wst.mask, smask, sizeof(smask));
-    } else {
-        smask[0] = '-'; smask[1] = '-'; smask[2] = '\0';
-    }
-    ui_draw_list_row(ctx, list, ox, 4U, "Subnet Mask", smask, NULL, 0, UI_ROW_PLAIN, 0);
-
-    wifi_fmt_mac_hex(smac, wst.mac);
-    ui_draw_list_row(ctx, list, ox, 5U, "MAC Address", smac, NULL, 0, UI_ROW_PLAIN, 0);
-
-    pos = 0U;
-    ui_fmt_str(sub, sizeof(sub), &pos, "RX ");
-    ui_fmt_u32(sub, sizeof(sub), &pos, wst.rx_pkts);
-    ui_fmt_str(sub, sizeof(sub), &pos, " / TX ");
-    ui_fmt_u32(sub, sizeof(sub), &pos, wst.tx_pkts);
-    ui_fmt_str(sub, sizeof(sub), &pos, " pkts");
-    ui_draw_list_row(ctx, list, ox, 6U, "IPv4 Traffic", sub, NULL, 0, UI_ROW_PLAIN, 0);
-}
-
-static void wifi_render_saved(struct gfx_ctx *ctx, int16_t ox,
-                              const struct ui_list_state *list) {
-    if (s_wifi_saved_cnt == 0U) {
-        ui_draw_list_row(ctx, list, ox, 0U, "No saved networks",
-                         "Connect to a Wi-Fi network", NULL, 0, UI_ROW_PLAIN, 0);
-        return;
-    }
-    for (uint32_t i = 0U; i < s_wifi_saved_cnt; i++) {
-        ui_draw_list_row(ctx, list, ox, (uint16_t)i,
-                         s_wifi_saved_snap[i].ssid,
-                         s_wifi_saved_snap[i].has_pass ? "WPA2-PSK | Tap to forget" : "Open | Tap to forget",
-                         "FORGET", i == 0U, UI_ROW_PLAIN, 0);
-    }
-}
-
-void settings_wifi_on_reset(void) {
-    s_wifi_pw_mode = 0U;
-    s_wifi_kb_hot = -1;
-    s_wifi_want_scan = 0U;
-}
-
-void settings_wifi_reset_modal(void) {
-    s_wifi_pw_mode = 0U;
-    s_wifi_kb_hot = -1;
-}
-
-int settings_wifi_in_pw_mode(void) {
-    return (s_wifi_pw_mode != 0U) ? 1 : 0;
-}
-
-uint16_t settings_wifi_row_count(enum settings_page p) {
-    if (p == SET_WIFI) {
-        return (uint16_t)(2U + s_wifi_bss_cnt);
-    }
-    if (p == SET_WIFI_ADV) {
-        return 7U;
-    }
-    if (p == SET_WIFI_SAVED) {
-        return (uint16_t)((s_wifi_saved_cnt > 0U) ? s_wifi_saved_cnt : 1U);
-    }
-    return 0U;
-}
-
-void settings_wifi_on_enter(void) {
-    if (settings_current_page() == SET_WIFI) {
-        s_wifi_want_scan = 1U;
-        wifi_refresh_snap();
-        wifi_maybe_autoscan(1);
-    }
-}
-
-void settings_wifi_on_open_page(enum settings_page p) {
-    if (p == SET_WIFI) {
-        wifi_refresh_snap();
-        s_wifi_want_scan = 1U;
-    } else if (p == SET_WIFI_ADV || p == SET_WIFI_SAVED) {
-        wifi_refresh_saved();
-    }
-}
-
-void settings_wifi_on_open_post_list(enum settings_page p) {
-    if (p == SET_WIFI) {
-        wifi_maybe_autoscan(1);
-    }
-}
-
-void settings_wifi_on_tick_1s(enum settings_page p) {
-    if (p == SET_WIFI) {
-        wifi_refresh_snap();
-        wifi_maybe_autoscan(0);
-    } else if (p == SET_WIFI_ADV || p == SET_WIFI_SAVED) {
-        wifi_refresh_saved();
-    }
-}
-
-void settings_wifi_on_act(enum settings_page p) {
-    if (p == SET_WIFI) {
-        wifi_refresh_snap();
-        wifi_maybe_autoscan(1);
-    } else if (p == SET_WIFI_SAVED) {
-        wifi_refresh_saved();
-    }
-}
-
-int settings_wifi_on_back(enum settings_page p) {
-    if (p == SET_WIFI && s_wifi_pw_mode != 0U) {
-        s_wifi_pw_mode = 0U;
-        ui_request_render();
+int settings_wifi_back(void) {
+    if (s_modal) {
+        s_modal = 0U;
+        ui_srv_invalidate();
         return 1;
     }
     return 0;
 }
 
-int settings_wifi_on_input(enum settings_page p, const struct ipc_msg *msg) {
-    if (p != SET_WIFI || s_wifi_pw_mode == 0U || msg == NULL) {
+int settings_wifi_is_modal(void) {
+    return s_modal ? 1 : 0;
+}
+
+void settings_wifi_trigger_scan(void) {
+    if (ui_srv_ctl(UI_CTL_WIFI_SCAN, NULL, 0U) == 0) {
+        ui_srv_toast("Scanning...");
+    } else {
+        ui_srv_toast("Scan failed");
+    }
+}
+
+static void draw_kb_modal(struct gfx_ctx *ctx, int16_t y0) {
+    const struct ui_theme *t = ui_srv_theme();
+    gfx_fill_rect(ctx, 0, y0, UI_W, (int16_t)(UI_H - y0), t->bg);
+
+    char hdr[44];
+    struct ui_strbuf sb;
+    ui_sb_init(&sb, hdr, sizeof(hdr));
+    ui_sb_puts(&sb, "Join ");
+    ui_sb_puts(&sb, s_sel_ssid);
+    gfx_draw_text_clipped(ctx, 12, (int16_t)(y0 + 10), UI_W - 24, &g_font_bd, hdr, t->text);
+
+    gfx_fill_rect(ctx, 12, (int16_t)(y0 + 36), UI_W - 24, 30, t->surface);
+    ui_kit_draw_divider(ctx, 12, (int16_t)(y0 + 66), UI_W - 24, t->accent);
+    gfx_draw_text_clipped(ctx, 16, (int16_t)(y0 + 43), UI_W - 32, &g_font_md,
+                          s_pass_len ? s_pass : "Passphrase",
+                          s_pass_len ? t->text : t->muted);
+
+    ui_kit_draw_flat_btn(ctx, 12, (int16_t)(y0 + 78), 96, 28, "CANCEL",
+                         t->surface_alt, t->text, 0, 0);
+    ui_kit_draw_flat_btn(ctx, 120, (int16_t)(y0 + 78), 108, 28, "CONNECT",
+                         CM_TEAL_500, CM_WHITE, 0, 1);
+
+    int16_t ky = (int16_t)(UI_H - 132);
+    gfx_fill_rect(ctx, 0, ky, UI_W, 132, CM_BG_900);
+    const char *const *rows = s_shift ? s_kb_hi : s_kb_lo;
+    int16_t kw = (int16_t)(UI_W / 10);
+    for (int r = 0; r < 3; r++) {
+        int len = 0;
+        while (rows[r][len] != '\0') len++;
+        int16_t x0 = (int16_t)((UI_W - len * kw) / 2);
+        for (int c = 0; c < len; c++) {
+            char ch[2] = { rows[r][c], '\0' };
+            int16_t kx = (int16_t)(x0 + c * kw + 1);
+            int16_t py = (int16_t)(ky + 4 + r * 31);
+            gfx_fill_rect(ctx, kx, py, (int16_t)(kw - 2), 27, CM_BG_800);
+            int16_t lw = gfx_measure_text(&g_font_sm, ch);
+            gfx_draw_text(ctx, (int16_t)(kx + (kw - 2 - lw) / 2), (int16_t)(py + 6),
+                          &g_font_sm, ch, CM_WHITE);
+        }
+    }
+    int16_t by = (int16_t)(ky + 97);
+    ui_kit_draw_flat_btn(ctx, 2, by, 38, 30, s_shift ? "ABC" : "abc",
+                         CM_BG_SEC, CM_TEAL_200, 0, 0);
+    for (int i = 0; i < 10; i++) {
+        char ch[2] = { s_kb_syms[i], '\0' };
+        int16_t kx = (int16_t)(42 + i * 16);
+        gfx_fill_rect(ctx, kx, by, 14, 30, CM_BG_800);
+        int16_t lw = gfx_measure_text(&g_font_sm, ch);
+        gfx_draw_text(ctx, (int16_t)(kx + (14 - lw) / 2), (int16_t)(by + 7),
+                      &g_font_sm, ch, CM_BG_100);
+    }
+    ui_kit_draw_flat_btn(ctx, 204, by, 34, 30, "DEL", CM_BG_SEC, CM_WHITE, 0, 0);
+}
+
+void settings_wifi_draw_body(struct gfx_ctx *ctx, int16_t y0) {
+    if (s_modal) {
+        draw_kb_modal(ctx, y0);
+        return;
+    }
+    const struct ui_theme *t = ui_srv_theme();
+    struct ui_strbuf sb;
+
+    gfx_fill_rect(ctx, 0, y0, UI_W, 42, CM_BG_800);
+    gfx_draw_text(ctx, 16, (int16_t)(y0 + 12), &g_font_bd,
+                  s_st.enabled ? "On" : "Off", CM_WHITE);
+    ui_kit_draw_switch(ctx, UI_W - 44, (int16_t)(y0 + 12), s_st.enabled, 1);
+
+    char sline[48];
+    ui_sb_init(&sb, sline, sizeof(sline));
+    if (!s_st.enabled) {
+        ui_sb_puts(&sb, "Wi-Fi is turned off");
+    } else if (s_st.conn_ssid[0] != '\0') {
+        ui_sb_puts(&sb, s_st.conn_ssid);
+        ui_sb_puts(&sb, " (");
+        ui_sb_ip4(&sb, s_st.ip_addr);
+        ui_sb_putc(&sb, ')');
+    } else if (s_st.busy) {
+        ui_sb_puts(&sb, "Scanning...");
+    } else {
+        ui_sb_puts(&sb, "Ready (");
+        ui_sb_u32(&sb, s_vis_count);
+        ui_sb_puts(&sb, " networks)");
+    }
+    gfx_draw_text_clipped(ctx, 16, (int16_t)(y0 + 53), UI_W - 86, &g_font_sm, sline, t->muted);
+    ui_kit_draw_flat_btn(ctx, UI_W - 64, (int16_t)(y0 + 48), 54, 24, "SCAN",
+                         CM_TEAL_500, CM_WHITE, 0, 1);
+    ui_kit_draw_divider(ctx, 0, (int16_t)(y0 + WIFI_TOP_H - 1), UI_W, t->divider);
+
+    int16_t list_y0 = (int16_t)(y0 + WIFI_TOP_H);
+    struct gfx_clip saved;
+    gfx_clip_push(ctx, 0, list_y0, UI_W, UI_H, &saved);
+    int16_t ry = (int16_t)(list_y0 - ui_kit_scroll_px(&s_sc));
+
+    for (uint8_t v = 0U; v < s_vis_count; v++) {
+        const struct ui_abi_wifi_ap *ap = &s_st.aps[s_vis_idx[v]];
+        int is_conn = (s_st.conn_ssid[0] != '\0' && ui_streq(ap->ssid, s_st.conn_ssid));
+        if (ry + WIFI_ROW_H > list_y0 && ry < UI_H) {
+            uint16_t ic_col = is_conn ? (t->is_dark ? CM_TEAL_200 : CM_TEAL_500) : t->muted;
+            gfx_blit_a4(ctx, 16, (int16_t)(ry + 16), &g_ic_wifi, ic_col);
+            gfx_draw_text_clipped(ctx, 44, (int16_t)(ry + 8), UI_W - 60,
+                                  &g_font_md, ap->ssid, t->text);
+            char sec[32];
+            ui_sb_init(&sb, sec, sizeof(sec));
+            ui_sb_puts(&sb, is_conn ? "Connected  " : (ap->sec_flags ? "Secured  " : "Open  "));
+            ui_sb_i32(&sb, ap->rssi_dbm);
+            ui_sb_puts(&sb, " dBm");
+            gfx_draw_text(ctx, 44, (int16_t)(ry + 26), &g_font_sm, sec,
+                          is_conn ? ic_col : t->muted);
+            ui_kit_draw_divider(ctx, 44, (int16_t)(ry + WIFI_ROW_H - 1),
+                                UI_W - 44, t->divider);
+        }
+        ry = (int16_t)(ry + WIFI_ROW_H);
+    }
+    ui_kit_scroll_draw_bar(&s_sc, ctx, list_y0, (int16_t)(UI_H - list_y0), t->muted);
+    gfx_clip_pop(ctx, &saved);
+}
+
+static void wipe_pass(void) {
+    volatile uint8_t *p = (volatile uint8_t *)s_pass;
+    for (size_t i = 0U; i < sizeof(s_pass); i++) {
+        p[i] = 0U;
+    }
+    s_pass_len = 0U;
+}
+
+static int kb_modal_touch(int ev, int16_t x, int16_t y, int16_t y0) {
+    if (ev != UI_EV_UP || !ui_srv_gesture_is_tap()) {
+        return 1;
+    }
+    if (ui_pt_in(x, y, 12, (int16_t)(y0 + 78), 96, 28)) {
+        wipe_pass();
+        s_modal = 0U;
+        ui_srv_invalidate();
+        return 1;
+    }
+    if (ui_pt_in(x, y, 120, (int16_t)(y0 + 78), 108, 28)) {
+        struct ui_abi_wifi_connect c;
+        ui_strcpy(c.ssid, s_sel_ssid, sizeof(c.ssid));
+        ui_strcpy(c.pass, s_pass, sizeof(c.pass));
+        int rc = ui_srv_ctl(UI_CTL_WIFI_CONNECT, &c, sizeof(c));
+        volatile uint8_t *cp = (volatile uint8_t *)c.pass;
+        for (size_t i = 0U; i < sizeof(c.pass); i++) cp[i] = 0U;
+        wipe_pass();
+        s_modal = 0U;
+        ui_srv_toast((rc == 0) ? "Connecting..." : "Connect failed");
+        ui_srv_invalidate();
+        return 1;
+    }
+    int16_t ky = (int16_t)(UI_H - 132);
+    if (y >= ky && y < ky + 93) {
+        int r = (y - ky - 4) / 31;
+        if (r >= 0 && r < 3) {
+            const char *row = s_shift ? s_kb_hi[r] : s_kb_lo[r];
+            int len = 0;
+            while (row[len] != '\0') len++;
+            int16_t kw = (int16_t)(UI_W / 10);
+            int16_t x0 = (int16_t)((UI_W - len * kw) / 2);
+            if (x >= x0) {
+                int col = (x - x0) / kw;
+                if (col >= 0 && col < len && s_pass_len + 1U < sizeof(s_pass)) {
+                    s_pass[s_pass_len++] = row[col];
+                    s_pass[s_pass_len] = '\0';
+                    ui_srv_invalidate_band((int16_t)(y0 + 34), (int16_t)(y0 + 70));
+                }
+            }
+        }
+        return 1;
+    }
+    int16_t by = (int16_t)(ky + 97);
+    if (y >= by) {
+        if (x < 40) {
+            s_shift = s_shift ? 0U : 1U;
+            ui_srv_invalidate_band(ky, UI_H);
+        } else if (x >= 204) {
+            if (s_pass_len > 0U) {
+                s_pass[--s_pass_len] = '\0';
+                ui_srv_invalidate_band((int16_t)(y0 + 34), (int16_t)(y0 + 70));
+            }
+        } else {
+            int i = (x - 42) / 16;
+            if (i >= 0 && i < 10 && s_pass_len + 1U < sizeof(s_pass)) {
+                s_pass[s_pass_len++] = s_kb_syms[i];
+                s_pass[s_pass_len] = '\0';
+                ui_srv_invalidate_band((int16_t)(y0 + 34), (int16_t)(y0 + 70));
+            }
+        }
+    }
+    return 1;
+}
+
+int settings_wifi_touch(int ev, int16_t x, int16_t y, int16_t y0) {
+    if (s_modal) {
+        return kb_modal_touch(ev, x, y, y0);
+    }
+    int16_t list_y0 = (int16_t)(y0 + WIFI_TOP_H);
+    if ((s_sc.dragging || y >= list_y0) && ui_kit_scroll_touch(&s_sc, ev, ui_srv_now_ms())) {
+        ui_srv_invalidate_band(list_y0, UI_H);
+        return 1;
+    }
+    if (ev != UI_EV_UP || !ui_srv_gesture_is_tap()) {
         return 0;
     }
-    if (msg->type == IPC_MSG_TOUCHKEY_DOWN && msg->arg[0] == UI_BEZEL_BACK) {
-        s_wifi_pw_mode = 0U;
-        ui_request_render();
+    if (ui_pt_in(x, y, 0, y0, UI_W, 42)) {
+        uint32_t next = s_st.enabled ? 0U : 1U;
+        if (ui_srv_ctl(UI_CTL_WIFI_SET_POWER, (void *)(uintptr_t)next, 0U) == 0) {
+            settings_wifi_tick();
+            ui_srv_notify_wifi_changed();
+            ui_srv_toast(next ? "Wi-Fi starting..." : "Wi-Fi off");
+        } else {
+            ui_srv_toast("Wi-Fi unavailable");
+        }
+        ui_srv_invalidate();
         return 1;
     }
-    int16_t x = (int16_t)msg->arg[0];
-    int16_t y = (int16_t)msg->arg[1];
-    if (msg->type == IPC_MSG_TOUCH_DOWN) {
-        if (y >= UI_STATUSBAR_H && y < UI_CONTENT_Y0 && x < 34) {
-            s_wifi_pw_mode = 0U;
-            ui_request_render();
+    if (ui_pt_in(x, y, UI_W - 68, (int16_t)(y0 + 44), 60, 30)) {
+        settings_wifi_trigger_scan();
+        return 1;
+    }
+    if (y >= list_y0) {
+        int32_t rel = (y - list_y0) + ui_kit_scroll_px(&s_sc);
+        int idx = rel / WIFI_ROW_H;
+        if (idx >= 0 && idx < (int)s_vis_count) {
+            const struct ui_abi_wifi_ap *ap = &s_st.aps[s_vis_idx[idx]];
+            if (s_st.conn_ssid[0] != '\0' && ui_streq(ap->ssid, s_st.conn_ssid)) {
+                int rc = ui_srv_ctl(UI_CTL_WIFI_DISCONNECT, NULL, 0U);
+                ui_srv_toast((rc == 0) ? "Disconnecting..." : "Disconnect failed");
+                settings_wifi_tick();
+                ui_srv_notify_wifi_changed();
+                ui_srv_invalidate();
+            } else if (!ap->sec_flags) {
+                struct ui_abi_wifi_connect c;
+                ui_strcpy(c.ssid, ap->ssid, sizeof(c.ssid));
+                c.pass[0] = '\0';
+                int rc = ui_srv_ctl(UI_CTL_WIFI_CONNECT, &c, sizeof(c));
+                ui_srv_toast((rc == 0) ? "Connecting..." : "Connect failed");
+            } else {
+                ui_strcpy(s_sel_ssid, ap->ssid, sizeof(s_sel_ssid));
+                s_pass[0] = '\0';
+                s_pass_len = 0U;
+                s_shift = 0U;
+                s_modal = 1U;
+                ui_srv_invalidate();
+            }
             return 1;
         }
-        s_wifi_kb_hot = (int8_t)wifi_pw_hit(x, y);
-        ui_request_render();
-        return 1;
-    }
-    if (msg->type == IPC_MSG_TOUCH_UP) {
-        int kid = wifi_pw_hit(x, y);
-        int hot = s_wifi_kb_hot;
-        s_wifi_kb_hot = -1;
-        if (kid >= 0 && kid == hot) {
-            if (kid < 30) {
-                int r = kid / 10;
-                int c = kid % 10;
-                if (s_wifi_pw_len < 63U) {
-                    s_wifi_pw_buf[s_wifi_pw_len++] = wifi_kb_row_str(r)[c];
-                    s_wifi_pw_buf[s_wifi_pw_len] = '\0';
-                }
-            } else if (kid == 30) {
-                s_wifi_kb_sym = s_wifi_kb_sym ? 0U : 1U;
-            } else if (kid == 31) {
-                s_wifi_kb_shift = s_wifi_kb_shift ? 0U : 1U;
-            } else if (kid == 32) {
-                if (s_wifi_pw_len > 0U) {
-                    s_wifi_pw_buf[--s_wifi_pw_len] = '\0';
-                }
-            } else if (kid == 33) {
-                if (s_wifi_pw_len < 8U) {
-                    ui_show_toast("Min 8 characters");
-                } else {
-                    int rc = ui_srv_wifi_connect(s_wifi_target_ssid, s_wifi_pw_buf);
-                    s_wifi_pw_mode = 0U;
-                    ui_show_toast((rc == 0) ? "Connecting..." : "Wi-Fi busy");
-                }
-            }
-        }
-        ui_request_render();
-        return 1;
     }
     return 0;
-}
-
-int settings_wifi_on_row_tap(enum settings_page p, int row) {
-    if (p == SET_WIFI) {
-        struct ui_wifi_stats wst;
-        ui_srv_wifi_get(&wst);
-        wifi_refresh_snap();
-        if (row == 0) {
-            int on = (wst.link_state < 4U) ? 1 : 0;
-            int rc = ui_srv_wifi_set_power(on);
-            if (rc == 0 && on) {
-                s_wifi_want_scan = 1U;
-                wifi_refresh_snap();
-                wifi_maybe_autoscan(1);
-            } else if (rc == 0) {
-                s_wifi_want_scan = 0U;
-                s_wifi_bss_cnt = 0U;
-                settings_sync_list_rows(2U);
-            }
-            ui_show_toast((rc == 0) ? (on ? "Starting Wi-Fi..." : "Stopping Wi-Fi...") : "Wi-Fi busy");
-        } else if (row == (int)(1U + s_wifi_bss_cnt)) {
-            settings_open_page(SET_WIFI_ADV, 1);
-            return 1;
-        } else if (row >= 1 && (uint32_t)(row - 1) < s_wifi_bss_cnt) {
-            const struct ui_wifi_bss *b = &s_wifi_bss_snap[row - 1];
-            int is_cur = (wst.link_state == 7U && b->ssid[0] != '\0' &&
-                          wifi_str_eq(b->ssid, wst.ssid));
-            if (is_cur) {
-                int rc = ui_srv_wifi_disconnect();
-                ui_show_toast((rc == 0) ? "Disconnecting..." : "Wi-Fi busy");
-            } else if (b->ssid[0] == '\0') {
-                ui_show_toast("Hidden SSID");
-            } else if ((b->sec_flags & (UI_WIFI_SEC_WPA | UI_WIFI_SEC_WPA2)) == 0U &&
-                       (b->sec_flags & UI_WIFI_SEC_WPA3) != 0U) {
-                ui_show_toast("WPA3-only unsupported");
-            } else if ((b->sec_flags & (UI_WIFI_SEC_WPA | UI_WIFI_SEC_WPA2)) == 0U || b->saved) {
-                int rc = ui_srv_wifi_connect(b->ssid, NULL);
-                ui_show_toast((rc == 0) ? "Connecting..." : "Wi-Fi busy");
-            } else {
-                wifi_copy_ssid(s_wifi_target_ssid, b->ssid);
-                s_wifi_pw_buf[0] = '\0';
-                s_wifi_pw_len = 0U;
-                s_wifi_kb_sym = 0U;
-                s_wifi_kb_shift = 0U;
-                s_wifi_kb_hot = -1;
-                s_wifi_pw_mode = 1U;
-            }
-        }
-        ui_request_render();
-        return 1;
-    }
-    if (p == SET_WIFI_ADV) {
-        struct ui_wifi_stats wst;
-        ui_srv_wifi_get(&wst);
-        if (row == 0) {
-            settings_open_page(SET_WIFI_SAVED, 1);
-            return 1;
-        } else if (row == 1) {
-            if (wst.link_state == 7U) {
-                int rc = ui_srv_wifi_dhcp_renew();
-                ui_show_toast((rc == 0) ? "Renewing DHCP..." : "Wi-Fi busy");
-            } else {
-                ui_show_toast("Not connected");
-            }
-        } else if (row == 3) {
-            if (wst.gw != 0U) {
-                int rc = ui_srv_wifi_ping_gw();
-                ui_show_toast((rc == 0) ? "Pinging gateway..." : "Wi-Fi busy");
-            } else {
-                ui_show_toast("No IP / gateway");
-            }
-        }
-        ui_request_render();
-        return 1;
-    }
-    if (p == SET_WIFI_SAVED) {
-        if (row >= 0 && (uint32_t)row < s_wifi_saved_cnt) {
-            if (ui_srv_wifi_forget(s_wifi_saved_snap[row].ssid) == 0) {
-                ui_show_toast("Network forgotten");
-                wifi_refresh_saved();
-            }
-        }
-        ui_request_render();
-        return 1;
-    }
-    return 0;
-}
-
-void settings_wifi_render_main_sub(char *sub, size_t cap) {
-    struct ui_wifi_stats wst;
-    size_t pos = 0U;
-    ui_srv_wifi_get(&wst);
-    if (wst.link_state == 7U && wst.ssid[0] != '\0') {
-        ui_fmt_str(sub, cap, &pos, wst.ssid);
-    } else if (wst.scanning) {
-        ui_fmt_str(sub, cap, &pos, "Scanning...");
-    } else if (wst.link_state >= 4U) {
-        ui_fmt_str(sub, cap, &pos, wst.busy ? "Working..." : "On");
-    } else {
-        ui_fmt_str(sub, cap, &pos, "Off");
-    }
-}
-
-void settings_wifi_render_page(enum settings_page p, struct gfx_ctx *ctx,
-                               int16_t ox, const struct ui_list_state *list) {
-    if (p == SET_WIFI) {
-        wifi_render_list(ctx, ox, list);
-    } else if (p == SET_WIFI_ADV) {
-        wifi_render_adv(ctx, ox, list);
-    } else if (p == SET_WIFI_SAVED) {
-        wifi_render_saved(ctx, ox, list);
-    }
 }

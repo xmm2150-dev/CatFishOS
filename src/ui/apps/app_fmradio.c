@@ -1,208 +1,212 @@
 /*
- * app_fmradio.c - AOSP Holo FM Radio app (X-GOLD 215 FMR 0xE1600000).
- *
- * Read-only probe status is shown honestly until live RF tuning is verified.
+ * app_fmradio.c - CyanogenMod 13.0 FM Radio (#607D8B / #455A64).
+ * Top-level app: NO back arrow (show_up = 0). Supports touch/drag tuning dial.
  */
 #include "ui_kit.h"
 
-#include <stddef.h>
+#define FMR_DIAL_Y   (UI_BODY_Y + 90)
+#define FMR_DIAL_H   32
+#define FMR_BTNS_Y   (FMR_DIAL_Y + 54)
+#define FMR_VOL_Y    (FMR_BTNS_Y + 34)
 
-static int      s_fm_act_hot = UI_ACT_HIT_NONE;
-static int8_t   s_fm_hot = -1; /* 0=-, 1=PWR, 2=+, 3=BAND, 4=MUTE, 5=OUT, 10..13=presets, 14=SAVE */
-static uint32_t s_fm_presets[4] = { 8800U, 9540U, 10120U, 10470U };
-static uint8_t  s_fm_psel;
+static struct ui_abi_fmr_state s_fmr;
+static uint8_t s_vol_drag;
+static uint8_t s_dial_drag;
 
-static void fm_fmt_freq(char *dst, size_t cap, uint32_t f10k) {
-    size_t pos = 0U;
-    ui_fmt_u32(dst, cap, &pos, f10k / 100U);
-    ui_fmt_ch(dst, cap, &pos, '.');
-    ui_fmt_u32(dst, cap, &pos, (f10k / 10U) % 10U);
+static void fm_refresh(void) {
+    (void)ui_srv_ctl(UI_CTL_FMR_GET_STATE, &s_fmr, sizeof(s_fmr));
 }
 
-static void fm_fmt_hex(char *dst, size_t cap, size_t *pos, uint32_t v) {
-    static const char hex[] = "0123456789abcdef";
-    for (int i = 28; i >= 0; i -= 4) {
-        ui_fmt_ch(dst, cap, pos, hex[(v >> (unsigned)i) & 0xFU]);
-    }
+static void fm_enter(int32_t arg) {
+    (void)arg;
+    s_vol_drag = 0U;
+    s_dial_drag = 0U;
+    fm_refresh();
 }
 
-static void fm_on_reset(void) {
-    (void)ui_srv_fmr_set_power(0);
-    s_fm_act_hot = UI_ACT_HIT_NONE;
-    s_fm_hot = -1;
+static void fm_leave(void) {
+    s_vol_drag = 0U;
+    s_dial_drag = 0U;
 }
 
-static void fm_on_enter(void) {
-    s_fm_act_hot = UI_ACT_HIT_NONE;
-    s_fm_hot = -1;
+static void fm_tick(void) {
+    fm_refresh();
+    ui_srv_invalidate_band(UI_BODY_Y, UI_H);
 }
 
-static void fm_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
-    (void)oy;
-    const struct ui_theme *t = ui_theme_cur();
-    struct ui_fmr_stats st;
-    ui_srv_fmr_get(&st);
-
-    gfx_set_clip(ctx, ox, UI_STATUSBAR_H, UI_W, UI_H);
-    ui_draw_actionbar(ctx, ox, 0, "FM Radio", &g_ic_app_fmradio, 1, NULL, NULL, s_fm_act_hot);
-    gfx_set_clip(ctx, ox, UI_CONTENT_Y0, UI_W, UI_H);
-    gfx_fill_rect(ctx, ox, UI_CONTENT_Y0, UI_W, (int16_t)(UI_H - UI_CONTENT_Y0), t->bg);
-
-    /* Tuner readout card */
-    gfx_fill_rect(ctx, (int16_t)(ox + 8), 64, UI_W - 16, 98, t->card_bg);
-    gfx_rect_outline(ctx, (int16_t)(ox + 8), 64, UI_W - 16, 98,
-                     st.hw_tuned ? t->accent : t->divider);
-
-    const char *badge = !st.powered ? "OFF"
-                      : (st.muted ? "MUTE" : (st.hw_tuned ? "ON" : "ERR"));
-    gfx_draw_text(ctx, (int16_t)(ox + 16), 72, &g_font_ui_sm, badge,
-                  st.powered ? t->accent : t->text_sec);
-    gfx_draw_text(ctx, (int16_t)(ox + 150), 72, &g_font_ui_sm,
-                  st.band ? "JP 76-90" : "EU 87-108", t->text_sec);
-
-    char fbuf[16];
-    fm_fmt_freq(fbuf, sizeof(fbuf), st.freq_10khz);
-    ui_draw_centered_text(ctx, (int16_t)(ox + 104), 92, &g_font_ui_xl,
-                          fbuf, t->text_pri, t->card_bg);
-    gfx_draw_text(ctx, (int16_t)(ox + 148), 99, &g_font_ui_md, "MHz", t->text_sec);
-
-    /* Analog dial bar */
-    uint32_t lo = st.band ? 7600U : 8750U;
-    uint32_t span = st.band ? 1400U : 2050U;
-    int16_t dx = (int16_t)(ox + 16), dw = UI_W - 32;
-    gfx_fill_rect(ctx, dx, 126, dw, 14, GFX_RGB(0x0B, 0x10, 0x16));
-    for (int i = 0; i <= 10; i++) {
-        int16_t tx = (int16_t)(dx + (i * dw) / 10);
-        gfx_fill_rect(ctx, tx, (int16_t)((i & 1) ? 131 : 128), 1, (int16_t)((i & 1) ? 6 : 10),
-                      GFX_RGB(0x40, 0x54, 0x66));
-    }
-    uint32_t rel = (st.freq_10khz > lo) ? (st.freq_10khz - lo) : 0U;
+static uint32_t dial_hit_freq(int16_t px) {
+    int32_t rel = (int32_t)px - 16;
+    int32_t span = UI_W - 32;
+    if (rel < 0) rel = 0;
     if (rel > span) rel = span;
-    int16_t nx = (int16_t)(dx + ((rel * (uint32_t)(dw - 2)) / span));
-    gfx_fill_rect(ctx, nx, 124, 2, 18, GFX_RGB(0xEE, 0x48, 0x38));
+    /* Map 0..span -> 8750..10800 in 100 kHz steps (10 units). */
+    uint32_t steps = ((uint32_t)rel * 205U + (uint32_t)(span / 2)) / (uint32_t)span;
+    uint32_t freq = 8750U + steps * 10U;
+    if (freq > 10800U) freq = 10800U;
+    return freq;
+}
 
-    /* Honest hardware status line */
-    char info[40];
-    size_t pos = 0U;
-    ui_fmt_str(info, sizeof(info), &pos, st.hw_tuned ? "RSSI " : "FMR 0xE1600000 id=");
-    if (st.hw_tuned) {
-        ui_fmt_u32(info, sizeof(info), &pos, st.rssi);
-        ui_fmt_str(info, sizeof(info), &pos, st.speaker ? " | SPK" : " | HS");
-    } else {
-        fm_fmt_hex(info, sizeof(info), &pos, st.raw_id);
-        ui_fmt_str(info, sizeof(info), &pos, st.powered ? " (TUNING)" : " (OFF)");
+static void fm_draw(struct gfx_ctx *ctx) {
+    gfx_fill_rect(ctx, 0, UI_BODY_Y, UI_W, UI_BODY_H, CM_BG_500);
+    ui_kit_draw_appbar(ctx, CM_BG_700, CM_BG_500, "FM Radio", 0, NULL);
+
+    uint32_t mhz = s_fmr.freq_10khz / 100U;
+    uint32_t dec = (s_fmr.freq_10khz % 100U) / 10U;
+    char fbuf[16];
+    struct ui_strbuf sb;
+    ui_sb_init(&sb, fbuf, sizeof(fbuf));
+    ui_sb_u32(&sb, mhz);
+    ui_sb_putc(&sb, '.');
+    ui_sb_putc(&sb, (char)('0' + dec));
+
+    int16_t fw = gfx_measure_text(&g_font_clock, fbuf);
+    gfx_draw_text(ctx, (int16_t)((UI_W - fw) / 2 - 14), UI_BODY_Y + 14,
+                  &g_font_clock, fbuf, CM_WHITE);
+    gfx_draw_text(ctx, (int16_t)((UI_W + fw) / 2 - 10), UI_BODY_Y + 42,
+                  &g_font_bd, "MHz", CM_BG_100);
+
+    const char *st_s = !s_fmr.available ? "Disabled" :
+                       (!s_fmr.hw_present ? "No FM hardware" :
+                        (s_fmr.powered ? "Playing" : "Powered off"));
+    int16_t sw = gfx_measure_text(&g_font_sm, st_s);
+    gfx_draw_text(ctx, (int16_t)((UI_W - sw) / 2), UI_BODY_Y + 72,
+                  &g_font_sm, st_s, CM_BG_100);
+
+    /* Interactive horizontal tuning dial (87.5 .. 108.0 MHz). */
+    gfx_fill_rect(ctx, 0, FMR_DIAL_Y, UI_W, FMR_DIAL_H, CM_BG_700);
+    for (int i = 0; i <= 20; i++) {
+        int16_t tx = (int16_t)(16 + (i * (UI_W - 32)) / 20);
+        int16_t th = (i % 5 == 0) ? 16 : 9;
+        gfx_fill_rect(ctx, tx, (int16_t)(FMR_DIAL_Y + FMR_DIAL_H - th), 1, th, CM_BG_100);
     }
-    gfx_draw_text(ctx, (int16_t)(ox + 16), 146, &g_font_ui_sm, info, t->text_sec);
+    int32_t f_clamped = (int32_t)s_fmr.freq_10khz;
+    if (f_clamped < 8750) f_clamped = 8750;
+    if (f_clamped > 10800) f_clamped = 10800;
+    int16_t needle = (int16_t)(16 + ((f_clamped - 8750) * (UI_W - 32)) / 2050);
+    gfx_fill_rect(ctx, (int16_t)(needle - 1), FMR_DIAL_Y, 3, FMR_DIAL_H, CM_CLK_ACCENT);
 
-    /* Tuning & power controls */
-    ui_kit_draw_key(ctx, (int16_t)(ox + 8), 170, 70, 36, "< -0.1",
-                    GFX_RGB(0x22, 0x22, 0x22), t->text_pri, s_fm_hot == 0);
-    ui_kit_draw_key(ctx, (int16_t)(ox + 85), 170, 70, 36, st.powered ? "OFF" : "PWR",
-                    st.powered ? t->accent_dark : GFX_RGB(0x22, 0x22, 0x22),
-                    GFX_RGB(0xFF, 0xFF, 0xFF), s_fm_hot == 1);
-    ui_kit_draw_key(ctx, (int16_t)(ox + 162), 170, 70, 36, "+0.1 >",
-                    GFX_RGB(0x22, 0x22, 0x22), t->text_pri, s_fm_hot == 2);
+    gfx_draw_text(ctx, 14, (int16_t)(FMR_DIAL_Y + 38), &g_font_sm, "RSSI", CM_BG_100);
+    ui_kit_draw_progress(ctx, 50, (int16_t)(FMR_DIAL_Y + 42), UI_W - 64, 4,
+                         s_fmr.rssi, 255U, CM_BG_700, CM_TEAL_A400);
 
-    ui_kit_draw_key(ctx, (int16_t)(ox + 8), 212, 70, 28, st.band ? "JP" : "EU",
-                    GFX_RGB(0x1C, 0x1C, 0x1C), t->text_pri, s_fm_hot == 3);
-    ui_kit_draw_key(ctx, (int16_t)(ox + 85), 212, 70, 28, st.muted ? "UNMUTE" : "MUTE",
-                    st.muted ? GFX_RGB(0x6E, 0x24, 0x1E) : GFX_RGB(0x1C, 0x1C, 0x1C),
-                    t->text_pri, s_fm_hot == 4);
-    ui_kit_draw_key(ctx, (int16_t)(ox + 162), 212, 70, 28, st.speaker ? "SPK" : "HS",
-                    GFX_RGB(0x1C, 0x1C, 0x1C), t->text_pri, s_fm_hot == 5);
-
-    /* Presets */
-    gfx_draw_text(ctx, (int16_t)(ox + 10), 248, &g_font_ui_sm, "PRESETS", t->text_sec);
-    ui_kit_draw_key(ctx, (int16_t)(ox + 162), 244, 70, 22, "SAVE",
-                    GFX_RGB(0x20, 0x20, 0x20), t->accent, s_fm_hot == 14);
     for (int i = 0; i < 4; i++) {
-        int16_t px = (int16_t)(ox + 8 + i * 57);
-        fm_fmt_freq(fbuf, sizeof(fbuf), s_fm_presets[i]);
-        ui_kit_draw_key(ctx, px, 272, 53, 38, fbuf,
-                        (s_fm_psel == (uint8_t)i) ? t->accent_dark : GFX_RGB(0x1A, 0x1A, 0x1A),
-                        t->text_pri, s_fm_hot == (10 + i));
-    }
-    gfx_reset_clip(ctx);
-}
-
-static int fm_hit(int16_t x, int16_t y) {
-    if (y >= 170 && y < 206) {
-        if (x >= 8 && x < 78)   return 0;
-        if (x >= 85 && x < 155) return 1;
-        if (x >= 162 && x < 232) return 2;
-    }
-    if (y >= 212 && y < 240) {
-        if (x >= 8 && x < 78)   return 3;
-        if (x >= 85 && x < 155) return 4;
-        if (x >= 162 && x < 232) return 5;
-    }
-    if (y >= 244 && y < 266 && x >= 162 && x < 232) return 14;
-    if (y >= 272 && y < 310 && x >= 8) {
-        int idx = (x - 8) / 57;
-        if (idx >= 0 && idx < 4 && ((x - 8) % 57) < 53) return 10 + idx;
-    }
-    return -1;
-}
-
-static int fm_on_input(const struct ipc_msg *msg) {
-    if (msg->type == IPC_MSG_TOUCH_DOWN) {
-        int16_t x = (int16_t)msg->arg[0], y = (int16_t)msg->arg[1];
-        s_fm_act_hot = ui_actionbar_hit(x, y, 1, 0, 0);
-        s_fm_hot = (s_fm_act_hot == UI_ACT_HIT_NONE) ? (int8_t)fm_hit(x, y) : -1;
-        if (s_fm_act_hot != UI_ACT_HIT_NONE || s_fm_hot >= 0) ui_request_render();
-        return 1;
-    }
-    if (msg->type == IPC_MSG_TOUCH_UP) {
-        int16_t x = (int16_t)msg->arg[0], y = (int16_t)msg->arg[1];
-        int ah = s_fm_act_hot;
-        int8_t bh = s_fm_hot;
-        s_fm_act_hot = UI_ACT_HIT_NONE;
-        s_fm_hot = -1;
-        if (ah == UI_ACT_HIT_BACK && ui_actionbar_hit(x, y, 1, 0, 0) == UI_ACT_HIT_BACK) {
-            ui_go_back();
-        } else if (bh >= 0 && fm_hit(x, y) == (int)bh) {
-            struct ui_fmr_stats st;
-            ui_srv_fmr_get(&st);
-            if (bh == 0) {
-                (void)ui_srv_fmr_seek(-1);
-            } else if (bh == 1) {
-                int rc = ui_srv_fmr_set_power(st.powered ? 0 : 1);
-                if (rc != 0) ui_show_toast("FM init failed");
-            } else if (bh == 2) {
-                (void)ui_srv_fmr_seek(1);
-            } else if (bh == 3) {
-                (void)ui_srv_fmr_set_band(st.band ? 0U : 1U);
-            } else if (bh == 4) {
-                (void)ui_srv_fmr_set_mute(st.muted ? 0 : 1);
-            } else if (bh == 5) {
-                (void)ui_srv_fmr_set_speaker(st.speaker ? 0 : 1);
-            } else if (bh == 14) {
-                s_fm_presets[s_fm_psel] = st.freq_10khz;
-                ui_show_toast("Preset saved");
-            } else if (bh >= 10 && bh < 14) {
-                s_fm_psel = (uint8_t)(bh - 10);
-                (void)ui_srv_fmr_set_freq(s_fm_presets[s_fm_psel]);
-            }
-            ui_request_render();
-        } else if (ah != UI_ACT_HIT_NONE || bh >= 0) {
-            ui_request_render();
+        int16_t bx = (int16_t)(12 + i * 56);
+        if (i == 0 || i == 3) {
+            ui_kit_draw_flat_btn(ctx, bx, FMR_BTNS_Y, 48, 28, "", CM_BG_700, CM_WHITE, 0, 1);
+            const struct gfx_icon_a4 *ic = (i == 0) ? &g_ic_prev : &g_ic_next;
+            gfx_blit_a4(ctx, (int16_t)(bx + (48 - ic->w) / 2),
+                        (int16_t)(FMR_BTNS_Y + (28 - ic->h) / 2), ic, CM_WHITE);
+        } else {
+            ui_kit_draw_flat_btn(ctx, bx, FMR_BTNS_Y, 48, 28,
+                                 (i == 1) ? "-0.1" : "+0.1",
+                                 CM_BG_700, CM_WHITE, 0, 1);
         }
+    }
+
+    gfx_draw_text(ctx, 14, (int16_t)(FMR_VOL_Y + 4), &g_font_sm, "Volume", CM_BG_100);
+    ui_kit_draw_seekbar(ctx, 64, FMR_VOL_Y, 116, s_fmr.volume, 0U, 100U,
+                        CM_BG_700, CM_WHITE, CM_WHITE);
+    ui_kit_draw_switch(ctx, UI_W - 44, (int16_t)(FMR_VOL_Y + 2), s_fmr.muted, 1);
+
+    ui_kit_draw_fab(ctx, UI_W / 2, 290, 21,
+                    s_fmr.powered ? CM_CLK_ACCENT : CM_TEAL_500,
+                    &g_ic_power, NULL, CM_WHITE, 0);
+}
+
+static int fm_touch(int ev, int16_t x, int16_t y) {
+    if (ev == UI_EV_DOWN && ui_pt_in(x, y, 0, FMR_DIAL_Y, UI_W, FMR_DIAL_H)) {
+        s_dial_drag = 1U;
+        uint32_t nf = dial_hit_freq(x);
+        if (ui_srv_ctl(UI_CTL_FMR_SET_FREQ, (void *)(uintptr_t)nf, 0U) == 0) {
+            s_fmr.freq_10khz = nf;
+        }
+        ui_srv_invalidate_band(UI_BODY_Y, FMR_DIAL_Y + FMR_DIAL_H);
         return 1;
+    }
+    if (ev == UI_EV_MOVE && s_dial_drag) {
+        uint32_t nf = dial_hit_freq(x);
+        if (ui_srv_ctl(UI_CTL_FMR_SET_FREQ, (void *)(uintptr_t)nf, 0U) == 0) {
+            s_fmr.freq_10khz = nf;
+        }
+        ui_srv_invalidate_band(UI_BODY_Y, FMR_DIAL_Y + FMR_DIAL_H);
+        return 1;
+    }
+    if (ev == UI_EV_DOWN && ui_pt_in(x, y, 60, FMR_VOL_Y, 124, 28)) {
+        s_vol_drag = 1U;
+        uint32_t v = ui_kit_seekbar_hit(x, 64, 116, 0U, 100U);
+        if (ui_srv_ctl(UI_CTL_FMR_SET_VOL, (void *)(uintptr_t)v, 0U) == 0) {
+            s_fmr.volume = (uint8_t)v;
+        }
+        ui_srv_invalidate_band(FMR_VOL_Y, (int16_t)(FMR_VOL_Y + 30));
+        return 1;
+    }
+    if (ev == UI_EV_MOVE && s_vol_drag) {
+        uint32_t v = ui_kit_seekbar_hit(x, 64, 116, 0U, 100U);
+        if (ui_srv_ctl(UI_CTL_FMR_SET_VOL, (void *)(uintptr_t)v, 0U) == 0) {
+            s_fmr.volume = (uint8_t)v;
+        }
+        ui_srv_invalidate_band(FMR_VOL_Y, (int16_t)(FMR_VOL_Y + 30));
+        return 1;
+    }
+    if (ev == UI_EV_UP) {
+        if (s_dial_drag) {
+            s_dial_drag = 0U;
+            return 1;
+        }
+        if (s_vol_drag) {
+            s_vol_drag = 0U;
+            return 1;
+        }
+        if (!ui_srv_gesture_is_tap()) {
+            return 0;
+        }
+        for (int i = 0; i < 4; i++) {
+            if (ui_pt_in(x, y, (int16_t)(12 + i * 56), FMR_BTNS_Y, 48, 30)) {
+                int rc;
+                if (i == 0 || i == 3) {
+                    rc = ui_srv_ctl(UI_CTL_FMR_SEEK, (void *)(uintptr_t)(i == 3 ? 1U : 0U), 0U);
+                } else {
+                    int32_t cur_f = (s_fmr.freq_10khz >= 8750U) ? (int32_t)s_fmr.freq_10khz : 8750;
+                    int32_t nf = cur_f + ((i == 2) ? 10 : -10);
+                    if (nf < 8750) nf = 10800;
+                    if (nf > 10800) nf = 8750;
+                    rc = ui_srv_ctl(UI_CTL_FMR_SET_FREQ, (void *)(uintptr_t)nf, 0U);
+                }
+                if (rc != 0) ui_srv_toast("FM error");
+                fm_tick();
+                return 1;
+            }
+        }
+        if (ui_pt_in(x, y, UI_W - 50, FMR_VOL_Y, 46, 28)) {
+            uint32_t nm = s_fmr.muted ? 0U : 1U;
+            if (ui_srv_ctl(UI_CTL_FMR_SET_MUTE, (void *)(uintptr_t)nm, 0U) != 0) {
+                ui_srv_toast("FM error");
+            }
+            fm_tick();
+            return 1;
+        }
+        if (ui_pt_in(x, y, UI_W / 2 - 26, 260, 52, 52)) {
+            int rc = ui_srv_ctl(UI_CTL_FMR_SET_POWER,
+                                (void *)(uintptr_t)(s_fmr.powered ? 0U : 1U), 0U);
+            if (rc != 0) ui_srv_toast("FM unavailable");
+            fm_tick();
+            return 1;
+        }
     }
     return 0;
 }
 
-static const struct ui_screen_ops s_fm_ops = {
-    "FM Radio", fm_on_enter, fm_on_reset, fm_on_render,
-    fm_on_input, NULL, NULL, NULL, NULL
-};
-
-const struct ui_app_manifest g_app_fmradio = {
-    .id            = "org.catfishos.fmradio",
-    .label         = "FM Radio",
-    .category      = UI_APP_CAT_UTILITY,
-    .icon          = &g_ic_app_fmradio,
-    .ops           = &s_fm_ops,
-    .widgets       = NULL,
-    .widget_count  = 0U
+const struct ui_app_desc g_app_fmradio = {
+    .id          = UI_SCR_FMRADIO,
+    .name        = "FM Radio",
+    .icon        = &g_ic_app_fmradio,
+    .in_launcher = 1U,
+    .dock_slot   = 3,
+    .on_enter    = fm_enter,
+    .on_leave    = fm_leave,
+    .on_tick_1s  = fm_tick,
+    .on_anim     = NULL,
+    .on_draw     = fm_draw,
+    .on_touch    = fm_touch,
+    .on_back     = NULL,
 };

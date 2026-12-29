@@ -1,231 +1,124 @@
 /*
- * app_console.c - Live Kernel Console log viewer built on ui_page.
+ * app_console.c - Scrollable Terminal kernel log viewer.
+ * Top-level app: NO back arrow (show_up = 0). Refresh icon on right.
  */
-
 #include "ui_kit.h"
 
-#include <stddef.h>
+#define CON_WRAP_COLS 38
+#define CON_LINE_H    15
 
-#define CONSOLE_BUF_BYTES 1536U
-#define CONSOLE_MAX_LINES 96U
-#define CONSOLE_ROW_H     16
-#define CONSOLE_WRAP_COLS 38U
+static struct ui_abi_klog s_klog;
+static uint32_t           s_klog_seq;
+static struct ui_scroll   s_sc;
 
-static struct ui_page s_con_pg;
-static char           s_con_buf[CONSOLE_BUF_BYTES];
-static uint16_t       s_con_off[CONSOLE_MAX_LINES];
-static uint8_t        s_con_len[CONSOLE_MAX_LINES];
-static uint16_t       s_con_lines;
-static uint32_t       s_con_last_seq;
-static uint8_t        s_con_init;
-
-static char con_lower(char c) {
-    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
-}
-
-static int con_match_ci(const char *s, size_t len, size_t pos, const char *kw) {
-    size_t k = 0U;
-    while (kw[k] != '\0') {
-        if (pos + k >= len || con_lower(s[pos + k]) != kw[k]) {
-            return 0;
-        }
-        k++;
+static int16_t count_wrapped_lines(void) {
+    if (s_klog.len == 0U) {
+        return 1;
     }
-    return 1;
+    int16_t lines = 0;
+    int col = 0;
+    for (uint32_t i = 0U; i <= s_klog.len; i++) {
+        char c = (i < s_klog.len) ? s_klog.text[i] : '\0';
+        if (c == '\r') continue;
+        if (c == '\n' || c == '\0' || col >= CON_WRAP_COLS) {
+            if (col > 0) lines++;
+            col = 0;
+            if (c == '\0') break;
+            if (c == '\n') continue;
+        }
+        col++;
+    }
+    return (lines > 0) ? lines : 1;
 }
 
-static int str_has_err(const char *s, size_t len) {
-    for (size_t i = 0U; i + 2U < len; i++) {
-        if (con_match_ci(s, len, i, "err") ||
-            con_match_ci(s, len, i, "exc") ||
-            con_match_ci(s, len, i, "fail") ||
-            con_match_ci(s, len, i, "warn") ||
-            con_match_ci(s, len, i, "panic")) {
-            return 1;
+static void console_tick(void) {
+    if (ui_srv_ctl(UI_CTL_GET_KLOG, &s_klog, sizeof(s_klog)) == 0 &&
+        s_klog.seq != s_klog_seq) {
+        if (s_klog.len > UI_ABI_KLOG_MAX) s_klog.len = UI_ABI_KLOG_MAX;
+        s_klog_seq = s_klog.seq;
+        int32_t h = (int32_t)count_wrapped_lines() * CON_LINE_H + 12;
+        ui_kit_scroll_set_max(&s_sc, (h > UI_BODY_H) ? (h - UI_BODY_H) : 0);
+        ui_srv_invalidate_band(UI_BODY_Y, UI_H);
+    }
+}
+
+static void console_enter(int32_t arg) {
+    (void)arg;
+    s_klog_seq = 0xFFFFFFFFU;
+    ui_kit_scroll_init(&s_sc, 0);
+    console_tick();
+}
+
+static void console_anim(uint32_t now_ms) {
+    if (ui_kit_scroll_tick(&s_sc, now_ms)) {
+        ui_srv_invalidate_band(UI_BODY_Y, UI_H);
+    }
+}
+
+static void console_draw(struct gfx_ctx *ctx) {
+    gfx_fill_rect(ctx, 0, UI_BODY_Y, UI_W, UI_BODY_H, CM_GREY_900);
+
+    struct gfx_clip saved;
+    gfx_clip_push(ctx, 0, UI_BODY_Y, UI_W, UI_H, &saved);
+    int16_t y = (int16_t)(UI_BODY_Y + 6 - ui_kit_scroll_px(&s_sc));
+
+    if (s_klog.len == 0U) {
+        gfx_draw_text(ctx, 8, y, &g_font_sm, "(klog empty)", CM_GREEN);
+    } else {
+        char buf[CON_WRAP_COLS + 2];
+        int col = 0;
+        for (uint32_t i = 0U; i <= s_klog.len; i++) {
+            char c = (i < s_klog.len) ? s_klog.text[i] : '\0';
+            if (c == '\r') continue;
+            if (c == '\n' || c == '\0' || col >= CON_WRAP_COLS) {
+                buf[col] = '\0';
+                if (col > 0) {
+                    if (y + CON_LINE_H > UI_BODY_Y && y < UI_H) {
+                        uint16_t lc = (buf[0] == '[') ? CM_TEAL_200 : CM_GREY_300;
+                        gfx_draw_text_clipped(ctx, 6, y, UI_W - 14, &g_font_sm, buf, lc);
+                    }
+                    y = (int16_t)(y + CON_LINE_H);
+                }
+                col = 0;
+                if (c == '\0') break;
+                if (c == '\n') continue;
+            }
+            buf[col++] = c;
         }
+    }
+
+    ui_kit_scroll_draw_bar(&s_sc, ctx, UI_BODY_Y, UI_BODY_H, CM_BG_200);
+    gfx_clip_pop(ctx, &saved);
+
+    ui_kit_draw_appbar(ctx, CM_BLACK, CM_BG_800, "Terminal", 0, &g_ic_refresh);
+}
+
+static int console_touch(int ev, int16_t x, int16_t y) {
+    int ab = ui_kit_appbar_touch(ev, x, y, 0, 1);
+    if (ab == UI_APPBAR_ACTION) {
+        s_klog_seq = 0xFFFFFFFFU;
+        console_tick();
+        ui_srv_toast("Log refreshed");
+        return 1;
+    }
+    if ((s_sc.dragging || y >= UI_BODY_Y) && ui_kit_scroll_touch(&s_sc, ev, ui_srv_now_ms())) {
+        ui_srv_invalidate_band(UI_BODY_Y, UI_H);
+        return 1;
     }
     return 0;
 }
 
-static void console_reload(int force_bottom) {
-    int at_bottom = force_bottom ||
-                    (s_con_pg.list.max_scroll == 0) ||
-                    (s_con_pg.list.scroll_y >= s_con_pg.list.max_scroll - 16);
-    size_t n = ui_srv_log_tail(s_con_buf, sizeof(s_con_buf), &s_con_last_seq);
-    s_con_lines = 0U;
-    size_t start = 0U;
-    if (n >= sizeof(s_con_buf) - 1U) {
-        while (start < n && s_con_buf[start] != '\n') {
-            start++;
-        }
-        if (start < n && s_con_buf[start] == '\n') {
-            start++;
-        }
-    }
-    size_t cur = start;
-    while (cur < n && s_con_lines < CONSOLE_MAX_LINES) {
-        size_t line_start = cur;
-        while (cur < n && s_con_buf[cur] != '\n') {
-            cur++;
-        }
-        size_t line_end = cur;
-        if (cur < n && s_con_buf[cur] == '\n') {
-            s_con_buf[cur++] = '\0';
-        }
-        size_t pos = line_start;
-        if (pos == line_end) {
-            continue;
-        }
-        while (pos < line_end && s_con_lines < CONSOLE_MAX_LINES) {
-            size_t chunk = line_end - pos;
-            if (chunk > CONSOLE_WRAP_COLS) {
-                chunk = CONSOLE_WRAP_COLS;
-            }
-            s_con_off[s_con_lines] = (uint16_t)pos;
-            s_con_len[s_con_lines] = (uint8_t)chunk;
-            s_con_lines++;
-            pos += chunk;
-        }
-    }
-    ui_list_set_count(&s_con_pg.list, s_con_lines);
-    if (at_bottom) {
-        s_con_pg.list.scroll_y = s_con_pg.list.max_scroll;
-    }
-}
-
-static void console_on_act(void *user, int hit_id) {
-    (void)user;
-    if (hit_id == UI_ACT_HIT_1) {
-        console_reload(1);
-        ui_request_render();
-    }
-}
-
-static void console_on_reset(void) {
-    s_con_init = 0U;
-    s_con_lines = 0U;
-    s_con_last_seq = 0U;
-    ui_page_init(&s_con_pg, "Console", 1, NULL, &g_ic_menu_refresh);
-    s_con_pg.icon = &g_ic_app_console;
-    s_con_pg.on_act = console_on_act;
-}
-
-static void console_on_enter(void) {
-    if (!s_con_init) {
-        s_con_init = 1U;
-        ui_page_set_list(&s_con_pg, UI_CONTENT_Y0 + 2,
-                         UI_H - (UI_CONTENT_Y0 + 2), CONSOLE_ROW_H, 0U);
-        ui_page_reset_hot(&s_con_pg);
-        console_reload(1);
-    } else {
-        ui_page_reset_hot(&s_con_pg);
-        console_reload(0);
-    }
-}
-
-static void console_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
-    (void)oy;
-    const struct ui_theme *t = ui_theme_cur();
-    ui_page_begin(&s_con_pg, ctx, ox, GFX_RGB(0x06, 0x07, 0x09));
-
-    if (s_con_lines == 0U) {
-        ui_draw_centered_text(ctx, (int16_t)(ox + 120), 170, &g_font_ui_sm,
-                              "(log empty)", t->text_sec, t->text_sec);
-    } else {
-        for (uint16_t i = 0U; i < s_con_lines; i++) {
-            int16_t y = (int16_t)(s_con_pg.list.y0 - s_con_pg.list.scroll_y + (int32_t)i * CONSOLE_ROW_H);
-            if (y + CONSOLE_ROW_H <= s_con_pg.list.y0 || y >= UI_H) {
-                continue;
-            }
-            const char *src = &s_con_buf[s_con_off[i]];
-            uint8_t slen = s_con_len[i];
-            char line[CONSOLE_WRAP_COLS + 1U];
-            for (uint8_t k = 0U; k < slen; k++) {
-                line[k] = src[k];
-            }
-            line[slen] = '\0';
-
-            uint16_t col = t->text_pri;
-            if (str_has_err(line, slen)) {
-                col = GFX_RGB(0xEE, 0x55, 0x44);
-            } else if (line[0] == '[' && (line[1] == 'B' || line[1] == 'U' ||
-                                          line[1] == 'L' || line[1] == 'P')) {
-                col = t->accent;
-            }
-            gfx_draw_text_clipped(ctx, (int16_t)(ox + 6), (int16_t)(y + 2), UI_W - 12,
-                                  &g_font_ui_sm, line, col);
-        }
-    }
-    ui_page_end(&s_con_pg, ctx, ox);
-}
-
-static int console_on_input(const struct ipc_msg *msg) {
-    return ui_page_handle_input(&s_con_pg, msg);
-}
-
-static int console_on_anim(uint32_t now_ms) {
-    (void)now_ms;
-    return ui_page_anim(&s_con_pg);
-}
-
-static void console_on_tick_1s(void) {
-    if (ui_srv_log_seq() != s_con_last_seq) {
-        console_reload(0);
-        ui_request_render();
-    }
-}
-
-static void console_w_render(struct gfx_ctx *ctx, const struct ui_rect *r,
-                             uint8_t cols, uint8_t rows, int pressed) {
-    (void)cols;
-    const struct ui_theme *t = ui_theme_cur();
-    int16_t cx = (int16_t)(r->x + 2);
-    int16_t cy = (int16_t)(r->y + 2);
-    int16_t cw = (int16_t)(r->w - 4);
-    int16_t ch = (int16_t)(r->h - 4);
-
-    gfx_fill_round_rect(ctx, cx, cy, cw, ch, 4,
-                        pressed ? t->accent_dark : GFX_RGB(0x06, 0x07, 0x09), 13U);
-    gfx_fill_rect(ctx, cx, cy, cw, 1, t->accent);
-    gfx_draw_text(ctx, (int16_t)(cx + 8), (int16_t)(cy + 6), &g_font_ui_sm, "KERNEL LOG", t->accent);
-
-    char tail[256];
-    size_t n = ui_srv_log_tail(tail, sizeof(tail), NULL);
-    int want = (rows >= 2U) ? 3 : 1;
-    int shown = 0;
-    size_t end = n;
-    while (end > 0U && tail[end - 1U] == '\n') {
-        end--;
-    }
-    int16_t ly = (int16_t)(cy + ch - 18);
-    while (end > 0U && shown < want && ly >= cy + 20) {
-        size_t start = end;
-        while (start > 0U && tail[start - 1U] != '\n') {
-            start--;
-        }
-        tail[end] = '\0';
-        gfx_draw_text_clipped(ctx, (int16_t)(cx + 8), ly, (int16_t)(cw - 16),
-                              &g_font_ui_sm, &tail[start], t->text_pri);
-        shown++;
-        ly = (int16_t)(ly - 16);
-        end = (start > 0U) ? (start - 1U) : 0U;
-    }
-}
-
-static const struct ui_widget_desc s_console_widgets[1] = {
-    {
-        "org.catfishos.console.log", "Kernel Log",
-        4U, 1U, 2U, 1U, 4U, 2U,
-        console_w_render, NULL
-    }
-};
-
-static const struct ui_screen_ops s_console_ops = {
-    "Console", console_on_enter, console_on_reset, console_on_render,
-    console_on_input, NULL, console_on_anim, console_on_tick_1s, NULL
-};
-
-const struct ui_app_manifest g_app_console = {
-    "org.catfishos.console", "Console", UI_APP_CAT_DIAGNOSTIC, &g_ic_app_console, &s_console_ops,
-    s_console_widgets, 1U
+const struct ui_app_desc g_app_console = {
+    .id          = UI_SCR_CONSOLE,
+    .name        = "Console",
+    .icon        = &g_ic_app_console,
+    .in_launcher = 1U,
+    .dock_slot   = 2,
+    .on_enter    = console_enter,
+    .on_leave    = NULL,
+    .on_tick_1s  = console_tick,
+    .on_anim     = console_anim,
+    .on_draw     = console_draw,
+    .on_touch    = console_touch,
+    .on_back     = NULL,
 };

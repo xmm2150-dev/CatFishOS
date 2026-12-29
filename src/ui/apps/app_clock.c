@@ -1,389 +1,243 @@
 /*
- * app_clock.c - AOSP ICS/JB DeskClock & Stopwatch app.
+ * app_clock.c - CyanogenMod 13.0 DeskClock (#1A237E + #DA4336 FAB).
+ * Top-level app: NO back arrow in AppBar (show_up = 0).
  */
-
 #include "ui_kit.h"
 
-#include <stddef.h>
-
-static uint8_t  s_clk_tab;
-static int16_t  s_clk_tab_ind_x;
-static int8_t   s_clk_hot_tab = -1;
-static int      s_clk_act_hot = UI_ACT_HIT_NONE;
-static int8_t   s_clk_hot_btn = -1; /* 0=start/stop, 1=lap/reset */
-static uint8_t  s_sw_running;
+static int8_t   s_tab;
+static uint8_t  s_edit_hh;
+static uint8_t  s_edit_mm;
+static uint8_t  s_sw_run;
 static uint32_t s_sw_start_ms;
-static uint32_t s_sw_accum_ms;
-static uint32_t s_sw_laps[3];
-static uint8_t  s_sw_lap_cnt;
-static uint32_t s_sw_last_tenth;
+static uint32_t s_sw_acc_ms;
+static uint8_t  s_tm_run;
+static uint32_t s_tm_end_ms;
+static uint32_t s_tm_rem_ms;
+static uint32_t s_tm_set_s = 30U;
 
-static uint32_t sw_elapsed_ms(void) {
-    return s_sw_running ? (s_sw_accum_ms + (ui_srv_uptime_ms() - s_sw_start_ms))
-                        : s_sw_accum_ms;
-}
+static const char *const s_tabs[3] = { "CLOCK", "STOPWATCH", "TIMER" };
+static const uint32_t s_presets[4] = { 10U, 30U, 60U, 300U };
+static const char *const s_preset_lbl[4] = { "10s", "30s", "1m", "5m" };
 
-static void format_sw_ms(char *buf, size_t cap, uint32_t ms) {
-    uint32_t tenths = (ms / 100U) % 10U;
-    uint32_t sec = (ms / 1000U) % 60U;
-    uint32_t min = (ms / 60000U) % 100U;
-    size_t pos = 0U;
-    ui_fmt_2d(buf, cap, &pos, min);
-    ui_fmt_ch(buf, cap, &pos, ':');
-    ui_fmt_2d(buf, cap, &pos, sec);
-    ui_fmt_ch(buf, cap, &pos, '.');
-    ui_fmt_u32(buf, cap, &pos, tenths);
-}
-
-static void clock_sync_notif(void) {
-    if (!s_sw_running) {
-        ui_srv_notify_clear("clk.sw");
-        return;
+static void clock_enter(int32_t arg) {
+    (void)arg;
+    struct ui_abi_rtc r;
+    if (ui_srv_get_rtc(&r) == 0) {
+        s_edit_hh = r.hh;
+        s_edit_mm = r.mm;
     }
-    struct ui_notification n = {0};
-    size_t pos = 0U;
-    ui_fmt_str(n.id, sizeof(n.id), &pos, "clk.sw");
-    pos = 0U;
-    ui_fmt_str(n.app_id, sizeof(n.app_id), &pos, "org.catfishos.clock");
-    n.app_cmd = UI_CMD_CLOCK_OPEN_SW;
-    n.icon = &g_ic_set_time;
-    n.accent = ui_theme_cur()->accent;
-    pos = 0U;
-    ui_fmt_str(n.title, sizeof(n.title), &pos, "Stopwatch running");
-    format_sw_ms(n.sub, sizeof(n.sub), sw_elapsed_ms());
-    pos = 0U;
-    while (n.sub[pos] != '\0') {
-        pos++;
+}
+
+static void clock_tick_1s(void) {
+    if (s_tab == 0) {
+        ui_srv_invalidate_band(UI_BODY_Y + UI_TABBAR_H, UI_BODY_Y + 140);
     }
-    ui_fmt_str(n.sub, sizeof(n.sub), &pos, " | Tap to open");
-    n.flags = 0U;
-    ui_srv_notify_post(&n);
 }
 
-static void clock_on_reset(void) {
-    s_clk_tab = 0U;
-    s_clk_tab_ind_x = 0;
-    s_clk_hot_tab = -1;
-    s_clk_act_hot = UI_ACT_HIT_NONE;
-    s_clk_hot_btn = -1;
-    s_sw_running = 0U;
-    s_sw_start_ms = 0U;
-    s_sw_accum_ms = 0U;
-    s_sw_lap_cnt = 0U;
-    s_sw_last_tenth = 0xFFFFFFFFU;
-    ui_srv_notify_clear("clk.sw");
-}
-
-static void clock_on_enter(void) {
-    s_clk_hot_tab = -1;
-    s_clk_act_hot = UI_ACT_HIT_NONE;
-    s_clk_hot_btn = -1;
-    s_clk_tab_ind_x = (int16_t)(s_clk_tab * 120U);
-}
-
-static void clock_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
-    (void)oy;
-    const struct ui_theme *t = ui_theme_cur();
-    gfx_set_clip(ctx, ox, UI_STATUSBAR_H, UI_W, UI_H);
-    ui_draw_actionbar(ctx, ox, 0, "Clock", &g_ic_app_clock, 1, NULL, NULL, s_clk_act_hot);
-
-    static const char *const tab_names[2] = { "CLOCK", "STOPWATCH" };
-    ui_draw_tabbar(ctx, ox, 0, 2U, tab_names, s_clk_tab, s_clk_tab_ind_x, s_clk_hot_tab);
-
-    gfx_fill_rect(ctx, ox, UI_ROWS_Y0, UI_W, (int16_t)(UI_H - UI_ROWS_Y0), t->bg);
-
-    if (s_clk_tab == 0U) {
-        ui_draw_analog_dial(ctx, (int16_t)(ox + UI_W / 2), 160, 56);
-        uint32_t hh = 0U, mm = 0U, ss = 0U;
-        ui_srv_get_hms(&hh, &mm, &ss, NULL);
-        char buf[16];
-        size_t pos = 0U;
-        ui_fmt_2d(buf, sizeof(buf), &pos, hh);
-        ui_fmt_ch(buf, sizeof(buf), &pos, ':');
-        ui_fmt_2d(buf, sizeof(buf), &pos, mm);
-        ui_fmt_ch(buf, sizeof(buf), &pos, ':');
-        ui_fmt_2d(buf, sizeof(buf), &pos, ss);
-        ui_draw_centered_text(ctx, (int16_t)(ox + 120), 254, &g_font_ui_xl, buf,
-                              t->text_pri, t->text_pri);
-    } else {
-        uint32_t el = sw_elapsed_ms();
-        char tbuf[16];
-        format_sw_ms(tbuf, sizeof(tbuf), el);
-
-        gfx_fill_rect(ctx, ox, 94, UI_W, 60, GFX_RGB(0x06, 0x06, 0x06));
-        gfx_fill_rect(ctx, ox, 153, UI_W, 1,
-                      s_sw_running ? t->accent : t->divider);
-        ui_draw_centered_text(ctx, (int16_t)(ox + 120), 112, &g_font_ui_xl, tbuf,
-                              s_sw_running ? t->accent : GFX_RGB(0xFF, 0xFF, 0xFF),
-                              s_sw_running ? t->accent : GFX_RGB(0xFF, 0xFF, 0xFF));
-
-        /* Flush AOSP Holo Start/Stop & Lap/Reset buttons */
-        ui_kit_draw_key(ctx, (int16_t)(ox + 12), 166, 106, 42,
-                        s_sw_running ? "STOP" : "START",
-                        s_sw_running ? t->accent_dark : GFX_RGB(0x18, 0x18, 0x18),
-                        GFX_RGB(0xF0, 0xF0, 0xF0), s_clk_hot_btn == 0);
-        ui_kit_draw_key(ctx, (int16_t)(ox + 122), 166, 106, 42,
-                        s_sw_running ? "LAP" : "RESET",
-                        GFX_RGB(0x18, 0x18, 0x18),
-                        GFX_RGB(0xC8, 0xC8, 0xC8), s_clk_hot_btn == 1);
-
-        for (uint8_t i = 0U; i < s_sw_lap_cnt && i < 3U; i++) {
-            int16_t ly = (int16_t)(224 + (int16_t)i * 28);
-            char lstr[24];
-            size_t pos = 0U;
-            ui_fmt_str(lstr, sizeof(lstr), &pos, "Lap ");
-            ui_fmt_u32(lstr, sizeof(lstr), &pos, (uint32_t)(i + 1U));
-            gfx_draw_text(ctx, (int16_t)(ox + 16), ly, &g_font_ui_sm, lstr, t->text_sec);
-            format_sw_ms(tbuf, sizeof(tbuf), s_sw_laps[i]);
-            int16_t tw = gfx_measure_text(&g_font_ui_sm, tbuf);
-            gfx_draw_text(ctx, (int16_t)(ox + UI_W - 16 - tw), ly, &g_font_ui_sm, tbuf, t->text_pri);
-            gfx_fill_rect(ctx, (int16_t)(ox + 12), (int16_t)(ly + 20), UI_W - 24, 1, t->divider);
+void ui_clock_bg_tick(uint32_t now_ms) {
+    if (!s_tm_run) return;
+    int32_t diff = (int32_t)(s_tm_end_ms - now_ms);
+    if (diff <= 0) {
+        s_tm_run = 0U;
+        s_tm_rem_ms = 0U;
+        (void)ui_srv_ctl(UI_CTL_AUDIO_CHIME, (void *)(uintptr_t)2U, 0U);
+        ui_srv_toast("Timer done");
+        if (ui_srv_current_screen() == UI_SCR_CLOCK && s_tab == 2) {
+            ui_srv_invalidate_band(UI_BODY_Y + UI_TABBAR_H, UI_H);
         }
     }
-    gfx_reset_clip(ctx);
 }
 
-static int clock_on_input(const struct ipc_msg *msg) {
-    if (msg->type == IPC_MSG_TOUCHKEY_DOWN && msg->arg[0] == UI_BEZEL_MENU) {
-        s_clk_tab = (uint8_t)((s_clk_tab + 1U) & 1U);
-        ui_request_anim();
-        ui_request_render();
+static void clock_anim(uint32_t now_ms) {
+    if (s_tm_run) {
+        int32_t diff = (int32_t)(s_tm_end_ms - now_ms);
+        if (diff > 0) {
+            ui_srv_request_frame(250U);
+        }
+        if (s_tab == 2) {
+            ui_srv_invalidate_band(UI_BODY_Y + UI_TABBAR_H, UI_H);
+        }
+    }
+    if (s_sw_run && s_tab == 1) {
+        ui_srv_request_frame(100U);
+        ui_srv_invalidate_band(UI_BODY_Y + UI_TABBAR_H, UI_H);
+    }
+}
+
+static void clock_draw(struct gfx_ctx *ctx) {
+    gfx_fill_rect(ctx, 0, UI_BODY_Y, UI_W, UI_BODY_H, CM_CLK_BG);
+    ui_kit_draw_appbar(ctx, CM_CLK_DARK, CM_CLK_BG, "Clock", 0, NULL);
+    ui_kit_draw_tabs(ctx, UI_BODY_Y, CM_CLK_BG, CM_WHITE, s_tabs, 3, s_tab);
+
+    int16_t y0 = (int16_t)(UI_BODY_Y + UI_TABBAR_H + 6);
+    struct ui_strbuf sb;
+
+    if (s_tab == 0) {
+        struct ui_abi_rtc r;
+        char tbuf[10], dbuf[20];
+        if (ui_srv_get_rtc(&r) == 0) {
+            ui_sb_init(&sb, tbuf, sizeof(tbuf));
+            ui_sb_hhmm(&sb, r.hh, r.mm);
+            ui_sb_init(&sb, dbuf, sizeof(dbuf));
+            ui_sb_date_short(&sb, r.wday, r.month, r.day);
+        } else {
+            ui_strcpy(tbuf, "--:--", sizeof(tbuf));
+            ui_strcpy(dbuf, "MON, DEC 28", sizeof(dbuf));
+        }
+        int16_t cw = gfx_measure_text(&g_font_clock, tbuf);
+        gfx_draw_text(ctx, (int16_t)((UI_W - cw) / 2), (int16_t)(y0 + 18),
+                      &g_font_clock, tbuf, CM_WHITE);
+        int16_t dw = gfx_measure_text(&g_font_bd, dbuf);
+        gfx_draw_text(ctx, (int16_t)((UI_W - dw) / 2), (int16_t)(y0 + 76),
+                      &g_font_bd, dbuf, CM_INDIGO_100);
+
+        char hh[4], mm[4];
+        ui_sb_init(&sb, hh, sizeof(hh));
+        ui_sb_2d(&sb, s_edit_hh);
+        ui_sb_init(&sb, mm, sizeof(mm));
+        ui_sb_2d(&sb, s_edit_mm);
+
+        ui_kit_draw_divider(ctx, 20, (int16_t)(y0 + 112), UI_W - 40, GFX_HEX(0x303F9FU));
+        ui_kit_draw_flat_btn(ctx, 18, (int16_t)(y0 + 126), 24, 28, "-", GFX_HEX(0x283593U), CM_WHITE, 0, 0);
+        gfx_draw_text(ctx, 50, (int16_t)(y0 + 126), &g_font_lg, hh, CM_WHITE);
+        ui_kit_draw_flat_btn(ctx, 84, (int16_t)(y0 + 126), 24, 28, "+", GFX_HEX(0x283593U), CM_WHITE, 0, 0);
+        gfx_draw_text(ctx, 117, (int16_t)(y0 + 125), &g_font_lg, ":", CM_WHITE);
+        ui_kit_draw_flat_btn(ctx, 132, (int16_t)(y0 + 126), 24, 28, "-", GFX_HEX(0x283593U), CM_WHITE, 0, 0);
+        gfx_draw_text(ctx, 164, (int16_t)(y0 + 126), &g_font_lg, mm, CM_WHITE);
+        ui_kit_draw_flat_btn(ctx, 198, (int16_t)(y0 + 126), 24, 28, "+", GFX_HEX(0x283593U), CM_WHITE, 0, 0);
+        ui_kit_draw_flat_btn(ctx, 64, (int16_t)(y0 + 172), 112, 32, "SET RTC TIME",
+                             CM_CLK_ACCENT, CM_WHITE, 0, 1);
+    } else if (s_tab == 1) {
+        uint32_t ms = s_sw_acc_ms + (s_sw_run ? (ui_srv_frame_now_ms() - s_sw_start_ms) : 0U);
+        uint32_t sec = ms / 1000U;
+        char buf[12];
+        ui_sb_init(&sb, buf, sizeof(buf));
+        ui_sb_2d(&sb, sec / 60U);
+        ui_sb_putc(&sb, ':');
+        ui_sb_2d(&sb, sec % 60U);
+        ui_sb_putc(&sb, '.');
+        ui_sb_putc(&sb, (char)('0' + ((ms % 1000U) / 100U)));
+        int16_t bw = gfx_measure_text(&g_font_clock, buf);
+        gfx_draw_text(ctx, (int16_t)((UI_W - bw) / 2), (int16_t)(y0 + 36),
+                      &g_font_clock, buf, CM_WHITE);
+        ui_kit_draw_flat_btn(ctx, 20, 266, 68, 30, "RESET", GFX_HEX(0x283593U), CM_WHITE, 0, 0);
+        ui_kit_draw_fab(ctx, UI_W / 2, 276, 24, CM_CLK_ACCENT,
+                        s_sw_run ? &g_ic_pause : &g_ic_play, NULL, CM_WHITE, 0);
+    } else {
+        uint32_t rem = (s_tm_rem_ms > 0U) ? ((s_tm_rem_ms + 999U) / 1000U) : s_tm_set_s;
+        if (s_tm_run) {
+            int32_t diff = (int32_t)(s_tm_end_ms - ui_srv_frame_now_ms());
+            rem = (diff > 0) ? (((uint32_t)diff + 999U) / 1000U) : 0U;
+        }
+        char buf[8];
+        ui_sb_init(&sb, buf, sizeof(buf));
+        ui_sb_hhmm(&sb, (uint8_t)(rem / 60U), (uint8_t)(rem % 60U));
+        int16_t bw = gfx_measure_text(&g_font_clock, buf);
+        gfx_draw_text(ctx, (int16_t)((UI_W - bw) / 2), (int16_t)(y0 + 36),
+                      &g_font_clock, buf, CM_WHITE);
+
+        for (int i = 0; i < 4; i++) {
+            uint16_t bg = (s_tm_set_s == s_presets[i]) ? CM_TEAL_500 : GFX_HEX(0x283593U);
+            ui_kit_draw_flat_btn(ctx, (int16_t)(16 + i * 53), (int16_t)(y0 + 114),
+                                 49, 28, s_preset_lbl[i], bg, CM_WHITE, 0, 0);
+        }
+        ui_kit_draw_fab(ctx, UI_W / 2, 276, 24, CM_CLK_ACCENT,
+                        s_tm_run ? &g_ic_pause : &g_ic_play, NULL, CM_WHITE, 0);
+    }
+}
+
+static int clock_touch(int ev, int16_t x, int16_t y) {
+    int tab = ui_kit_tabs_hit(ev, x, y, UI_BODY_Y, 3);
+    if (tab >= 0) {
+        s_tab = (int8_t)tab;
+        if (s_sw_run && s_tab == 1) ui_srv_request_frame(100U);
+        if (s_tm_run && s_tab == 2) ui_srv_request_frame(250U);
+        ui_srv_invalidate_band(UI_BODY_Y, UI_H);
         return 1;
     }
-    if (msg->type == IPC_MSG_TOUCH_DOWN) {
-        int16_t x = (int16_t)msg->arg[0];
-        int16_t y = (int16_t)msg->arg[1];
-        s_clk_act_hot = ui_actionbar_hit(x, y, 1, 0, 0);
-        s_clk_hot_tab = -1;
-        s_clk_hot_btn = -1;
-        if (s_clk_act_hot == UI_ACT_HIT_NONE) {
-            if (y >= UI_CONTENT_Y0 && y < UI_ROWS_Y0) {
-                s_clk_hot_tab = (x < 120) ? 0 : 1;
-            } else if (s_clk_tab == 1U && y >= 166 && y < 208) {
-                if (x >= 12 && x < 118) {
-                    s_clk_hot_btn = 0;
-                } else if (x >= 122 && x < 228) {
-                    s_clk_hot_btn = 1;
-                }
+    if (ev != UI_EV_UP || !ui_srv_gesture_is_tap()) {
+        return 0;
+    }
+
+    int16_t y0 = (int16_t)(UI_BODY_Y + UI_TABBAR_H + 6);
+    if (s_tab == 0) {
+        if (ui_pt_in(x, y, 14, (int16_t)(y0 + 122), 32, 36)) s_edit_hh = (uint8_t)((s_edit_hh + 23U) % 24U);
+        else if (ui_pt_in(x, y, 80, (int16_t)(y0 + 122), 32, 36)) s_edit_hh = (uint8_t)((s_edit_hh + 1U) % 24U);
+        else if (ui_pt_in(x, y, 128, (int16_t)(y0 + 122), 32, 36)) s_edit_mm = (uint8_t)((s_edit_mm + 59U) % 60U);
+        else if (ui_pt_in(x, y, 194, (int16_t)(y0 + 122), 32, 36)) s_edit_mm = (uint8_t)((s_edit_mm + 1U) % 60U);
+        else if (ui_pt_in(x, y, 64, (int16_t)(y0 + 172), 112, 32)) {
+            struct ui_abi_rtc r;
+            if (ui_srv_ctl(UI_CTL_GET_RTC, &r, sizeof(r)) == 0) {
+                r.hh = s_edit_hh;
+                r.mm = s_edit_mm;
+                r.ss = 0U;
+                int rc = ui_srv_ctl(UI_CTL_SET_RTC, &r, sizeof(r));
+                ui_srv_refresh_caches();
+                ui_srv_toast((rc == 0) ? "RTC updated" : "RTC error");
+            } else {
+                ui_srv_toast("RTC error");
             }
         }
-        if (s_clk_act_hot != UI_ACT_HIT_NONE || s_clk_hot_tab >= 0 || s_clk_hot_btn >= 0) {
-            ui_request_render();
-        }
+        ui_srv_invalidate_band(UI_BODY_Y, UI_H);
         return 1;
     }
-    if (msg->type == IPC_MSG_TOUCH_MOVE) {
-        int16_t x = (int16_t)msg->arg[0];
-        int16_t y = (int16_t)msg->arg[1];
-        if (s_clk_act_hot == UI_ACT_HIT_BACK &&
-            ui_actionbar_hit(x, y, 1, 0, 0) != UI_ACT_HIT_BACK) {
-            s_clk_act_hot = UI_ACT_HIT_NONE;
-            ui_request_render();
-        } else if (s_clk_hot_tab >= 0 &&
-                   (y < UI_CONTENT_Y0 || y >= UI_ROWS_Y0 || ((x < 120) ? 0 : 1) != s_clk_hot_tab)) {
-            s_clk_hot_tab = -1;
-            ui_request_render();
-        } else if (s_clk_hot_btn == 0 && (y < 166 || y >= 208 || x < 12 || x >= 118)) {
-            s_clk_hot_btn = -1;
-            ui_request_render();
-        } else if (s_clk_hot_btn == 1 && (y < 166 || y >= 208 || x < 122 || x >= 228)) {
-            s_clk_hot_btn = -1;
-            ui_request_render();
-        }
-        return 1;
-    }
-    if (msg->type == IPC_MSG_TOUCH_UP) {
-        int16_t x = (int16_t)msg->arg[0];
-        int16_t y = (int16_t)msg->arg[1];
-        int ah = s_clk_act_hot;
-        int8_t htab = s_clk_hot_tab;
-        int8_t hbtn = s_clk_hot_btn;
-        s_clk_act_hot = UI_ACT_HIT_NONE;
-        s_clk_hot_tab = -1;
-        s_clk_hot_btn = -1;
-        if (ah == UI_ACT_HIT_BACK && ui_actionbar_hit(x, y, 1, 0, 0) == UI_ACT_HIT_BACK) {
-            ui_go_back();
-        } else if (htab >= 0 && y >= UI_CONTENT_Y0 && y < UI_ROWS_Y0 && ((x < 120) ? 0 : 1) == htab) {
-            s_clk_tab = (uint8_t)htab;
-            ui_request_anim();
-            ui_request_render();
-        } else if (hbtn == 0 && y >= 166 && y < 208 && x >= 12 && x < 118) {
-            uint32_t now = ui_srv_uptime_ms();
-            if (s_sw_running) {
-                s_sw_accum_ms += now - s_sw_start_ms;
-                s_sw_running = 0U;
+    if (s_tab == 1) {
+        if (ui_pt_in(x, y, 20, 266, 68, 30)) {
+            s_sw_run = 0U;
+            s_sw_acc_ms = 0U;
+        } else if (ui_pt_in(x, y, UI_W / 2 - 28, 248, 56, 56)) {
+            uint32_t now = ui_srv_now_ms();
+            if (s_sw_run) {
+                s_sw_acc_ms += (now - s_sw_start_ms);
+                s_sw_run = 0U;
             } else {
                 s_sw_start_ms = now;
-                s_sw_running = 1U;
-                ui_request_anim();
+                s_sw_run = 1U;
+                ui_srv_request_frame(100U);
             }
-            clock_sync_notif();
-            ui_request_render();
-        } else if (hbtn == 1 && y >= 166 && y < 208 && x >= 122 && x < 228) {
-            if (s_sw_running) {
-                if (s_sw_lap_cnt < 3U) {
-                    s_sw_laps[s_sw_lap_cnt++] = sw_elapsed_ms();
-                }
-            } else {
-                s_sw_accum_ms = 0U;
-                s_sw_lap_cnt = 0U;
-                clock_sync_notif();
-            }
-            ui_request_render();
-        } else if (ah != UI_ACT_HIT_NONE || htab >= 0 || hbtn >= 0) {
-            ui_request_render();
         }
+        ui_srv_invalidate_band(UI_BODY_Y, UI_H);
+        return 1;
+    }
+    if (s_tab == 2) {
+        for (int i = 0; i < 4; i++) {
+            if (ui_pt_in(x, y, (int16_t)(16 + i * 53), (int16_t)(y0 + 114), 49, 28)) {
+                s_tm_set_s = s_presets[i];
+                s_tm_rem_ms = 0U;
+                s_tm_run = 0U;
+            }
+        }
+        if (ui_pt_in(x, y, UI_W / 2 - 28, 248, 56, 56)) {
+            uint32_t now = ui_srv_now_ms();
+            if (s_tm_run) {
+                int32_t diff = (int32_t)(s_tm_end_ms - now);
+                s_tm_rem_ms = (diff > 0) ? (uint32_t)diff : 0U;
+                s_tm_run = 0U;
+            } else {
+                uint32_t dur = (s_tm_rem_ms > 0U) ? s_tm_rem_ms : (s_tm_set_s * 1000U);
+                s_tm_end_ms = now + dur;
+                s_tm_rem_ms = 0U;
+                s_tm_run = 1U;
+                ui_srv_request_frame(250U);
+            }
+        }
+        ui_srv_invalidate_band(UI_BODY_Y, UI_H);
         return 1;
     }
     return 0;
 }
 
-static int clock_on_anim(uint32_t now_ms) {
-    (void)now_ms;
-    int more = 0;
-    int16_t tgt = (int16_t)(s_clk_tab * 120U);
-    if (s_clk_tab_ind_x != tgt) {
-        s_clk_tab_ind_x = ui_spring_step(s_clk_tab_ind_x, tgt, 4);
-        ui_request_render();
-        if (s_clk_tab_ind_x != tgt) {
-            more = 1;
-        }
-    }
-    if (s_clk_tab == 1U && s_sw_running) {
-        uint32_t cur_tenth = sw_elapsed_ms() / 100U;
-        if (cur_tenth != s_sw_last_tenth) {
-            s_sw_last_tenth = cur_tenth;
-            ui_request_render();
-        }
-        more = 1;
-    }
-    return more;
-}
-
-static void clock_on_tick_1s(void) {
-    if (s_clk_tab == 0U) {
-        ui_request_render();
-    }
-}
-
-static void clock_on_command(int cmd, int arg) {
-    (void)arg;
-    if (cmd == UI_CMD_CLOCK_OPEN_SW) {
-        s_clk_tab = 1U;
-        s_clk_tab_ind_x = 120;
-    }
-}
-
-static void clock_w_analog_render(struct gfx_ctx *ctx, const struct ui_rect *r,
-                                  uint8_t cols, uint8_t rows, int pressed) {
-    const struct ui_theme *t = ui_theme_cur();
-    if (pressed) {
-        gfx_fill_round_rect(ctx, r->x, r->y, r->w, r->h, 6, t->accent, 4U);
-    }
-    int16_t min_dim = (r->w < r->h) ? r->w : r->h;
-    int16_t rad = (int16_t)((min_dim / 2) - 6);
-    if (rad < 20) {
-        rad = 20;
-    }
-    if (rad > 54) {
-        rad = 54;
-    }
-    if (cols >= 3U) {
-        int16_t cx = (int16_t)(r->x + (r->w / 4) + 6);
-        int16_t cy = (int16_t)(r->y + (r->h / 2));
-        if (cx - rad < r->x + 2) {
-            cx = (int16_t)(r->x + rad + 2);
-        }
-        ui_draw_analog_dial(ctx, cx, cy, rad);
-
-        uint32_t hh = 0U, mm = 0U, ss = 0U;
-        ui_srv_get_hms(&hh, &mm, &ss, NULL);
-        char hm[10];
-        size_t pos = 0U;
-        ui_fmt_2d(hm, sizeof(hm), &pos, hh);
-        ui_fmt_ch(hm, sizeof(hm), &pos, ':');
-        ui_fmt_2d(hm, sizeof(hm), &pos, mm);
-        int16_t tx = (int16_t)(cx + rad + 12);
-        gfx_draw_text_shadow(ctx, tx, (int16_t)(cy - 14), &g_font_ui_xl, hm,
-                             t->text_pri, GFX_RGB(0, 0, 0));
-        if (rows >= 2U) {
-            char sub[16];
-            pos = 0U;
-            if (s_sw_running || s_sw_accum_ms > 0U) {
-                ui_fmt_str(sub, sizeof(sub), &pos, "SW ");
-                format_sw_ms(&sub[pos], sizeof(sub) - pos, sw_elapsed_ms());
-            } else {
-                ui_fmt_str(sub, sizeof(sub), &pos, "SEC :");
-                ui_fmt_2d(sub, sizeof(sub), &pos, ss);
-            }
-            gfx_draw_text_clipped(ctx, tx, (int16_t)(cy + 12),
-                                  (int16_t)(r->x + r->w - tx - 4),
-                                  &g_font_ui_sm, sub,
-                                  s_sw_running ? t->accent : t->text_sec);
-        }
-    } else {
-        int16_t cr = (int16_t)((min_dim - 22) / 2);
-        if (cr < 18) {
-            cr = 18;
-        }
-        ui_draw_analog_clock(ctx, (int16_t)(r->x + r->w / 2),
-                             (int16_t)(r->y + cr + 4), cr);
-    }
-}
-
-static void clock_w_digital_render(struct gfx_ctx *ctx, const struct ui_rect *r,
-                                   uint8_t cols, uint8_t rows, int pressed) {
-    (void)rows;
-    const struct ui_theme *t = ui_theme_cur();
-    gfx_fill_round_rect(ctx, (int16_t)(r->x + 2), (int16_t)(r->y + 2),
-                        (int16_t)(r->w - 4), (int16_t)(r->h - 4), 4,
-                        pressed ? t->accent_dark : GFX_RGB(0x00, 0x00, 0x00),
-                        pressed ? 13U : 11U);
-    gfx_fill_rect(ctx, (int16_t)(r->x + 2), (int16_t)(r->y + 2),
-                  (int16_t)(r->w - 4), 1, t->accent);
-
-    uint32_t hh = 0U, mm = 0U, ss = 0U;
-    ui_srv_get_hms(&hh, &mm, &ss, NULL);
-    char buf[12];
-    size_t pos = 0U;
-    ui_fmt_2d(buf, sizeof(buf), &pos, hh);
-    ui_fmt_ch(buf, sizeof(buf), &pos, ':');
-    ui_fmt_2d(buf, sizeof(buf), &pos, mm);
-    if (cols >= 3U) {
-        ui_fmt_ch(buf, sizeof(buf), &pos, ':');
-        ui_fmt_2d(buf, sizeof(buf), &pos, ss);
-    }
-    int16_t clk_cx = (cols == 3U && s_sw_running)
-                   ? (int16_t)(r->x + 56) : (int16_t)(r->x + r->w / 2);
-    ui_draw_centered_text(ctx, clk_cx, (int16_t)(r->y + 12),
-                          &g_font_ui_xl, buf, t->text_pri, GFX_RGB(0, 0, 0));
-    if (cols >= 3U && s_sw_running) {
-        char sw[12];
-        format_sw_ms(sw, sizeof(sw), sw_elapsed_ms());
-        gfx_draw_text(ctx, (int16_t)(r->x + r->w - 48), (int16_t)(r->y + 20),
-                      &g_font_ui_sm, sw, t->accent);
-    }
-}
-
-static const struct ui_widget_desc s_clock_widgets[2] = {
-    {
-        "org.catfishos.clock.analog", "Analog Clock",
-        4U, 2U, 2U, 2U, 4U, 3U,
-        clock_w_analog_render, NULL
-    },
-    {
-        "org.catfishos.clock.digital", "Digital Clock",
-        2U, 1U, 2U, 1U, 4U, 1U,
-        clock_w_digital_render, NULL
-    }
-};
-
-static const struct ui_screen_ops s_clock_ops = {
-    "Clock", clock_on_enter, clock_on_reset, clock_on_render,
-    clock_on_input, NULL, clock_on_anim, clock_on_tick_1s, clock_on_command
-};
-
-const struct ui_app_manifest g_app_clock = {
-    "org.catfishos.clock", "Clock", UI_APP_CAT_UTILITY, &g_ic_app_clock, &s_clock_ops,
-    s_clock_widgets, 2U
+const struct ui_app_desc g_app_clock = {
+    .id          = UI_SCR_CLOCK,
+    .name        = "Clock",
+    .icon        = &g_ic_app_clock,
+    .in_launcher = 1U,
+    .dock_slot   = 1,
+    .on_enter    = clock_enter,
+    .on_leave    = NULL,
+    .on_tick_1s  = clock_tick_1s,
+    .on_anim     = clock_anim,
+    .on_draw     = clock_draw,
+    .on_touch    = clock_touch,
+    .on_back     = NULL,
 };

@@ -535,6 +535,151 @@ void gfx_blit_a4(struct gfx_ctx *ctx, int16_t x, int16_t y,
     blit_a4_buf(ctx, x, y, icon->w, icon->h, icon->a4, color);
 }
 
+static inline uint16_t gray4_to_rgb565(uint8_t l4) {
+    static const uint16_t k_g565[16] = {
+        0x0000U, 0x1082U, 0x2104U, 0x3186U, 0x4228U, 0x52AAU, 0x632CU, 0x73AEU,
+        0x8C51U, 0x9CD3U, 0xAD55U, 0xBDD7U, 0xCE79U, 0xDEFBU, 0xEF7DU, 0xFFFFU
+    };
+    return k_g565[l4 & 0x0FU];
+}
+
+void gfx_blit_la4(struct gfx_ctx *ctx, int16_t x, int16_t y,
+                  const struct gfx_icon_la4 *icon) {
+    if (icon == NULL || icon->la4 == NULL) {
+        return;
+    }
+    int16_t w = (int16_t)icon->w;
+    int16_t h = (int16_t)icon->h;
+    int16_t sx0 = 0, sy0 = 0;
+    if (!clip_rect(ctx, &x, &y, &w, &h, &sx0, &sy0)) {
+        return;
+    }
+    for (int16_t row = 0; row < h; row++) {
+        uint16_t *dst = ctx->fb + ((int32_t)(y + row) * ctx->w) + x;
+        const uint8_t *src = icon->la4 + ((uint32_t)(sy0 + row) * icon->w) + (uint32_t)sx0;
+        for (int16_t col = 0; col < w; col++) {
+            uint8_t la = src[col];
+            uint8_t a4 = (uint8_t)(la >> 4);
+            if (a4 != 0U) {
+                dst[col] = gfx_blend565_a4(dst[col], gray4_to_rgb565(la), a4);
+            }
+        }
+    }
+    dirty_rows(ctx, y, (int16_t)(y + h));
+}
+
+void gfx_blit_la4_scaled(struct gfx_ctx *ctx, int16_t dx, int16_t dy,
+                         int16_t dw, int16_t dh, const struct gfx_icon_la4 *icon) {
+    if (ctx == NULL || ctx->fb == NULL || icon == NULL || icon->la4 == NULL ||
+        dw <= 0 || dh <= 0) {
+        return;
+    }
+    int16_t orig_w = dw;
+    int16_t orig_h = dh;
+    int16_t sx0 = 0, sy0 = 0;
+    if (!clip_rect(ctx, &dx, &dy, &dw, &dh, &sx0, &sy0)) {
+        return;
+    }
+    uint32_t step_x = ((uint32_t)icon->w << 8) / (uint32_t)orig_w;
+    uint32_t step_y = ((uint32_t)icon->h << 8) / (uint32_t)orig_h;
+    int16_t iw = (int16_t)icon->w;
+    int16_t ih = (int16_t)icon->h;
+    for (int16_t row = 0; row < dh; row++) {
+        uint32_t uy = (uint32_t)(sy0 + row) * step_y;
+        int16_t r0 = (int16_t)(uy >> 8);
+        int16_t fy = (int16_t)(uy & 0xFFU);
+        int16_t r1 = (r0 + 1 < ih) ? (int16_t)(r0 + 1) : r0;
+        const uint8_t *sr0 = icon->la4 + (int32_t)r0 * iw;
+        const uint8_t *sr1 = icon->la4 + (int32_t)r1 * iw;
+        uint16_t *dst = ctx->fb + ((int32_t)(dy + row) * ctx->w) + dx;
+        uint32_t ux = (uint32_t)sx0 * step_x;
+        for (int16_t col = 0; col < dw; col++) {
+            int16_t c0 = (int16_t)(ux >> 8);
+            int16_t fx = (int16_t)(ux & 0xFFU);
+            int16_t c1 = (c0 + 1 < iw) ? (int16_t)(c0 + 1) : c0;
+            uint8_t p00 = sr0[c0], p10 = sr0[c1], p01 = sr1[c0], p11 = sr1[c1];
+            uint32_t a0 = ((uint32_t)(p00 >> 4) * (256U - (uint32_t)fx) + (uint32_t)(p10 >> 4) * (uint32_t)fx) >> 8;
+            uint32_t a1 = ((uint32_t)(p01 >> 4) * (256U - (uint32_t)fx) + (uint32_t)(p11 >> 4) * (uint32_t)fx) >> 8;
+            uint8_t a4 = (uint8_t)((a0 * (256U - (uint32_t)fy) + a1 * (uint32_t)fy + 128U) >> 8);
+            if (a4 != 0U) {
+                uint32_t l0 = ((uint32_t)(p00 & 0x0FU) * (256U - (uint32_t)fx) + (uint32_t)(p10 & 0x0FU) * (uint32_t)fx) >> 8;
+                uint32_t l1 = ((uint32_t)(p01 & 0x0FU) * (256U - (uint32_t)fx) + (uint32_t)(p11 & 0x0FU) * (uint32_t)fx) >> 8;
+                uint8_t l4 = (uint8_t)((l0 * (256U - (uint32_t)fy) + l1 * (uint32_t)fy + 128U) >> 8);
+                dst[col] = gfx_blend565_a4(dst[col], gray4_to_rgb565(l4), a4);
+            }
+            ux += step_x;
+        }
+    }
+    dirty_rows(ctx, dy, (int16_t)(dy + dh));
+}
+
+void gfx_blit_la4_rot_q8(struct gfx_ctx *ctx, int16_t cx, int16_t cy,
+                         int16_t vx_q8, int16_t vy_q8, uint16_t inv_scale_q8,
+                         const struct gfx_icon_la4 *icon) {
+    if (ctx == NULL || ctx->fb == NULL || icon == NULL || icon->la4 == NULL) {
+        return;
+    }
+    /* Map clockwise unit vector (vx, vy) with source pivot (px, py) and
+     * inv_scale_q8 (256 = 1:1, >256 = shrink destination). */
+    int32_t rx = ((int32_t)(-vy_q8) * (int32_t)inv_scale_q8) >> 8;
+    int32_t ry = ((int32_t)(vx_q8) * (int32_t)inv_scale_q8) >> 8;
+    int32_t ux = -ry;
+    int32_t uy = rx;
+    int32_t iw = (int32_t)icon->w;
+    int32_t ih = (int32_t)icon->h;
+    int32_t bound = (ih > iw) ? ih : iw;
+    if (inv_scale_q8 > 0U && inv_scale_q8 < 256U) {
+        bound = (bound * 256) / (int32_t)inv_scale_q8;
+    } else if (inv_scale_q8 > 256U) {
+        bound = (bound * 256 + (int32_t)inv_scale_q8 - 1) / (int32_t)inv_scale_q8;
+    }
+    bound += 2;
+    int16_t x0 = (int16_t)(cx - bound);
+    int16_t x1 = (int16_t)(cx + bound);
+    int16_t y0 = (int16_t)(cy - bound);
+    int16_t y1 = (int16_t)(cy + bound);
+    if (x0 < ctx->cx0) { x0 = ctx->cx0; }
+    if (x1 > ctx->cx1) { x1 = ctx->cx1; }
+    if (y0 < ctx->cy0) { y0 = ctx->cy0; }
+    if (y1 > ctx->cy1) { y1 = ctx->cy1; }
+    if (x0 >= x1 || y0 >= y1) {
+        return;
+    }
+    int32_t pxs = (int32_t)icon->pivot_x << 8;
+    int32_t pys = (int32_t)icon->pivot_y << 8;
+    for (int16_t y = y0; y < y1; y++) {
+        int32_t dy = (int32_t)(y - cy);
+        int32_t dx0 = (int32_t)(x0 - cx);
+        int32_t su = pxs + dx0 * rx + dy * ry;
+        int32_t sv = pys + dx0 * ux + dy * uy;
+        uint16_t *dst = ctx->fb + ((int32_t)y * ctx->w) + x0;
+        int16_t span = (int16_t)(x1 - x0);
+        for (int16_t c = 0; c < span; c++) {
+            int32_t sxi = su >> 8;
+            int32_t syi = sv >> 8;
+            if (sxi >= 0 && syi >= 0 && sxi < iw - 1 && syi < ih - 1) {
+                uint32_t fx = (uint32_t)(su & 0xFF);
+                uint32_t fy = (uint32_t)(sv & 0xFF);
+                const uint8_t *sr0 = icon->la4 + syi * iw + sxi;
+                const uint8_t *sr1 = sr0 + iw;
+                uint8_t p00 = sr0[0], p10 = sr0[1], p01 = sr1[0], p11 = sr1[1];
+                uint32_t a0 = ((uint32_t)(p00 >> 4) * (256U - fx) + (uint32_t)(p10 >> 4) * fx) >> 8;
+                uint32_t a1 = ((uint32_t)(p01 >> 4) * (256U - fx) + (uint32_t)(p11 >> 4) * fx) >> 8;
+                uint8_t a4 = (uint8_t)((a0 * (256U - fy) + a1 * fy + 128U) >> 8);
+                if (a4 != 0U) {
+                    uint32_t l0 = ((uint32_t)(p00 & 0x0FU) * (256U - fx) + (uint32_t)(p10 & 0x0FU) * fx) >> 8;
+                    uint32_t l1 = ((uint32_t)(p01 & 0x0FU) * (256U - fx) + (uint32_t)(p11 & 0x0FU) * fx) >> 8;
+                    uint8_t l4 = (uint8_t)((l0 * (256U - fy) + l1 * fy + 128U) >> 8);
+                    dst[c] = gfx_blend565_a4(dst[c], gray4_to_rgb565(l4), a4);
+                }
+            }
+            su += rx;
+            sv += ux;
+        }
+    }
+    dirty_rows(ctx, y0, y1);
+}
+
 void gfx_blit_rgb565(struct gfx_ctx *ctx, int16_t x, int16_t y,
                      uint16_t iw, uint16_t ih, const uint16_t *rgb565) {
     if (rgb565 == NULL) {
@@ -786,4 +931,76 @@ void gfx_draw_text_clipped(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t ma
     if (max_w > ell_w) {
         gfx_draw_text(ctx, pen_x, y, font, "...", color);
     }
+}
+
+static uint8_t sample_a4_px(const uint8_t *buf, uint16_t iw, uint16_t ih,
+                            int16_t sx, int16_t sy) {
+    if (sx < 0 || sy < 0 || sx >= (int16_t)iw || sy >= (int16_t)ih) {
+        return 0U;
+    }
+    uint32_t idx = (uint32_t)sy * iw + (uint32_t)sx;
+    uint8_t b = buf[idx >> 1];
+    return ((idx & 1U) == 0U) ? (uint8_t)(b & 0x0FU) : (uint8_t)((b >> 4) & 0x0FU);
+}
+
+static void blit_a4_buf_2x(struct gfx_ctx *ctx, int16_t x, int16_t y,
+                           uint16_t iw, uint16_t ih, const uint8_t *a4_packed,
+                           uint16_t fg_color) {
+    if (ctx == NULL || ctx->fb == NULL || a4_packed == NULL || iw == 0U || ih == 0U) {
+        return;
+    }
+    int16_t dw = (int16_t)(iw * 2U);
+    int16_t dh = (int16_t)(ih * 2U);
+    int16_t sx0 = 0, sy0 = 0;
+    if (!clip_rect(ctx, &x, &y, &dw, &dh, &sx0, &sy0)) {
+        return;
+    }
+    for (int16_t row = 0; row < dh; row++) {
+        int16_t py = (int16_t)(sy0 + row);
+        int16_t r0 = (int16_t)(py >> 1);
+        int16_t r1 = ((py & 1) != 0) ? (int16_t)(r0 + 1) : r0;
+        uint16_t *dst = ctx->fb + ((int32_t)(y + row) * ctx->w) + x;
+        for (int16_t col = 0; col < dw; col++) {
+            int16_t px = (int16_t)(sx0 + col);
+            int16_t c0 = (int16_t)(px >> 1);
+            int16_t c1 = ((px & 1) != 0) ? (int16_t)(c0 + 1) : c0;
+            uint32_t a00 = sample_a4_px(a4_packed, iw, ih, c0, r0);
+            uint32_t a10 = sample_a4_px(a4_packed, iw, ih, c1, r0);
+            uint32_t a01 = sample_a4_px(a4_packed, iw, ih, c0, r1);
+            uint32_t a11 = sample_a4_px(a4_packed, iw, ih, c1, r1);
+            uint8_t a4 = (uint8_t)((a00 + a10 + a01 + a11 + 2U) >> 2);
+            if (a4 != 0U) {
+                dst[col] = gfx_blend565_a4(dst[col], fg_color, a4);
+            }
+        }
+    }
+    dirty_rows(ctx, y, (int16_t)(y + dh));
+}
+
+static void draw_text_2x(struct gfx_ctx *ctx, int16_t x, int16_t y,
+                         const struct gfx_font *font, const char *str, uint16_t color) {
+    int16_t pen_x = x;
+    for (const char *p = str; *p != '\0'; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c < 0x20U || c > 0x7EU) {
+            c = '?';
+        }
+        const struct gfx_glyph *g = &font->glyphs[c - 0x20U];
+        if (g->w > 0U && g->h > 0U) {
+            blit_a4_buf_2x(ctx, (int16_t)(pen_x + (int16_t)g->x_off * 2),
+                           (int16_t)(y + (int16_t)g->y_off * 2),
+                           g->w, g->h, font->bitmap + g->offset, color);
+        }
+        pen_x = (int16_t)(pen_x + (int16_t)g->x_adv * 2);
+    }
+}
+
+void gfx_draw_text_2x_shadow(struct gfx_ctx *ctx, int16_t x, int16_t y,
+                             const struct gfx_font *font, const char *str,
+                             uint16_t color, uint16_t shadow) {
+    if (ctx == NULL || font == NULL || str == NULL) {
+        return;
+    }
+    draw_text_2x(ctx, (int16_t)(x + 2), (int16_t)(y + 2), font, str, shadow);
+    draw_text_2x(ctx, x, y, font, str, color);
 }

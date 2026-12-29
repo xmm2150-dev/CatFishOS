@@ -8,6 +8,7 @@
 #define CATFISHOS_GFX_H
 
 #include "ui_assets.h"
+#include "ui_assets_aosp4.h"
 
 #include <stdint.h>
 
@@ -70,6 +71,13 @@ void gfx_copy_rows(struct gfx_ctx *ctx, const uint16_t *src_fb, int16_t y0, int1
 
 void gfx_blit_a4(struct gfx_ctx *ctx, int16_t x, int16_t y,
                  const struct gfx_icon_a4 *icon, uint16_t color);
+void gfx_blit_la4(struct gfx_ctx *ctx, int16_t x, int16_t y,
+                  const struct gfx_icon_la4 *icon);
+void gfx_blit_la4_scaled(struct gfx_ctx *ctx, int16_t dx, int16_t dy,
+                         int16_t dw, int16_t dh, const struct gfx_icon_la4 *icon);
+void gfx_blit_la4_rot_q8(struct gfx_ctx *ctx, int16_t cx, int16_t cy,
+                         int16_t vx_q8, int16_t vy_q8, uint16_t inv_scale_q8,
+                         const struct gfx_icon_la4 *icon);
 void gfx_blit_rgb565(struct gfx_ctx *ctx, int16_t x, int16_t y,
                      uint16_t iw, uint16_t ih, const uint16_t *rgb565);
 void gfx_blit_rgb565_a4(struct gfx_ctx *ctx, int16_t x, int16_t y,
@@ -89,5 +97,8 @@ void gfx_draw_text_shadow(struct gfx_ctx *ctx, int16_t x, int16_t y,
                           uint16_t color, uint16_t shadow);
 void gfx_draw_text_clipped(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t max_w,
                            const struct gfx_font *font, const char *str, uint16_t color);
+void gfx_draw_text_2x_shadow(struct gfx_ctx *ctx, int16_t x, int16_t y,
+                             const struct gfx_font *font, const char *str,
+                             uint16_t color, uint16_t shadow);
 
 #endif /* CATFISHOS_GFX_H */

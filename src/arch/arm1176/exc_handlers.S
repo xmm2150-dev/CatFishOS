@@ -77,7 +77,8 @@ exc_swi:
     sub     sp, sp, #8              /* reserve [16]=lr_svc, [17]=pc */
     stmfd   sp!, {r0-r12}           /* save [3..15] */
     mrs     r0, SPSR
-    tst     r0, #0x0F
+    and     r1, r0, #0x1F
+    cmp     r1, #0x10
     bne     .Lswi_nonuser
     str     lr, [sp, #52]           /* [16] lr_svc */
     str     lr, [sp, #56]           /* [17] pc */
@@ -100,8 +101,9 @@ exc_swi:
     orr     r1, r1, #0x80
     msr     CPSR_c, r1
     ldr     r0, [sp], #4            /* pop [0] cpsr */
-    msr     SPSR_fc, r0
+    msr     SPSR_fsxc, r0
     ldmia   sp, {sp, lr}^           /* restore [1..2] sp_usr, lr_usr */
+    nop                             /* ARMv6 LDM(2) hazard before banked sp */
     add     sp, sp, #8
     ldmfd   sp!, {r0-r12, lr}       /* restore [3..16] */
     ldmfd   sp!, {pc}^              /* return to USR32 */

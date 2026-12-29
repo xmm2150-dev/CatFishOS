@@ -252,6 +252,11 @@ static inline void dcache_clean_range(const void *addr, uint32_t len) {
         return;
     }
     uintptr_t start = (uintptr_t)addr & ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
+    if ((uintptr_t)addr > UINTPTR_MAX - (uintptr_t)len ||
+        (uintptr_t)addr + (uintptr_t)len > UINTPTR_MAX - (DCACHE_LINE_BYTES - 1U)) {
+        mmio_barrier();
+        return;
+    }
     uintptr_t end = ((uintptr_t)addr + (uintptr_t)len + (DCACHE_LINE_BYTES - 1U)) &
                     ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
     for (uintptr_t p = start; p < end; p += DCACHE_LINE_BYTES) {
@@ -266,6 +271,11 @@ static inline void dcache_inval_range(void *addr, uint32_t len) {
         return;
     }
     uintptr_t start = (uintptr_t)addr;
+    if (start > UINTPTR_MAX - (uintptr_t)len ||
+        start + (uintptr_t)len > UINTPTR_MAX - (DCACHE_LINE_BYTES - 1U)) {
+        mmio_barrier();
+        return;
+    }
     uintptr_t end = start + (uintptr_t)len;
     uintptr_t ls = start & ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
     uintptr_t le = (end + (DCACHE_LINE_BYTES - 1U)) & ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
@@ -290,6 +300,11 @@ static inline void dcache_flush_range(const void *addr, uint32_t len) {
         return;
     }
     uintptr_t start = (uintptr_t)addr & ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
+    if ((uintptr_t)addr > UINTPTR_MAX - (uintptr_t)len ||
+        (uintptr_t)addr + (uintptr_t)len > UINTPTR_MAX - (DCACHE_LINE_BYTES - 1U)) {
+        mmio_barrier();
+        return;
+    }
     uintptr_t end = ((uintptr_t)addr + (uintptr_t)len + (DCACHE_LINE_BYTES - 1U)) &
                     ~(uintptr_t)(DCACHE_LINE_BYTES - 1U);
     for (uintptr_t p = start; p < end; p += DCACHE_LINE_BYTES) {

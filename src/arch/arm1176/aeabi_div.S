@@ -15,7 +15,7 @@
  * the previous C implementation's observable behaviour.
  */
 
-    .section .text.aeabi, "ax"
+    .section .user.text.aeabi, "ax"
     .global __aeabi_uidivmod
     .global __aeabi_uidiv
     .global __aeabi_umod

@@ -12,7 +12,7 @@
 #define USIF_OFF_CLC_CNT     0x004U
 #define USIF_OFF_CLC_STAT    0x008U
 #define USIF_OFF_IMSC        0x084U
-#define USIF_OFF_ICR         0x08CU
+#define USIF_OFF_ICR         0x098U
 
 #define USIF_CLC_MOD_EN      0x00000204U
 #define USIF_CLC_CONFIG      0x00000206U

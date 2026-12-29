@@ -29,10 +29,11 @@ ctx_switch:
     str     sp, [r0]                /* *old_sp = frame base */
     mov     sp, r1                  /* switch to next thread frame */
     ldr     r0, [sp], #4            /* pop [0] CPSR */
-    msr     SPSR_fc, r0
+    msr     SPSR_fsxc, r0
     tst     r0, #0x0F
     bne     1f
     ldmia   sp, {sp, lr}^           /* restore banked SP_usr, LR_usr */
+    nop                             /* ARMv6 LDM(2) hazard before banked sp */
 1:
     add     sp, sp, #8
     ldmfd   sp!, {r0-r12, lr}       /* restore [3..16] */

@@ -83,7 +83,8 @@ int onenand_ro_read_stream(uint32_t block, uint32_t page, uint32_t in_page_off,
                            onenand_ro_page_cb_t override_cb) {
     uint32_t copied = 0U;
 
-    if (dst == NULL || in_page_off >= ONENAND_RO_PAGE_SIZE ||
+    if (dst == NULL || page >= ONENAND_RO_PAGES_PER_BLOCK ||
+        in_page_off >= ONENAND_RO_PAGE_SIZE ||
         max_block >= ONENAND_RO_GUARD_BLOCK) {
         return ONENAND_RO_INVAL;
     }

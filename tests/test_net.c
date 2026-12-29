@@ -291,6 +291,130 @@ int main(void) {
     struct tx_pkt *fin_tx = pop_tx();
     assert((fin_tx->data[33] & 0x01U) != 0U);
 
-    printf("[PASS] test_net (ARP+IPv4+ICMP+DHCP+DNS+TCP ok)\n");
+    /* 6. Regression tests: ARP spoof, fragmented IPv4, foreign/bcast TCP,
+     *    invalid RST, future ACK, zero-window send, FIN_WAIT_2 pacing, DHCP Opt 54. */
+    uint8_t zero_mac[6] = { 0U };
+    uint8_t mcast_mac[6] = { 0x01U, 0x00U, 0x5EU, 0x00U, 0x00U, 0x01U };
+    uint8_t spoof_mac[6] = { 0xDEU, 0xADU, 0xBEU, 0xEFU, 0x00U, 0x01U };
+    uint32_t bad_ip1 = net_ip4(192, 168, 0, 55);
+    uint32_t bad_ip2 = net_ip4(192, 168, 0, 56);
+    inject_arp(2U, zero_mac, bad_ip1, g_local_mac, st.ip);
+    assert(net_arp_has(bad_ip1) == 0);
+    inject_arp(2U, mcast_mac, bad_ip2, g_local_mac, st.ip);
+    assert(net_arp_has(bad_ip2) == 0);
+    inject_arp(2U, spoof_mac, st.ip, g_local_mac, st.ip);
+    assert(net_arp_has(st.ip) == 0);
+    /* Unsolicited ARP reply for an unqueried peer must be ignored. */
+    uint32_t unsol_ip = net_ip4(192, 168, 0, 77);
+    inject_arp(2U, spoof_mac, unsol_ip, g_local_mac, st.ip);
+    assert(net_arp_has(unsol_ip) == 0);
+
+    /* Fragmented IPv4 packet must be dropped. */
+    struct net_state st_before;
+    net_get_state(&st_before);
+    uint8_t frag[28];
+    memset(frag, 0, sizeof(frag));
+    frag[0] = 0x45U; w_be16(frag + 2, 28U); w_be16(frag + 6, 0x2000U); /* MF=1 */
+    frag[8] = 64U; frag[9] = NET_PROTO_ICMP;
+    w_be32(frag + 12, net_ip4(192, 168, 0, 1)); w_be32(frag + 16, st.ip);
+    w_be16(frag + 10, cksum_calc(frag, 20));
+    net_rx_eth(g_gw_mac, g_local_mac, NET_ETH_IPV4, frag, sizeof(frag));
+    struct net_state st_after;
+    net_get_state(&st_after);
+    assert(st_after.rx_ip == st_before.rx_ip);
+
+    /* New TCP session to test invalid RST, future ACK, zero window, broadcast drop, FIN_WAIT_2. */
+    assert(net_tcp_connect(peer_ip, 80U, 2000U) == NET_OK);
+    syn = pop_tx();
+    tcp_sport = r_be16(syn->data + 20);
+    cli_isn = r_be32(syn->data + 24);
+    /* Invalid RST during SYN_SENT (missing ACK) must be ignored. */
+    memset(seg, 0, 20);
+    w_be16(seg + 0, 80U); w_be16(seg + 2, tcp_sport);
+    w_be32(seg + 4, 0x7000U); w_be32(seg + 8, 0U);
+    seg[12] = 0x50U; seg[13] = 0x04U; /* RST only */
+    w_be16(seg + 16, cksum_pseudo(peer_ip, st.ip, NET_PROTO_TCP, seg, 20));
+    inject_ip(peer_ip, st.ip, NET_PROTO_TCP, 56, seg, 20);
+    assert(!net_tcp_is_closed());
+    /* Complete handshake with peer_wnd = 0. */
+    memset(seg, 0, 20);
+    w_be16(seg + 0, 80U); w_be16(seg + 2, tcp_sport);
+    w_be32(seg + 4, 0x7000U); w_be32(seg + 8, cli_isn + 1U);
+    seg[12] = 0x50U; seg[13] = 0x12U; /* SYN|ACK */
+    w_be16(seg + 14, 0U);
+    w_be16(seg + 16, cksum_pseudo(peer_ip, st.ip, NET_PROTO_TCP, seg, 20));
+    inject_ip(peer_ip, st.ip, NET_PROTO_TCP, 56, seg, 20);
+    (void)pop_tx();
+    assert(net_tcp_is_established());
+    assert(net_tcp_send((const uint8_t *)"x", 1U, 2010U) == NET_ERR_BUSY);
+    /* Out-of-order RST (wrong seq) must be ignored. */
+    memset(seg, 0, 20);
+    w_be16(seg + 0, 80U); w_be16(seg + 2, tcp_sport);
+    w_be32(seg + 4, 0x7999U);
+    seg[12] = 0x50U; seg[13] = 0x04U;
+    w_be16(seg + 16, cksum_pseudo(peer_ip, st.ip, NET_PROTO_TCP, seg, 20));
+    inject_ip(peer_ip, st.ip, NET_PROTO_TCP, 56, seg, 20);
+    assert(net_tcp_is_established());
+    /* Broadcast-destination TCP RST must be dropped before handle_tcp_rx. */
+    memset(seg, 0, 20);
+    w_be16(seg + 0, 80U); w_be16(seg + 2, tcp_sport);
+    w_be32(seg + 4, 0x7001U);
+    seg[12] = 0x50U; seg[13] = 0x04U;
+    w_be16(seg + 16, cksum_pseudo(peer_ip, 0xFFFFFFFFU, NET_PROTO_TCP, seg, 20));
+    inject_ip(peer_ip, 0xFFFFFFFFU, NET_PROTO_TCP, 56, seg, 20);
+    assert(net_tcp_is_established());
+    /* Future ACK (beyond snd_nxt) must not update peer_wnd. */
+    memset(seg, 0, 20);
+    w_be16(seg + 0, 80U); w_be16(seg + 2, tcp_sport);
+    w_be32(seg + 4, 0x7001U); w_be32(seg + 8, cli_isn + 100U);
+    seg[12] = 0x50U; seg[13] = 0x10U;
+    w_be16(seg + 14, 4096U);
+    w_be16(seg + 16, cksum_pseudo(peer_ip, st.ip, NET_PROTO_TCP, seg, 20));
+    inject_ip(peer_ip, st.ip, NET_PROTO_TCP, 56, seg, 20);
+    assert(net_tcp_send((const uint8_t *)"x", 1U, 2020U) == NET_ERR_BUSY);
+    /* FIN_WAIT_2 timeout pacing: must take >= 5 seconds of 1s ticks, not 16 ms. */
+    net_tcp_close(3000U);
+    (void)pop_tx(); /* FIN */
+    memset(seg, 0, 20);
+    w_be16(seg + 0, 80U); w_be16(seg + 2, tcp_sport);
+    w_be32(seg + 4, 0x7001U); w_be32(seg + 8, cli_isn + 2U);
+    seg[12] = 0x50U; seg[13] = 0x10U;
+    w_be16(seg + 14, 1024U);
+    w_be16(seg + 16, cksum_pseudo(peer_ip, st.ip, NET_PROTO_TCP, seg, 20));
+    inject_ip(peer_ip, st.ip, NET_PROTO_TCP, 56, seg, 20);
+    net_tick(4100U);
+    assert(!net_tcp_is_closed());
+    net_tick(4200U);
+    assert(!net_tcp_is_closed());
+
+    /* DHCP missing Option 54 in ACK must be rejected when server_id was set in OFFER. */
+    assert(net_dhcp_start(5000U) == NET_OK);
+    disc = pop_tx();
+    xid = r_be32(disc->data + 28 + 4);
+    memset(offer, 0, sizeof(offer));
+    offer[0] = 2; offer[1] = 1; offer[2] = 6;
+    w_be32(offer + 4, xid);
+    w_be32(offer + 16, net_ip4(192, 168, 0, 101));
+    memcpy(offer + 28, g_local_mac, 6);
+    w_be32(offer + 236, 0x63825363U);
+    offer[240] = 53; offer[241] = 1; offer[242] = 2; /* OFFER */
+    offer[243] = 54; offer[244] = 4; w_be32(offer + 245, net_ip4(192, 168, 0, 1));
+    offer[249] = 255;
+    inject_udp(net_ip4(192, 168, 0, 1), 67, 0xFFFFFFFFU, 68, offer, sizeof(offer));
+    (void)pop_tx(); /* DHCPREQUEST */
+    uint8_t bad_ack[300];
+    memset(bad_ack, 0, sizeof(bad_ack));
+    bad_ack[0] = 2; bad_ack[1] = 1; bad_ack[2] = 6;
+    w_be32(bad_ack + 4, xid);
+    w_be32(bad_ack + 16, net_ip4(192, 168, 0, 101));
+    memcpy(bad_ack + 28, g_local_mac, 6);
+    w_be32(bad_ack + 236, 0x63825363U);
+    bad_ack[240] = 53; bad_ack[241] = 1; bad_ack[242] = 5; /* ACK without Option 54 */
+    bad_ack[243] = 255;
+    inject_udp(net_ip4(192, 168, 0, 2), 67, 0xFFFFFFFFU, 68, bad_ack, sizeof(bad_ack));
+    net_get_state(&st_after);
+    assert(st_after.dhcp_state == NET_DHCP_REQUEST && st_after.ip == 0U);
+
+    printf("[PASS] test_net (ARP+IPv4+ICMP+DHCP+DNS+TCP + security ok)\n");
     return 0;
 }

@@ -1,9 +1,8 @@
 /*
- * tsp.h - Capacitive touchscreen driver (I2C 0x20, TSP_INT EINT id=9 / ICU 30).
+ * tsp.h - Capacitive touchscreen driver (I2C 0x20, TSP_INT EINT 9 / ICU 30).
  *
- * Cross-checked against stock CODE decompilation (uh:touch.c: sub_402288C8,
- * sub_40228C7C, sub_40228DF8, sub_4022F238, sub_4007ED7C) and schematic
- * GT-S5222 (VTOUCH_2.9V, TSP_SCL/SDA/INT).
+ * Register map matches stock touch.c and the GT-S5222 schematic
+ * (VTOUCH_2.9V, TSP_SCL/SDA/INT).
  */
 #ifndef CATFISHOS_TSP_H
 #define CATFISHOS_TSP_H

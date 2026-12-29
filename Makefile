@@ -107,11 +107,8 @@ BASE_CFLAGS := $(CPUFLAGS) $(OPT_FLAG) -Wall -Wextra -ffreestanding -fno-builtin
                -DLCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT) \
                $(INCDIRS) -MMD -MP
 
-CFLAGS := $(BASE_CFLAGS) -Werror
-# USR32 src/ui is compiled without -flto so linker.ld keeps it strictly
-# isolated in .user/.user.data/.user.bss with zero kernel inlining.
-USER_UI_CFLAGS := $(BASE_CFLAGS) -Werror
-ASFLAGS        := $(CPUFLAGS) $(INCDIRS) -MMD -MP
+CFLAGS  := $(BASE_CFLAGS) -Werror
+ASFLAGS := $(CPUFLAGS) $(INCDIRS) -MMD -MP
 
 ifeq ($(LTO),1)
 CFLAGS += -flto
@@ -144,38 +141,40 @@ _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
         printf '%s\n' "$(BUILD_CFG)" > $(CFG_STAMP); \
     fi)
 
-VPATH := src/arch/arm1176 src/platform src/kernel src/drivers/usb src/drivers/icu \
+VPATH := src/arch/arm1176 src/platform src/kernel src/ui src/ui/sys src/ui/apps src/drivers/usb src/drivers/icu \
          src/drivers/timer src/drivers/lcd src/drivers/rtc src/drivers/kpd \
          src/drivers/i2c src/drivers/tsp src/drivers/pmu src/drivers/audio src/drivers/fmr src/drivers/wifi src/drivers/bt \
          src/drivers/sd third_party/fatfs \
          $(VENDOR_DIR)/audio $(VENDOR_DIR)/fmr $(VENDOR_DIR)/wifi $(VENDOR_DIR)/bt
 
-UI_SRCS := src/ui/ui_assets.c \
-           src/ui/ui_wallpaper_assets.c \
-           src/ui/ui_wallpaper.c \
-           src/ui/gfx.c \
-           src/ui/ui_kit.c \
-           src/ui/ui_widgets_home.c \
-           src/ui/ui_launcher.c \
-           src/ui/ui_shell.c \
-           src/ui/ui_main.c \
-           src/ui/apps/app_settings.c \
-           src/ui/apps/app_settings_wifi.c \
+SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_widgets.c src/ui/ui_kit.c \
+           src/ui/ui_shade.c src/ui/ui_apps.c src/ui/ui_wallpaper_assets.c \
+           src/ui/ui_wallpaper.c src/ui/ui_notify.c src/ui/ui_services.c src/ui/ui.c \
+           src/ui/sys/sys_home.c src/ui/sys/sys_drawer.c \
+           src/ui/sys/sys_recents.c src/ui/sys/sys_lock.c \
+           src/ui/sys/sys_wallpaper.c \
+           src/ui/apps/app_settings.c src/ui/apps/app_settings_wifi.c \
            src/ui/apps/app_clock.c \
-           src/ui/apps/app_calc.c \
-           src/ui/apps/app_fmradio.c \
-           src/ui/apps/app_audio.c \
-           src/ui/apps/app_sysmon.c \
-           src/ui/apps/app_console.c \
-           src/ui/apps/app_touch.c
-UI_OBJS := $(patsubst src/ui/%.c,$(BUILD_DIR)/ui/%.o,$(UI_SRCS))
+           src/ui/apps/app_sysmon.c src/ui/apps/app_console.c \
+           src/ui/apps/app_calc.c src/ui/apps/app_touch.c \
+           src/ui/apps/app_recorder.c src/ui/apps/app_fmradio.c
 
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/board_power.o $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o $(BUILD_DIR)/onenand_ro.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
         $(BUILD_DIR)/mm.o $(BUILD_DIR)/mmu.o $(BUILD_DIR)/panic.o \
         $(BUILD_DIR)/shell.o \
-        $(BUILD_DIR)/syscall.o $(BUILD_DIR)/ui_host.o \
+        $(BUILD_DIR)/syscall.o \
+        $(BUILD_DIR)/gfx.o $(BUILD_DIR)/ui_assets.o $(BUILD_DIR)/ui_widgets.o $(BUILD_DIR)/ui_kit.o \
+        $(BUILD_DIR)/ui_shade.o $(BUILD_DIR)/ui_apps.o $(BUILD_DIR)/ui_wallpaper_assets.o \
+        $(BUILD_DIR)/ui_wallpaper.o $(BUILD_DIR)/ui_notify.o $(BUILD_DIR)/ui_services.o $(BUILD_DIR)/ui.o \
+        $(BUILD_DIR)/sys_home.o $(BUILD_DIR)/sys_drawer.o \
+        $(BUILD_DIR)/sys_recents.o $(BUILD_DIR)/sys_lock.o \
+        $(BUILD_DIR)/sys_wallpaper.o \
+        $(BUILD_DIR)/app_settings.o $(BUILD_DIR)/app_settings_wifi.o \
+        $(BUILD_DIR)/app_clock.o $(BUILD_DIR)/app_sysmon.o \
+        $(BUILD_DIR)/app_console.o $(BUILD_DIR)/app_calc.o \
+        $(BUILD_DIR)/app_touch.o $(BUILD_DIR)/app_recorder.o $(BUILD_DIR)/app_fmradio.o \
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
         $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/lcd_dma.o $(BUILD_DIR)/fbcon.o \
         $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o $(BUILD_DIR)/pmu.o
@@ -208,7 +207,6 @@ OBJS += $(BUILD_DIR)/shell_sd.o $(BUILD_DIR)/shell_fs.o $(BUILD_DIR)/fs.o \
         $(BUILD_DIR)/sd.o $(BUILD_DIR)/sd_io.o \
         $(BUILD_DIR)/ff.o $(BUILD_DIR)/ffunicode.o $(BUILD_DIR)/diskio.o
 endif
-OBJS += $(UI_OBJS)
 
 all: $(BUILD_DIR)/CatFishOS.bin
 
@@ -224,10 +222,6 @@ $(BUILD_DIR)/%.o: %.S | $(BUILD_DIR)
 
 $(BUILD_DIR)/%.o: %.c $(CFG_STAMP) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/ui/%.o: src/ui/%.c $(CFG_STAMP)
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_UI_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/build_info.o: src/platform/build_info.c $(filter-out $(BUILD_DIR)/build_info.o,$(OBJS)) $(CFG_STAMP) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -249,24 +243,6 @@ check: $(BUILD_DIR)/CatFishOS.elf $(BUILD_DIR)/CatFishOS.bin
 	@$(CROSS_COMPILE)nm $< | grep -Eq '__aeabi_u?ldivmod' \
 		&& { echo "[-] 64-bit division helper found in CatFishOS.elf (use integer/Q-math)"; exit 1; } \
 		|| echo "[+] check: no 64-bit division __aeabi_(u)ldivmod symbols"
-	@grep -rnE '(#include\s+"mmio\.h"|\b(rd32|wr32|rd16|wr16|mmio_rmw32)\s*\()' src/ui/ \
-		&& { echo "[-] direct MMIO access found in src/ui/"; exit 1; } \
-		|| echo "[+] check: src/ui/ MMIO isolation clean"
-	@grep -rnE '#include\s+"(lcd|dwc2|tsp|kpd|rtc|pmu|audio|mm|mmu|thread|log|pm|wifi|fmr|sd|bt|fs|net|wifi_svc|icu|i2c|timer|time|panic|shell|ui_host)\.h"' src/ui/ \
-		&& { echo "[-] UI layer violation in src/ui/"; exit 1; } \
-		|| echo "[+] check: src/ui/ layer isolation clean"
-	@grep -rnE '\bgfx_set_clip\s*\(' src/ui/ --exclude=gfx.c --exclude=gfx.h --exclude=ui_main.c \
-		&& { echo "[-] direct gfx_set_clip() in src/ui/ (use gfx_clip_push/pop)"; exit 1; } \
-		|| echo "[+] check: src/ui/ clip-stack discipline clean"
-	@grep -rnE '#define\s+UI_(KEY|TKEY)_' src/ui/ \
-		&& { echo "[-] duplicate keycode macro in src/ui/ (use ui_abi.h)"; exit 1; } \
-		|| echo "[+] check: src/ui/ keycodes sourced from ui_abi.h"
-	@grep -rnE '"[^"]*USR32[^"]*"' src/ui/ \
-		&& { echo "[-] internal USR32 label leaked into src/ui/ string"; exit 1; } \
-		|| echo "[+] check: src/ui/ user strings clean"
-	@grep -rnE '(#include\s+"(ui_priv|ui_plat|ui_internal)\.h"|\bui_plat_)' src/ui/apps/ \
-		&& { echo "[-] app layer violation in src/ui/apps/ (use ui_kit.h / ui_srv.h)"; exit 1; } \
-		|| echo "[+] check: src/ui/apps/ SDK isolation clean"
 	@grep -rnE '(#include\s+"(time|thread|mm|mmu|shell|panic|syscall|ui|ui_priv|ui_host|net|wifi_svc)\.h"|#include\s+"ui_|\bpanic\s*\()' src/drivers/ \
 		&& { echo "[-] driver layer violation in src/drivers/"; exit 1; } \
 		|| echo "[+] check: src/drivers/ layer isolation clean"
@@ -333,8 +309,8 @@ $(BUILD_DIR)/test_net: tests/test_net.c src/kernel/net.c src/kernel/net_tcp.c | 
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c src/kernel/net_tcp.c -o $@
 $(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_bt_diag.c src/kernel/shell_sd.c src/kernel/shell_fs.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_bt_diag.c src/kernel/shell_sd.c src/kernel/shell_fs.c -o $@
-$(BUILD_DIR)/test_ui_host: tests/test_ui_host.c $(UI_SRCS) | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c $(UI_SRCS) -o $@
+$(BUILD_DIR)/test_ui_host: tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) -o $@
 
 $(addprefix test-,$(TEST_NAMES)): test-%: $(BUILD_DIR)/test_%
 	./$<

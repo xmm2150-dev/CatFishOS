@@ -28,7 +28,7 @@
 #include "time.h"
 #include "timer.h"
 #include "tsp.h"
-#include "ui_host.h"
+#include "ui.h"
 #include "usrtest.h"
 
 #include <assert.h>
@@ -47,7 +47,7 @@ static uint32_t g_fb_clears;
 static uint32_t g_fb_puts;
 static int      g_fb_ready = 1;
 static int      g_ui_active = 1;
-static uint32_t g_ui_theme = 0U;
+static enum ui_theme_id g_ui_theme = UI_THEME_GINGERBREAD;
 static uint32_t g_lcd_bl;
 static uint16_t g_lcd_fill_val;
 static enum log_level g_log_lvl = LOG_LEVEL_INFO;
@@ -203,12 +203,11 @@ void     fbcon_puts(const char *s) { (void)s; g_fb_puts++; }
 void     fbcon_putc(char c) { (void)c; }
 void     fbcon_flush(void) {}
 
-int      ui_host_init(void) { g_ui_active = 1; return 0; }
-int      ui_host_restart(void) { g_ui_active = 1; return 0; }
-int      ui_host_is_active(void) { return g_ui_active; }
-void     ui_host_set_enabled(int e) { g_ui_active = e; }
-uint32_t ui_host_get_theme(void) { return g_ui_theme; }
-void     ui_host_set_theme(uint32_t t) { g_ui_theme = t; }
+int      ui_init(void) { g_ui_active = 1; return 0; }
+int      ui_is_active(void) { return g_ui_active; }
+void     ui_set_enabled(int e) { g_ui_active = e; }
+enum ui_theme_id ui_get_theme(void) { return g_ui_theme; }
+void     ui_set_theme(enum ui_theme_id t) { g_ui_theme = t; }
 
 int      sched_is_running(void) { return 0; }
 thread_id_t thread_current_id(void) { return THREAD_MAIN_ID; }

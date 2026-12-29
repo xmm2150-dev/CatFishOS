@@ -20,15 +20,15 @@ SECTIONS
     } > SDRAM
 
     .text : ALIGN(4) {
-        *(EXCLUDE_FILE(*build/ui/*.o *build/ui/apps/*.o) .text*)
+        *(.text*)
     } > SDRAM
 
     .rodata : ALIGN(4) {
-        *(EXCLUDE_FILE(*build/ui/*.o *build/ui/apps/*.o) .rodata*)
+        *(.rodata*)
     } > SDRAM
 
     .data : ALIGN(4) {
-        *(EXCLUDE_FILE(*build/ui/*.o *build/ui/apps/*.o) .data*)
+        *(.data*)
     } > SDRAM
 
     /* ITCM resident code (0xFFFF0000, 4 KiB budget): exception vectors and
@@ -45,42 +45,33 @@ SECTIONS
     ASSERT(__itcm_start__ == 0xFFFF0000, "ITCM section must start at 0xFFFF0000")
     ASSERT(SIZEOF(.itcm) <= 0x1000, "ITCM payload exceeds 4KiB budget")
 
-    /* Page-aligned shared USR32 read-only code/rodata window (AP=10 USR RO).
-     * Includes pure stateless aeabi_div/mem helpers plus src/ui. */
+    /* Page-aligned shared USR32 read-only code/rodata window (AP=10 USR RO). */
     . = ALIGN(__itcm_load_start__ + SIZEOF(.itcm), 4096);
     __user_start__ = .;
     .user __user_start__ : ALIGN(4096) {
         KEEP(*(.user.text*))
         KEEP(*(.user.rodata*))
-        *build/ui/*.o(.text* .rodata*)
-        *build/ui/apps/*.o(.text* .rodata*)
         . = ALIGN(4096);
     } > SDRAM
     __user_end__ = .;
     ASSERT(__user_start__ >= 0x60000000 && __user_end__ < 0x60400000 && __user_end__ > __user_start__, ".user out of SDRAM")
     ASSERT(__user_start__ >= __itcm_load_start__ + SIZEOF(.itcm), ".user overlaps .itcm load image")
 
-    /* Page-aligned UI USR32 initialized data (AP=01 in kernel/other user AS,
-     * mapped 1:1 AP=11 only inside the UI task address space). */
     . = ALIGN(4096);
     __user_data_start__ = .;
     .user.data : ALIGN(4096) {
         KEEP(*(.user.data*))
-        *build/ui/*.o(.data*)
-        *build/ui/apps/*.o(.data*)
         . = ALIGN(4096);
     } > SDRAM
     __user_data_end__ = .;
 
     .bss (NOLOAD) : ALIGN(4) {
         __bss_start__ = .;
-        *(EXCLUDE_FILE(*build/ui/*.o *build/ui/apps/*.o) .bss*)
-        *(EXCLUDE_FILE(*build/ui/*.o *build/ui/apps/*.o) COMMON)
+        *(.bss*)
+        *(COMMON)
         . = ALIGN(4096);
         __user_bss_start__ = .;
         KEEP(*(.user.bss*))
-        *build/ui/*.o(.bss* COMMON)
-        *build/ui/apps/*.o(.bss* COMMON)
         . = ALIGN(4096);
         __user_bss_end__ = .;
         __bss_end__ = .;

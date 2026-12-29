@@ -54,7 +54,7 @@
 #include "thread.h"
 #include "time.h"
 #include "tsp.h"
-#include "ui_host.h"
+#include "ui.h"
 
 #include <stddef.h>
 
@@ -118,7 +118,7 @@ static void on_input_event(const struct ipc_msg *msg, void *ctx) {
                   (unsigned)msg->arg[3]);
         }
     }
-    ui_host_handle_input(msg);
+    ui_handle_input(msg);
 }
 
 static void on_pm_resched_pmu(uint32_t interval_ms) {
@@ -591,7 +591,7 @@ static void boot_peripherals(void) {
         klog_err("[SD] icu96 register failed\n");
     }
 #endif
-    if (lcd_framebuffer() != NULL && ui_host_init() != 0) {
+    if (lcd_framebuffer() != NULL && ui_init() != 0) {
         if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
             klog_info("[FBCON] 30x40 console active\n");
         }
@@ -610,10 +610,10 @@ static void boot_power_and_timers(struct usb_svc_state *usb_state) {
     pmu_get_state(&pst);
     pm_record_battery_sample(uptime_ms(), pst.battery_pct, pst.vbat_valid, pst.charging);
     static const struct pm_hooks pm_hooks = {
-        .on_display_dim   = ui_host_on_pm_dim,
-        .on_display_undim = ui_host_on_pm_undim,
-        .on_display_sleep = ui_host_on_pm_sleep,
-        .on_display_wake  = ui_host_on_pm_wake,
+        .on_display_dim   = ui_on_pm_dim,
+        .on_display_undim = ui_on_pm_undim,
+        .on_display_sleep = ui_on_pm_sleep,
+        .on_display_wake  = ui_on_pm_wake,
         .on_pmu_resched   = on_pm_resched_pmu
     };
     pm_set_hooks(&pm_hooks);

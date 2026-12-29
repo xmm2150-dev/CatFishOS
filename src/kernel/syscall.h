@@ -20,11 +20,6 @@
 #define SYS_IPC_FREE    8U
 #define SYS_IPC_SEND    9U
 #define SYS_IPC_RECV    10U
-#define SYS_TIME_MS     11U
-#define SYS_LCD_GET_FB  12U
-#define SYS_LCD_PRESENT 13U
-#define SYS_LCD_SET_BL  14U
-#define SYS_UI_CTL      15U
 
 #define SYSCALL_OK      0
 #define SYSCALL_EPERM   (-1)
@@ -105,28 +100,6 @@ static inline __attribute__((always_inline)) int32_t usys_ipc_recv(
         ipc_port_t port, struct ipc_msg *out_msg, uint32_t timeout_ms) {
     return usys_call4(SYS_IPC_RECV, (uint32_t)port, (uint32_t)(uintptr_t)out_msg,
                       timeout_ms, 0U);
-}
-
-static inline __attribute__((always_inline)) uint32_t usys_time_ms(void) {
-    return (uint32_t)usys_call4(SYS_TIME_MS, 0U, 0U, 0U, 0U);
-}
-
-static inline __attribute__((always_inline)) int32_t usys_lcd_get_fb(void *out_info) {
-    return usys_call4(SYS_LCD_GET_FB, (uint32_t)(uintptr_t)out_info, 0U, 0U, 0U);
-}
-
-static inline __attribute__((always_inline)) int32_t usys_lcd_present(
-        uint32_t y0, uint32_t y1) {
-    return usys_call4(SYS_LCD_PRESENT, y0, y1, 0U, 0U);
-}
-
-static inline __attribute__((always_inline)) int32_t usys_lcd_set_bl(uint32_t pct) {
-    return usys_call4(SYS_LCD_SET_BL, pct, 0U, 0U, 0U);
-}
-
-static inline __attribute__((always_inline)) int32_t usys_ui_ctl(
-        uint32_t cmd, void *buf, uint32_t len) {
-    return usys_call4(SYS_UI_CTL, cmd, (uint32_t)(uintptr_t)buf, len, 0U);
 }
 #endif
 

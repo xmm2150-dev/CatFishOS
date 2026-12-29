@@ -35,6 +35,7 @@
 #define LCD_HEIGHT         320U
 #define LCD_BYTES_PER_PIX  2U                          /* RGB565 */
 #define LCD_FRAMEBUFFER_BYTES (LCD_WIDTH * LCD_HEIGHT * LCD_BYTES_PER_PIX)
+#define LCD_FB_ALLOC_BYTES    ((LCD_FRAMEBUFFER_BYTES + 4095U) & ~4095U)
 
 /* Board panel-select word (SYSRAM).  The ROM board patch may write it;
  * 0 means "no override" and the vendor default is the SMD glass.

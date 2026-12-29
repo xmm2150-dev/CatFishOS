@@ -221,6 +221,18 @@ void fbcon_putc(char c) {
     if (!s_ready || !s_enabled) {
         return;
     }
+    uint16_t *cur_fb = lcd_framebuffer();
+    if (cur_fb == NULL) {
+        return;
+    }
+    s_fb = cur_fb;
+    if (c == '\b') {
+        if (s_col > 0U) {
+            s_col--;
+            fbcon_draw_glyph(s_col, s_row, (uint8_t)' ');
+        }
+        return;
+    }
     if (c == '\r') {
         s_col = 0U;
         return;

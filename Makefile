@@ -29,8 +29,10 @@ INCDIRS   := -Isrc -Isrc/platform -Isrc/kernel -Isrc/ui \
              -Isrc/drivers/lcd -Isrc/drivers/rtc -Isrc/drivers/kpd \
              -Isrc/drivers/i2c -Isrc/drivers/tsp -Isrc/drivers/pmu \
              -Isrc/drivers/audio -Isrc/drivers/fmr -Isrc/drivers/wifi -Isrc/drivers/bt \
-             -Isrc/drivers/sd -Ithird_party/fatfs \
+             -Isrc/drivers/sd -Isrc/drivers/gsm -Ithird_party/fatfs \
+             -Ithird_party/lwip -Ithird_party/lwip/src/include \
              -I$(VENDOR_DIR)/wifi -I$(VENDOR_DIR)/bt
+TARGET_INCDIRS := -Ithird_party/lwip/freestanding
 
 # Device profile (configs/<name>_defconfig or explicit path).
 DEFCONFIG ?= gt_s5222
@@ -59,11 +61,19 @@ CONFIG_FMR ?= 1
 CONFIG_AUDIO ?= 1
 CONFIG_BT ?= 0
 CONFIG_SD ?= 0
+CONFIG_GSM_RX ?= 1
 CONFIG_SELFTEST ?= 0
 CONFIG_DEVMEM ?= $(DEBUG)
 CONFIG_AUDIO_NAND ?= 0
 LCD_PANEL_BOE ?= 0
 LCD_SKIP_BACKLIGHT ?= 0
+
+GSM_VENDOR_SRC := $(wildcard $(VENDOR_DIR)/gsm/gsm_rf_tables.c)
+ifneq ($(GSM_VENDOR_SRC),)
+GSM_VENDOR_FLAG := -DCATFISHOS_HAS_GSM_VENDOR=1
+else
+GSM_VENDOR_FLAG := -DCATFISHOS_HAS_GSM_VENDOR=0
+endif
 
 ifeq ($(filter clean list-configs test test-%,$(MAKECMDGOALS)),)
 ifeq ($(CONFIG_AUDIO),1)
@@ -96,6 +106,8 @@ BASE_CFLAGS := $(CPUFLAGS) $(OPT_FLAG) -Wall -Wextra -ffreestanding -fno-builtin
                -DCATFISHOS_CONFIG_AUDIO=$(CONFIG_AUDIO) \
                -DCATFISHOS_CONFIG_BT=$(CONFIG_BT) \
                -DCATFISHOS_CONFIG_SD=$(CONFIG_SD) \
+               -DCATFISHOS_CONFIG_GSM_RX=$(CONFIG_GSM_RX) \
+               $(GSM_VENDOR_FLAG) \
                -DCATFISHOS_CONFIG_SELFTEST=$(CONFIG_SELFTEST) \
                -DCATFISHOS_CONFIG_DEVMEM=$(CONFIG_DEVMEM) \
                -DCATFISHOS_CONFIG_AUDIO_NAND=$(CONFIG_AUDIO_NAND) \
@@ -105,7 +117,7 @@ BASE_CFLAGS := $(CPUFLAGS) $(OPT_FLAG) -Wall -Wextra -ffreestanding -fno-builtin
                -DCATFISHOS_OPT=\"$(OPT_FLAG)\" \
                -DLCD_PANEL_BOE_DEFAULT=$(LCD_PANEL_BOE) \
                -DLCD_SKIP_BACKLIGHT=$(LCD_SKIP_BACKLIGHT) \
-               $(INCDIRS) -MMD -MP
+               $(INCDIRS) $(TARGET_INCDIRS) -MMD -MP
 
 CFLAGS  := $(BASE_CFLAGS) -Werror
 ASFLAGS := $(CPUFLAGS) $(INCDIRS) -MMD -MP
@@ -144,8 +156,46 @@ _CFG_SYNC := $(shell mkdir -p $(BUILD_DIR); \
 VPATH := src/arch/arm1176 src/platform src/kernel src/ui src/ui/sys src/ui/apps src/drivers/usb src/drivers/icu \
          src/drivers/timer src/drivers/lcd src/drivers/rtc src/drivers/kpd \
          src/drivers/i2c src/drivers/tsp src/drivers/pmu src/drivers/audio src/drivers/fmr src/drivers/wifi src/drivers/bt \
-         src/drivers/sd third_party/fatfs \
-         $(VENDOR_DIR)/audio $(VENDOR_DIR)/fmr $(VENDOR_DIR)/wifi $(VENDOR_DIR)/bt
+         src/drivers/sd src/drivers/gsm third_party/fatfs \
+         third_party/lwip third_party/lwip/src/core third_party/lwip/src/core/ipv4 third_party/lwip/src/core/ipv6 third_party/lwip/src/netif \
+         $(VENDOR_DIR)/audio $(VENDOR_DIR)/fmr $(VENDOR_DIR)/wifi $(VENDOR_DIR)/bt $(VENDOR_DIR)/gsm
+
+SRCS_LWIP := third_party/lwip/lwip_sys.c \
+             third_party/lwip/src/core/def.c \
+             third_party/lwip/src/core/dns.c \
+             third_party/lwip/src/core/inet_chksum.c \
+             third_party/lwip/src/core/init.c \
+             third_party/lwip/src/core/ip.c \
+             third_party/lwip/src/core/mem.c \
+             third_party/lwip/src/core/memp.c \
+             third_party/lwip/src/core/netif.c \
+             third_party/lwip/src/core/pbuf.c \
+             third_party/lwip/src/core/raw.c \
+             third_party/lwip/src/core/stats.c \
+             third_party/lwip/src/core/sys.c \
+             third_party/lwip/src/core/tcp.c \
+             third_party/lwip/src/core/tcp_in.c \
+             third_party/lwip/src/core/tcp_out.c \
+             third_party/lwip/src/core/timeouts.c \
+             third_party/lwip/src/core/udp.c \
+             third_party/lwip/src/core/ipv4/dhcp.c \
+             third_party/lwip/src/core/ipv4/etharp.c \
+             third_party/lwip/src/core/ipv4/icmp.c \
+             third_party/lwip/src/core/ipv4/ip4.c \
+             third_party/lwip/src/core/ipv4/ip4_addr.c \
+             third_party/lwip/src/core/ipv4/ip4_frag.c \
+             third_party/lwip/src/core/ipv6/dhcp6.c \
+             third_party/lwip/src/core/ipv6/ethip6.c \
+             third_party/lwip/src/core/ipv6/icmp6.c \
+             third_party/lwip/src/core/ipv6/inet6.c \
+             third_party/lwip/src/core/ipv6/ip6.c \
+             third_party/lwip/src/core/ipv6/ip6_addr.c \
+             third_party/lwip/src/core/ipv6/ip6_frag.c \
+             third_party/lwip/src/core/ipv6/mld6.c \
+             third_party/lwip/src/core/ipv6/nd6.c \
+             third_party/lwip/src/netif/ethernet.c
+LWIP_OBJS := $(patsubst %.c,$(BUILD_DIR)/lwip/%.o,$(notdir $(SRCS_LWIP)))
+LWIP_CFLAGS := $(CFLAGS) -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Wno-implicit-fallthrough
 
 SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_assets_aosp4.c src/ui/ui_widgets.c src/ui/ui_kit.c \
            src/ui/ui_shade.c src/ui/ui_apps.c src/ui/ui_wallpaper_assets.c src/ui/ui_wp_dec.c \
@@ -187,7 +237,7 @@ ifeq ($(CONFIG_FMR),1)
 OBJS += $(BUILD_DIR)/fmr.o $(BUILD_DIR)/fmr_fw.o
 endif
 ifeq ($(CONFIG_WIFI),1)
-OBJS += $(BUILD_DIR)/shell_wifi.o $(BUILD_DIR)/net.o $(BUILD_DIR)/net_tcp.o $(BUILD_DIR)/wifi_svc.o \
+OBJS += $(BUILD_DIR)/shell_wifi.o $(BUILD_DIR)/net.o $(LWIP_OBJS) $(BUILD_DIR)/wifi_svc.o \
         $(BUILD_DIR)/wifi.o $(BUILD_DIR)/wifi_bmi.o $(BUILD_DIR)/wifi_eapol.o \
         $(BUILD_DIR)/wifi_hw.o $(BUILD_DIR)/wifi_fw.o $(BUILD_DIR)/wifi_wpa.o
 endif
@@ -203,6 +253,12 @@ OBJS += $(BUILD_DIR)/shell_sd.o $(BUILD_DIR)/shell_fs.o $(BUILD_DIR)/fs.o \
         $(BUILD_DIR)/sd.o $(BUILD_DIR)/sd_io.o \
         $(BUILD_DIR)/ff.o $(BUILD_DIR)/ffunicode.o $(BUILD_DIR)/diskio.o
 endif
+ifeq ($(CONFIG_GSM_RX),1)
+OBJS += $(BUILD_DIR)/shell_gsm.o $(BUILD_DIR)/gsm_rx.o
+ifneq ($(GSM_VENDOR_SRC),)
+OBJS += $(BUILD_DIR)/gsm_rf_tables.o
+endif
+endif
 
 all: $(BUILD_DIR)/CatFishOS.bin
 
@@ -211,6 +267,9 @@ $(BUILD_DIR):
 
 $(BUILD_DIR)/ui_usr:
 	mkdir -p $(BUILD_DIR)/ui_usr
+
+$(BUILD_DIR)/lwip:
+	mkdir -p $(BUILD_DIR)/lwip
 
 $(CFG_STAMP):
 	@mkdir -p $(BUILD_DIR)
@@ -221,6 +280,9 @@ $(BUILD_DIR)/%.o: %.S | $(BUILD_DIR)
 
 $(BUILD_DIR)/%.o: %.c $(CFG_STAMP) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/lwip/%.o: %.c $(CFG_STAMP) | $(BUILD_DIR)/lwip
+	$(CC) $(LWIP_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/ui_usr/%.o: %.c $(CFG_STAMP) | $(BUILD_DIR)/ui_usr
 	$(CC) $(UI_USR_CFLAGS) -c $< -o $@
@@ -283,11 +345,12 @@ HOST_CFLAGS := -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
                -DCATFISHOS_HOST_TEST -DCATFISHOS_DEBUG=$(DEBUG) \
                -DCATFISHOS_CONFIG_WIFI=1 -DCATFISHOS_CONFIG_FMR=1 \
                -DCATFISHOS_CONFIG_AUDIO=1 \
-               -DCATFISHOS_CONFIG_BT=1 -DCATFISHOS_CONFIG_SD=1 -DCATFISHOS_CONFIG_SELFTEST=1 \
+               -DCATFISHOS_CONFIG_BT=1 -DCATFISHOS_CONFIG_SD=1 -DCATFISHOS_CONFIG_GSM_RX=1 -DCATFISHOS_CONFIG_SELFTEST=1 \
+               $(GSM_VENDOR_FLAG) \
                -DCATFISHOS_CONFIG_DEVMEM=1 -DCATFISHOS_CONFIG_AUDIO_NAND=1 \
                -DCATFISHOS_COMPILER=\"$(notdir $(HOST_CC))\" -DCATFISHOS_OPT=\"-O2\" \
                $(INCDIRS)
-TEST_NAMES := mm mmu irq_storm pmu pm rtc kernel_edge audio wifi bt sd fs net shell ui_host
+TEST_NAMES := mm mmu irq_storm pmu pm rtc kernel_edge audio wifi bt sd fs gsm net shell ui_host
 
 $(BUILD_DIR)/test_mm: tests/test_mm.c src/kernel/mm.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_mm.c src/kernel/mm.c -o $@
@@ -313,10 +376,12 @@ $(BUILD_DIR)/test_sd: tests/test_sd.c src/platform/delay.c src/drivers/sd/sd.c s
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_sd.c src/platform/delay.c src/drivers/sd/sd.c src/drivers/sd/sd_io.c -o $@
 $(BUILD_DIR)/test_fs: tests/test_fs.c src/kernel/fs.c third_party/fatfs/ff.c third_party/fatfs/ffunicode.c third_party/fatfs/diskio.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DFF_USE_MKFS=1 tests/test_fs.c src/kernel/fs.c third_party/fatfs/ff.c third_party/fatfs/ffunicode.c third_party/fatfs/diskio.c -o $@
-$(BUILD_DIR)/test_net: tests/test_net.c src/kernel/net.c src/kernel/net_tcp.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c src/kernel/net_tcp.c -o $@
-$(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_bt_diag.c src/kernel/shell_sd.c src/kernel/shell_fs.c | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_bt_diag.c src/kernel/shell_sd.c src/kernel/shell_fs.c -o $@
+$(BUILD_DIR)/test_net: tests/test_net.c src/kernel/net.c $(SRCS_LWIP) | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Wno-implicit-fallthrough tests/test_net.c src/kernel/net.c $(SRCS_LWIP) -o $@
+$(BUILD_DIR)/test_gsm: tests/test_gsm.c src/platform/delay.c src/drivers/gsm/gsm_rx.c $(GSM_VENDOR_SRC) | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK -DCATFISHOS_HOST_MMIO_HOOK_16 tests/test_gsm.c src/platform/delay.c src/drivers/gsm/gsm_rx.c $(GSM_VENDOR_SRC) -o $@
+$(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_bt_diag.c src/kernel/shell_sd.c src/kernel/shell_fs.c src/kernel/shell_gsm.c | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_bt_diag.c src/kernel/shell_sd.c src/kernel/shell_fs.c src/kernel/shell_gsm.c -o $@
 $(BUILD_DIR)/test_ui_host: tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/platform/onenand_ro.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/platform/onenand_ro.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) -o $@
 

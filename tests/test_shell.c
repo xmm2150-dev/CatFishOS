@@ -28,7 +28,7 @@
 #include "time.h"
 #include "timer.h"
 #include "tsp.h"
-#include "ui.h"
+#include "ui_host.h"
 #include "usrtest.h"
 
 #include <assert.h>
@@ -47,7 +47,7 @@ static uint32_t g_fb_clears;
 static uint32_t g_fb_puts;
 static int      g_fb_ready = 1;
 static int      g_ui_active = 1;
-static enum ui_theme_id g_ui_theme = UI_THEME_GINGERBREAD;
+static uint32_t g_ui_theme = 0U;
 static uint32_t g_lcd_bl;
 static uint16_t g_lcd_fill_val;
 static enum log_level g_log_lvl = LOG_LEVEL_INFO;
@@ -74,7 +74,16 @@ uint32_t host_test_read_cpsr(void) { return 0x13U; }
 uint32_t host_test_read_sctlr(void) { return 0x0045397DU; }
 
 void klogf(const char *fmt, ...) {
-    (void)fmt;
+    /* Assert every % specifier is supported by kvlogf() in src/kernel/log.c. */
+    assert(fmt != NULL);
+    for (const char *p = fmt; *p != '\0'; p++) {
+        if (*p == '%') {
+            p++;
+            assert(*p != '\0');
+            assert(*p == 's' || *p == 'd' || *p == 'i' || *p == 'u' ||
+                   *p == 'x' || *p == 'X' || *p == 'c' || *p == '%');
+        }
+    }
     g_logs++;
 }
 
@@ -194,11 +203,12 @@ void     fbcon_puts(const char *s) { (void)s; g_fb_puts++; }
 void     fbcon_putc(char c) { (void)c; }
 void     fbcon_flush(void) {}
 
-int      ui_init(void) { g_ui_active = 1; return 0; }
-int      ui_is_active(void) { return g_ui_active; }
-void     ui_set_enabled(int e) { g_ui_active = e; }
-enum ui_theme_id ui_get_theme(void) { return g_ui_theme; }
-void     ui_set_theme(enum ui_theme_id t) { g_ui_theme = t; }
+int      ui_host_init(void) { g_ui_active = 1; return 0; }
+int      ui_host_restart(void) { g_ui_active = 1; return 0; }
+int      ui_host_is_active(void) { return g_ui_active; }
+void     ui_host_set_enabled(int e) { g_ui_active = e; }
+uint32_t ui_host_get_theme(void) { return g_ui_theme; }
+void     ui_host_set_theme(uint32_t t) { g_ui_theme = t; }
 
 int      sched_is_running(void) { return 0; }
 thread_id_t thread_current_id(void) { return THREAD_MAIN_ID; }
@@ -208,6 +218,7 @@ int      thread_create(const char *n, thread_fn_t e, void *a, enum thread_prio p
 void     thread_sleep_ms(uint32_t ms) { (void)ms; }
 void     thread_exit(int32_t c) { (void)c; for (;;) {} }
 int      thread_join(thread_id_t i, int32_t *o, uint32_t t) { (void)i; (void)o; (void)t; return -1; }
+int      thread_kill(thread_id_t i) { (void)i; return 0; }
 uint32_t thread_list(struct thread_info *l, uint32_t m) { (void)l; (void)m; return 0U; }
 const char *thread_state_name(uint8_t s) { (void)s; return "READY"; }
 
@@ -384,6 +395,8 @@ static int g_mock_wifi_svc_running;
 static uint32_t g_mock_wifi_svc_calls;
 int wifi_svc_is_running(void) { return g_mock_wifi_svc_running; }
 int wifi_svc_is_busy(void) { return 0; }
+int wifi_svc_hw_try_lock(int require_off) { (void)require_off; return WIFI_SVC_OK; }
+void wifi_svc_hw_unlock(void) {}
 int wifi_svc_boot(uint32_t mode) { (void)mode; g_mock_wifi_svc_calls++; return WIFI_SVC_OK; }
 int wifi_svc_scan(const char *ssid) { (void)ssid; g_mock_wifi_svc_calls++; return WIFI_SVC_OK; }
 int wifi_svc_connect(const char *ssid, const char *passphrase) {
@@ -617,6 +630,7 @@ int main(void) {
     assert(g_wr_count == 1U && g_wr_addr == 0xE49010B0U && g_wr_val == 0xDEADBEEFU);
     assert(shell_exec_line("wr 0xE49010B2 1") == -1);
     assert(shell_exec_line("wr 0xE49010B0") == -1);
+    assert(shell_exec_line("wr 0x4001E440 0x0") == -1); /* OneNAND guard */
 
     /* Too many arguments (> SHELL_MAX_TOKENS = 20) */
     assert(shell_exec_line("audio cmd 20 1 2 3 4 5 6 7 8 9 a b c d e f 0 1 2") == -1);

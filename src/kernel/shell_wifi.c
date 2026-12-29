@@ -30,6 +30,25 @@ static const char *wifi_sec_str(uint8_t sec) {
     return "OPEN";
 }
 
+static struct wifi_bss s_shell_bss[WIFI_MAX_BSS];
+
+static int wifi_shell_hw_acquire(int require_off) {
+    int rc = wifi_svc_hw_try_lock(require_off);
+    if (rc == WIFI_SVC_BUSY) {
+        klogf("[SHELL] wifi busy\n");
+        return -1;
+    }
+    if (rc != WIFI_SVC_OK) {
+        klogf("[SHELL] err: run 'wifi off' before raw SPI/HW commands\n");
+        return -1;
+    }
+    return 0;
+}
+
+static void wifi_shell_hw_release(void) {
+    wifi_svc_hw_unlock();
+}
+
 static void wifi_print_bss_list(const struct wifi_bss *list, uint32_t n) {
     for (uint32_t i = 0U; i < n; i++) {
         const char *ssid = (list[i].ssid[0] != '\0') ? list[i].ssid : "<hidden>";
@@ -44,352 +63,18 @@ static void wifi_print_bss_list(const struct wifi_bss *list, uint32_t n) {
     }
 }
 
-int shell_cmd_wifi(int argc, char *argv[]) {
-    int is_diag = (argc == 2 && str_eq(argv[1], "diag"));
-    if (argc == 1 || (argc == 2 && str_eq(argv[1], "status")) || is_diag) {
-        struct wifi_state st;
-        wifi_get_state(&st);
-        klogf("[SHELL] wifi state=%u ops=%u usif=%x ok=%u id=%x ver=%x type=%u bss=%u tx=%u rx=%u\n",
-              (unsigned)st.link_state,
-              (unsigned)st.has_ops,
-              (unsigned)WIFI_USIF_BASE,
-              (unsigned)st.usif.bus_ok,
-              (unsigned)st.usif.id,
-              (unsigned)st.target_version,
-              (unsigned)st.target_type,
-              (unsigned)st.bss_count,
-              (unsigned)st.tx_cmds,
-              (unsigned)st.rx_events);
-        klogf("[SHELL] wifi mac=%x:%x:%x:%x:%x:%x cred=%u csz=%u sw=%x reg=%x err=%x/%u\n",
-              (unsigned)st.mac_addr[0], (unsigned)st.mac_addr[1],
-              (unsigned)st.mac_addr[2], (unsigned)st.mac_addr[3],
-              (unsigned)st.mac_addr[4], (unsigned)st.mac_addr[5],
-              (unsigned)st.htc_credits,
-              (unsigned)st.htc_credit_sz,
-              (unsigned)st.wmi_sw_version,
-              (unsigned)st.regdomain,
-              (unsigned)st.last_wmi_err_cmd,
-              (unsigned)st.last_wmi_err_code);
-        klogf("[SHELL] wifi assoc=%u eapol=%u erx=%u etx=%u ptk=%u gtk=%u drx=%u dtx=%u eth=%x last=%x disconn=%u pmode=%u/%u\n",
-              (unsigned)st.assoc_ok, (unsigned)st.eapol_state,
-              (unsigned)st.eapol_rx_count, (unsigned)st.eapol_tx_count,
-              (unsigned)st.key_ptk_ok, (unsigned)st.key_gtk_ok,
-              (unsigned)st.data_rx_frames, (unsigned)st.data_tx_frames,
-              (unsigned)st.last_rx_ethertype, (unsigned)st.last_rx_wmi_id,
-              (unsigned)st.last_disconn_reason, (unsigned)st.power_mode,
-              (unsigned)wifi_svc_get_pm_policy());
-        struct net_state nst;
-        net_get_state(&nst);
-        char sip[16], smask[16], sgw[16], sdns[16];
-        net_fmt_ip4(nst.ip, sip, sizeof(sip));
-        net_fmt_ip4(nst.mask, smask, sizeof(smask));
-        net_fmt_ip4(nst.gw, sgw, sizeof(sgw));
-        net_fmt_ip4(nst.dns, sdns, sizeof(sdns));
-        klogf("[SHELL] wifi ip=%s mask=%s gw=%s dns=%s dhcp=%u arp=%u rx=%u tx=%u\n",
-              sip, smask, sgw, sdns, (unsigned)nst.dhcp_state,
-              (unsigned)nst.arp_entries, (unsigned)nst.rx_ip, (unsigned)nst.tx_ip);
-        if (!is_diag) {
-            return 0;
-        }
-        struct wifi_usif2_regs r;
-        wifi_usif2_dump_regs(&r);
-        klogf("[SHELL] usif2 clc=%x stat=%x id=%x swcid=%x mode=%x prtc=%x mrps=%x tps=%x\n",
-              (unsigned)r.clc, (unsigned)r.stat, (unsigned)r.id, (unsigned)r.swcid,
-              (unsigned)r.mode_cfg, (unsigned)r.prtc_cfg,
-              (unsigned)r.mrps_ctrl, (unsigned)r.tps_ctrl);
-        klogf("[SHELL] usif2 f44=%x imsc=%x fcfg=%x fctrl=%x f110=%x txf=%x cs=%x brg=%x bgr=%x fdiv=%x\n",
-              (unsigned)r.fifo_stat_44, (unsigned)r.imsc, (unsigned)r.fifo_cfg,
-              (unsigned)r.fifo_ctrl, (unsigned)r.fifo_stat_110,
-              (unsigned)r.tx_fifo_ctrl, (unsigned)r.cs_cfg,
-              (unsigned)r.brg_cfg, (unsigned)r.bgr, (unsigned)r.fdiv_cfg);
-        klogf("[SHELL] wifi pcl39=%x pcl51=%x pcl52=%x pcl53_int=%x pcl54=%x pcl61=%x scu10b4=%x scu10b8=%x scu10bc=%x\n",
-              (unsigned)rd32(0xE48000BCU), (unsigned)r.pcl51, (unsigned)r.pcl52,
-              (unsigned)r.pcl53_int, (unsigned)r.pcl54, (unsigned)r.pcl61,
-              (unsigned)rd32(0xE49010B4U), (unsigned)rd32(0xE49010B8U),
-              (unsigned)rd32(0xE49010BCU));
+static int wifi_shell_raw_is_cmd(int argc, char *argv[]) {
+    if (argc < 2) {
         return 0;
     }
-    if (argc == 2 && str_eq(argv[1], "ip")) {
-        struct wifi_state st;
-        struct net_state nst;
-        wifi_get_state(&st);
-        net_get_state(&nst);
-        char sip[16], smask[16], sgw[16], sdns[16];
-        net_fmt_ip4(nst.ip, sip, sizeof(sip));
-        net_fmt_ip4(nst.mask, smask, sizeof(smask));
-        net_fmt_ip4(nst.gw, sgw, sizeof(sgw));
-        net_fmt_ip4(nst.dns, sdns, sizeof(sdns));
-        klogf("[SHELL] net ip=%s mask=%s gw=%s dns=%s dhcp=%u lease=%us mac=%x:%x:%x:%x:%x:%x\n",
-              sip, smask, sgw, sdns, (unsigned)nst.dhcp_state, (unsigned)nst.lease_s,
-              (unsigned)st.mac_addr[0], (unsigned)st.mac_addr[1],
-              (unsigned)st.mac_addr[2], (unsigned)st.mac_addr[3],
-              (unsigned)st.mac_addr[4], (unsigned)st.mac_addr[5]);
-        klogf("[SHELL] net arp=%u(%u/%u) ip=%u/%u icmp=%u/%u udp=%u/%u tcp=%u/%u(st=%u)\n",
-              (unsigned)nst.arp_entries, (unsigned)nst.rx_arp, (unsigned)nst.tx_arp,
-              (unsigned)nst.rx_ip, (unsigned)nst.tx_ip,
-              (unsigned)nst.rx_icmp, (unsigned)nst.tx_icmp,
-              (unsigned)nst.rx_udp, (unsigned)nst.tx_udp,
-              (unsigned)nst.rx_tcp, (unsigned)nst.tx_tcp, (unsigned)nst.tcp_state);
-        return 0;
-    }
-    if (argc == 2 && str_eq(argv[1], "dhcp")) {
-        if (!wifi_svc_is_running()) {
-            klogf("[SHELL] net dhcp requires wifi_svc\n");
-            return -1;
-        }
-        int rc = wifi_svc_dhcp();
-        klogf("[SHELL] wifi dhcp %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
-        return (rc == WIFI_SVC_OK) ? 0 : -1;
-    }
-    if ((argc == 3 || argc == 4) && str_eq(argv[1], "ping")) {
-        if (!wifi_svc_is_running()) {
-            klogf("[SHELL] net ping requires wifi_svc\n");
-            return -1;
-        }
-        uint32_t cnt = 4U;
-        if (argc == 4 && (parse_u32_dec(argv[3], &cnt) != 0 || cnt == 0U || cnt > 10U)) {
-            klogf("[SHELL] err: wifi ping <host> [1..10]\n");
-            return -1;
-        }
-        int rc = wifi_svc_ping(argv[2], cnt);
-        klogf("[SHELL] wifi ping %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
-        return (rc == WIFI_SVC_OK) ? 0 : -1;
-    }
-    if (argc == 3 && str_eq(argv[1], "dns")) {
-        if (!wifi_svc_is_running()) {
-            klogf("[SHELL] net dns requires wifi_svc\n");
-            return -1;
-        }
-        int rc = wifi_svc_dns(argv[2]);
-        klogf("[SHELL] wifi dns %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
-        return (rc == WIFI_SVC_OK) ? 0 : -1;
-    }
-    if ((argc == 3 || argc == 4) && str_eq(argv[1], "http")) {
-        if (!wifi_svc_is_running()) {
-            klogf("[SHELL] net http requires wifi_svc\n");
-            return -1;
-        }
-        const char *path = (argc == 4) ? argv[3] : "/";
-        int rc = wifi_svc_http(argv[2], path);
-        klogf("[SHELL] wifi http %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
-        return (rc == WIFI_SVC_OK) ? 0 : -1;
-    }
-    if ((argc == 2 || argc == 3) && str_eq(argv[1], "pm")) {
-        if (!wifi_svc_is_running()) {
-            klogf("[SHELL] wifi pm requires wifi_svc\n");
-            return -1;
-        }
-        if (argc == 3) {
-            uint32_t pol = WIFI_PM_AUTO;
-            if (str_eq(argv[2], "auto")) {
-                pol = WIFI_PM_AUTO;
-            } else if (str_eq(argv[2], "low")) {
-                pol = WIFI_PM_LOW;
-            } else if (str_eq(argv[2], "perf")) {
-                pol = WIFI_PM_PERF;
-            } else {
-                klogf("[SHELL] err: wifi pm [auto|low|perf]\n");
-                return -1;
-            }
-            if (wifi_svc_set_pm_policy(pol) != WIFI_SVC_OK) {
-                klogf("[SHELL] wifi pm err\n");
-                return -1;
-            }
-        }
-        struct wifi_state st;
-        wifi_get_state(&st);
-        uint32_t pol = wifi_svc_get_pm_policy();
-        klogf("[SHELL] wifi pm policy=%s(%u) chip_mode=%u\n",
-              (pol == WIFI_PM_PERF) ? "perf" : ((pol == WIFI_PM_LOW) ? "low" : "auto"),
-              (unsigned)pol, (unsigned)st.power_mode);
-        return 0;
-    }
-    if (argc == 2 && str_eq(argv[1], "probe")) {
-        struct wifi_usif_probe p;
-        int rc = wifi_probe_usif(&p);
-        klogf("[SHELL] wifi usif2=%x rc=%d ok=%u clc=%x con=%x id=%x stat=%x fifo=%x bgr=%x/%x\n",
-              (unsigned)WIFI_USIF_BASE, rc,
-              (unsigned)p.bus_ok,
-              (unsigned)p.clc, (unsigned)p.con, (unsigned)p.id,
-              (unsigned)p.stat, (unsigned)p.fifo_ctrl,
-              (unsigned)p.bgr_run, (unsigned)p.bgr);
-        return 0;
-    }
-    if ((argc == 2 || argc == 3) && str_eq(argv[1], "poll")) {
-        if (wifi_svc_is_busy()) {
-            klogf("[SHELL] wifi busy\n");
-            return -1;
-        }
-        uint32_t wait_ms = 200U;
-        if (argc == 3 && (parse_u32_dec(argv[2], &wait_ms) != 0 || wait_ms > 5000U)) {
-            klogf("[SHELL] err: wifi poll [0..5000]\n");
-            return -1;
-        }
-        int total = 0;
-        uint32_t elapsed = 0U;
-        for (;;) {
-            int prc = wifi_poll(16U);
-            if (prc < 0) {
-                total = prc;
-                break;
-            }
-            total += prc;
-            if (elapsed >= wait_ms) {
-                break;
-            }
-            platform_mdelay(20U);
-            elapsed += 20U;
-        }
-        struct wifi_state st;
-        wifi_get_state(&st);
-        klogf("[SHELL] wifi poll rc=%d state=%u bss=%u rx=%u err=%x/%u\n",
-              total, (unsigned)st.link_state, (unsigned)st.bss_count,
-              (unsigned)st.rx_events, (unsigned)st.last_wmi_err_cmd,
-              (unsigned)st.last_wmi_err_code);
-        return (total >= 0) ? 0 : -1;
-    }
-    if (argc == 2 && str_eq(argv[1], "bss")) {
-        struct wifi_bss list[WIFI_MAX_BSS];
-        uint32_t n = wifi_get_bss_list(list, WIFI_MAX_BSS);
-        klogf("[SHELL] wifi bss count=%u\n", (unsigned)n);
-        wifi_print_bss_list(list, n);
-        return 0;
-    }
-    if ((argc == 2 || argc == 3) && str_eq(argv[1], "scan")) {
-        const char *target = (argc == 3) ? argv[2] : NULL;
-        if (wifi_svc_is_running()) {
-            int rc = wifi_svc_scan(target);
-            if (rc == WIFI_SVC_BUSY) {
-                klogf("[SHELL] wifi busy\n");
-                return -1;
-            }
-            if (rc != WIFI_SVC_OK) {
-                klogf("[SHELL] wifi scan rc=%d\n", rc);
-                return -1;
-            }
-            klogf("[SHELL] wifi scan started\n");
-            return 0;
-        }
-        int rc = wifi_scan_ssid(WMI_LONG_SCAN, target);
-        if (rc != WIFI_OK) {
-            klogf("[SHELL] wifi scan rc=%d\n", rc);
-            return -1;
-        }
-        struct wifi_state st;
-        wifi_get_state(&st);
-        for (uint32_t elapsed = 0U; elapsed < 6000U; elapsed += 5U) {
-            platform_mdelay(5U);
-            (void)wifi_poll(32U);
-            wifi_get_state(&st);
-            if (st.link_state != WIFI_STATE_SCANNING) {
-                break;
-            }
-        }
-        struct wifi_bss list[WIFI_MAX_BSS];
-        uint32_t n = wifi_get_bss_list(list, WIFI_MAX_BSS);
-        klogf("[SHELL] wifi scan done state=%u bss=%u\n", (unsigned)st.link_state, (unsigned)n);
-        wifi_print_bss_list(list, n);
-        return 0;
-    }
-    if ((argc == 3 || argc == 4) && str_eq(argv[1], "connect")) {
-        const char *pass = (argc == 4) ? argv[3] : NULL;
-        if (wifi_svc_is_running()) {
-            int rc = wifi_svc_connect(argv[2], pass);
-            if (rc == WIFI_SVC_BUSY) {
-                klogf("[SHELL] wifi busy\n");
-                return -1;
-            }
-            if (rc != WIFI_SVC_OK) {
-                klogf("[SHELL] wifi connect rc=%d\n", rc);
-                return -1;
-            }
-            klogf("[SHELL] wifi connect started\n");
-            return 0;
-        }
-        int rc = (pass == NULL)
-                     ? wifi_connect_open(argv[2], 0U)
-                     : wifi_connect_wpa2_psk_passphrase(argv[2], pass, 0U);
-        if (rc != WIFI_OK) {
-            klogf("[SHELL] wifi connect rc=%d\n", rc);
-            return -1;
-        }
-        struct wifi_state st;
-        wifi_get_state(&st);
-        for (uint32_t elapsed = 0U; elapsed < 10000U; elapsed += 20U) {
-            platform_mdelay(20U);
-            (void)wifi_poll(16U);
-            wifi_get_state(&st);
-            if (st.link_state == WIFI_STATE_CONNECTED ||
-                st.link_state != WIFI_STATE_CONNECTING) {
-                break;
-            }
-        }
-        klogf("[SHELL] wifi connect state=%u freq=%u bssid=%x:%x:%x:%x:%x:%x disconn=%u err=%x/%u\n",
-              (unsigned)st.link_state, (unsigned)st.conn_freq_mhz,
-              (unsigned)st.conn_bssid[0], (unsigned)st.conn_bssid[1],
-              (unsigned)st.conn_bssid[2], (unsigned)st.conn_bssid[3],
-              (unsigned)st.conn_bssid[4], (unsigned)st.conn_bssid[5],
-              (unsigned)st.last_disconn_reason,
-              (unsigned)st.last_wmi_err_cmd, (unsigned)st.last_wmi_err_code);
-        return (st.link_state == WIFI_STATE_CONNECTED) ? 0 : -1;
-    }
-    if (argc == 2 && str_eq(argv[1], "disconnect")) {
-        if (wifi_svc_is_running()) {
-            int rc = wifi_svc_disconnect();
-            if (rc == WIFI_SVC_BUSY) {
-                klogf("[SHELL] wifi busy\n");
-                return -1;
-            }
-            if (rc != WIFI_SVC_OK) {
-                klogf("[SHELL] wifi disconnect rc=%d\n", rc);
-                return -1;
-            }
-            klogf("[SHELL] wifi disconnect started\n");
-            return 0;
-        }
-        int rc = wifi_disconnect();
-        if (rc == WIFI_OK) {
-            platform_mdelay(50U);
-            (void)wifi_poll(16U);
-        }
-        klogf("[SHELL] wifi disconnect rc=%d\n", rc);
-        return (rc == WIFI_OK) ? 0 : -1;
-    }
-    if (argc == 2 && str_eq(argv[1], "off")) {
-        if (wifi_svc_is_running()) {
-            int rc = wifi_svc_off();
-            if (rc == WIFI_SVC_BUSY) {
-                klogf("[SHELL] wifi busy\n");
-                return -1;
-            }
-            if (rc != WIFI_SVC_OK) {
-                klogf("[SHELL] wifi off rc=%d\n", rc);
-                return -1;
-            }
-            klogf("[SHELL] wifi off started\n");
-            return 0;
-        }
-        int rc = wifi_power_off();
-        klogf("[SHELL] wifi off rc=%d\n", rc);
-        return (rc == WIFI_OK) ? 0 : -1;
-    }
-    if (argc == 2 && str_eq(argv[1], "regs")) {
-        struct wifi_usif2_regs r;
-        wifi_usif2_dump_regs(&r);
-        klogf("[SHELL] usif2 clc=%x stat=%x id=%x swcid=%x mode=%x prtc=%x mrps=%x tps=%x\n",
-              (unsigned)r.clc, (unsigned)r.stat, (unsigned)r.id, (unsigned)r.swcid,
-              (unsigned)r.mode_cfg, (unsigned)r.prtc_cfg,
-              (unsigned)r.mrps_ctrl, (unsigned)r.tps_ctrl);
-        klogf("[SHELL] usif2 f44=%x imsc=%x fcfg=%x fctrl=%x f110=%x txf=%x cs=%x brg=%x bgr=%x fdiv=%x\n",
-              (unsigned)r.fifo_stat_44, (unsigned)r.imsc, (unsigned)r.fifo_cfg,
-              (unsigned)r.fifo_ctrl, (unsigned)r.fifo_stat_110,
-              (unsigned)r.tx_fifo_ctrl, (unsigned)r.cs_cfg,
-              (unsigned)r.brg_cfg, (unsigned)r.bgr, (unsigned)r.fdiv_cfg);
-        klogf("[SHELL] wifi pcl51=%x pcl52=%x pcl53_int=%x pcl54=%x pcl61=%x\n",
-              (unsigned)r.pcl51, (unsigned)r.pcl52,
-              (unsigned)r.pcl53_int, (unsigned)r.pcl54, (unsigned)r.pcl61);
-        return 0;
-    }
+    const char *c = argv[1];
+    return str_eq(c, "mux") || str_eq(c, "spi") || str_eq(c, "up") ||
+           str_eq(c, "down") || str_eq(c, "wmi") || str_eq(c, "reg") ||
+           str_eq(c, "erd") || str_eq(c, "ewr") || str_eq(c, "wrd") ||
+           str_eq(c, "bmi");
+}
+
+static int wifi_shell_raw_exec(int argc, char *argv[]) {
     if (argc == 3 && str_eq(argv[1], "mux")) {
         int en;
         if (str_eq(argv[2], "on")) {
@@ -631,6 +316,363 @@ int shell_cmd_wifi(int argc, char *argv[]) {
         klogf("[SHELL] ar6k bmi rc=%d raw0=%x ver=%x type=%u\n",
               rc, (unsigned)raw0, (unsigned)ver, (unsigned)type);
         return (rc == WIFI_OK) ? 0 : -1;
+    }
+    return 1;
+}
+
+int shell_cmd_wifi(int argc, char *argv[]) {
+    int is_diag = (argc == 2 && str_eq(argv[1], "diag"));
+    if (argc == 1 || (argc == 2 && str_eq(argv[1], "status")) || is_diag) {
+        struct wifi_state st;
+        wifi_get_state(&st);
+        klogf("[SHELL] wifi state=%u ops=%u usif=%x ok=%u id=%x ver=%x type=%u bss=%u tx=%u rx=%u\n",
+              (unsigned)st.link_state,
+              (unsigned)st.has_ops,
+              (unsigned)WIFI_USIF_BASE,
+              (unsigned)st.usif.bus_ok,
+              (unsigned)st.usif.id,
+              (unsigned)st.target_version,
+              (unsigned)st.target_type,
+              (unsigned)st.bss_count,
+              (unsigned)st.tx_cmds,
+              (unsigned)st.rx_events);
+        klogf("[SHELL] wifi mac=%x:%x:%x:%x:%x:%x cred=%u csz=%u sw=%x reg=%x err=%x/%u\n",
+              (unsigned)st.mac_addr[0], (unsigned)st.mac_addr[1],
+              (unsigned)st.mac_addr[2], (unsigned)st.mac_addr[3],
+              (unsigned)st.mac_addr[4], (unsigned)st.mac_addr[5],
+              (unsigned)st.htc_credits,
+              (unsigned)st.htc_credit_sz,
+              (unsigned)st.wmi_sw_version,
+              (unsigned)st.regdomain,
+              (unsigned)st.last_wmi_err_cmd,
+              (unsigned)st.last_wmi_err_code);
+        klogf("[SHELL] wifi assoc=%u eapol=%u erx=%u etx=%u ptk=%u gtk=%u drx=%u dtx=%u eth=%x last=%x disconn=%u pmode=%u/%u\n",
+              (unsigned)st.assoc_ok, (unsigned)st.eapol_state,
+              (unsigned)st.eapol_rx_count, (unsigned)st.eapol_tx_count,
+              (unsigned)st.key_ptk_ok, (unsigned)st.key_gtk_ok,
+              (unsigned)st.data_rx_frames, (unsigned)st.data_tx_frames,
+              (unsigned)st.last_rx_ethertype, (unsigned)st.last_rx_wmi_id,
+              (unsigned)st.last_disconn_reason, (unsigned)st.power_mode,
+              (unsigned)wifi_svc_get_pm_policy());
+        struct net_state nst;
+        net_get_state(&nst);
+        char sip[16], smask[16], sgw[16], sdns[16];
+        net_fmt_ip4(nst.ip, sip, sizeof(sip));
+        net_fmt_ip4(nst.mask, smask, sizeof(smask));
+        net_fmt_ip4(nst.gw, sgw, sizeof(sgw));
+        net_fmt_ip4(nst.dns, sdns, sizeof(sdns));
+        klogf("[SHELL] wifi ip=%s mask=%s gw=%s dns=%s dhcp=%u arp=%u rx=%u tx=%u\n",
+              sip, smask, sgw, sdns, (unsigned)nst.dhcp_state,
+              (unsigned)nst.arp_entries, (unsigned)nst.rx_ip, (unsigned)nst.tx_ip);
+        if (!is_diag) {
+            return 0;
+        }
+        struct wifi_usif2_regs r;
+        wifi_usif2_dump_regs(&r);
+        klogf("[SHELL] usif2 clc=%x stat=%x id=%x swcid=%x mode=%x prtc=%x mrps=%x tps=%x\n",
+              (unsigned)r.clc, (unsigned)r.stat, (unsigned)r.id, (unsigned)r.swcid,
+              (unsigned)r.mode_cfg, (unsigned)r.prtc_cfg,
+              (unsigned)r.mrps_ctrl, (unsigned)r.tps_ctrl);
+        klogf("[SHELL] usif2 f44=%x imsc=%x fcfg=%x fctrl=%x f110=%x txf=%x cs=%x brg=%x bgr=%x fdiv=%x\n",
+              (unsigned)r.fifo_stat_44, (unsigned)r.imsc, (unsigned)r.fifo_cfg,
+              (unsigned)r.fifo_ctrl, (unsigned)r.fifo_stat_110,
+              (unsigned)r.tx_fifo_ctrl, (unsigned)r.cs_cfg,
+              (unsigned)r.brg_cfg, (unsigned)r.bgr, (unsigned)r.fdiv_cfg);
+        klogf("[SHELL] wifi pcl39=%x pcl51=%x pcl52=%x pcl53_int=%x pcl54=%x pcl61=%x scu10b4=%x scu10b8=%x scu10bc=%x\n",
+              (unsigned)rd32(0xE48000BCU), (unsigned)r.pcl51, (unsigned)r.pcl52,
+              (unsigned)r.pcl53_int, (unsigned)r.pcl54, (unsigned)r.pcl61,
+              (unsigned)rd32(0xE49010B4U), (unsigned)rd32(0xE49010B8U),
+              (unsigned)rd32(0xE49010BCU));
+        return 0;
+    }
+    if (argc == 2 && str_eq(argv[1], "ip")) {
+        struct wifi_state st;
+        struct net_state nst;
+        wifi_get_state(&st);
+        net_get_state(&nst);
+        char sip[16], smask[16], sgw[16], sdns[16];
+        net_fmt_ip4(nst.ip, sip, sizeof(sip));
+        net_fmt_ip4(nst.mask, smask, sizeof(smask));
+        net_fmt_ip4(nst.gw, sgw, sizeof(sgw));
+        net_fmt_ip4(nst.dns, sdns, sizeof(sdns));
+        klogf("[SHELL] net ip=%s mask=%s gw=%s dns=%s dhcp=%u lease=%us mac=%x:%x:%x:%x:%x:%x\n",
+              sip, smask, sgw, sdns, (unsigned)nst.dhcp_state, (unsigned)nst.lease_s,
+              (unsigned)st.mac_addr[0], (unsigned)st.mac_addr[1],
+              (unsigned)st.mac_addr[2], (unsigned)st.mac_addr[3],
+              (unsigned)st.mac_addr[4], (unsigned)st.mac_addr[5]);
+        klogf("[SHELL] net arp=%u(%u/%u) ip=%u/%u icmp=%u/%u udp=%u/%u tcp=%u/%u(st=%u)\n",
+              (unsigned)nst.arp_entries, (unsigned)nst.rx_arp, (unsigned)nst.tx_arp,
+              (unsigned)nst.rx_ip, (unsigned)nst.tx_ip,
+              (unsigned)nst.rx_icmp, (unsigned)nst.tx_icmp,
+              (unsigned)nst.rx_udp, (unsigned)nst.tx_udp,
+              (unsigned)nst.rx_tcp, (unsigned)nst.tx_tcp, (unsigned)nst.tcp_state);
+        return 0;
+    }
+    if (argc == 2 && str_eq(argv[1], "dhcp")) {
+        if (!wifi_svc_is_running()) {
+            klogf("[SHELL] net dhcp requires wifi_svc\n");
+            return -1;
+        }
+        int rc = wifi_svc_dhcp();
+        klogf("[SHELL] wifi dhcp %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
+        return (rc == WIFI_SVC_OK) ? 0 : -1;
+    }
+    if ((argc == 3 || argc == 4) && str_eq(argv[1], "ping")) {
+        if (!wifi_svc_is_running()) {
+            klogf("[SHELL] net ping requires wifi_svc\n");
+            return -1;
+        }
+        uint32_t cnt = 4U;
+        if (argc == 4 && (parse_u32_dec(argv[3], &cnt) != 0 || cnt == 0U || cnt > 10U)) {
+            klogf("[SHELL] err: wifi ping <host> [1..10]\n");
+            return -1;
+        }
+        int rc = wifi_svc_ping(argv[2], cnt);
+        klogf("[SHELL] wifi ping %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
+        return (rc == WIFI_SVC_OK) ? 0 : -1;
+    }
+    if (argc == 3 && str_eq(argv[1], "dns")) {
+        if (!wifi_svc_is_running()) {
+            klogf("[SHELL] net dns requires wifi_svc\n");
+            return -1;
+        }
+        int rc = wifi_svc_dns(argv[2]);
+        klogf("[SHELL] wifi dns %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
+        return (rc == WIFI_SVC_OK) ? 0 : -1;
+    }
+    if ((argc == 3 || argc == 4) && str_eq(argv[1], "http")) {
+        if (!wifi_svc_is_running()) {
+            klogf("[SHELL] net http requires wifi_svc\n");
+            return -1;
+        }
+        const char *path = (argc == 4) ? argv[3] : "/";
+        int rc = wifi_svc_http(argv[2], path);
+        klogf("[SHELL] wifi http %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
+        return (rc == WIFI_SVC_OK) ? 0 : -1;
+    }
+    if ((argc == 2 || argc == 3) && str_eq(argv[1], "pm")) {
+        if (!wifi_svc_is_running()) {
+            klogf("[SHELL] wifi pm requires wifi_svc\n");
+            return -1;
+        }
+        if (argc == 3) {
+            uint32_t pol = WIFI_PM_AUTO;
+            if (str_eq(argv[2], "auto")) {
+                pol = WIFI_PM_AUTO;
+            } else if (str_eq(argv[2], "low")) {
+                pol = WIFI_PM_LOW;
+            } else if (str_eq(argv[2], "perf")) {
+                pol = WIFI_PM_PERF;
+            } else {
+                klogf("[SHELL] err: wifi pm [auto|low|perf]\n");
+                return -1;
+            }
+            if (wifi_svc_set_pm_policy(pol) != WIFI_SVC_OK) {
+                klogf("[SHELL] wifi pm err\n");
+                return -1;
+            }
+        }
+        struct wifi_state st;
+        wifi_get_state(&st);
+        uint32_t pol = wifi_svc_get_pm_policy();
+        klogf("[SHELL] wifi pm policy=%s(%u) chip_mode=%u\n",
+              (pol == WIFI_PM_PERF) ? "perf" : ((pol == WIFI_PM_LOW) ? "low" : "auto"),
+              (unsigned)pol, (unsigned)st.power_mode);
+        return 0;
+    }
+    if (argc == 2 && str_eq(argv[1], "probe")) {
+        struct wifi_usif_probe p;
+        int rc = wifi_probe_usif(&p);
+        klogf("[SHELL] wifi usif2=%x rc=%d ok=%u clc=%x con=%x id=%x stat=%x fifo=%x bgr=%x/%x\n",
+              (unsigned)WIFI_USIF_BASE, rc,
+              (unsigned)p.bus_ok,
+              (unsigned)p.clc, (unsigned)p.con, (unsigned)p.id,
+              (unsigned)p.stat, (unsigned)p.fifo_ctrl,
+              (unsigned)p.bgr_run, (unsigned)p.bgr);
+        return 0;
+    }
+    if ((argc == 2 || argc == 3) && str_eq(argv[1], "poll")) {
+        uint32_t wait_ms = 200U;
+        if (argc == 3 && (parse_u32_dec(argv[2], &wait_ms) != 0 || wait_ms > 5000U)) {
+            klogf("[SHELL] err: wifi poll [0..5000]\n");
+            return -1;
+        }
+        if (wifi_shell_hw_acquire(0) != 0) {
+            return -1;
+        }
+        int total = 0;
+        uint32_t elapsed = 0U;
+        for (;;) {
+            int prc = wifi_poll(16U);
+            if (prc < 0) {
+                total = prc;
+                break;
+            }
+            total += prc;
+            if (elapsed >= wait_ms) {
+                break;
+            }
+            platform_mdelay(20U);
+            elapsed += 20U;
+        }
+        struct wifi_state st;
+        wifi_get_state(&st);
+        wifi_shell_hw_release();
+        klogf("[SHELL] wifi poll rc=%d state=%u bss=%u rx=%u err=%x/%u\n",
+              total, (unsigned)st.link_state, (unsigned)st.bss_count,
+              (unsigned)st.rx_events, (unsigned)st.last_wmi_err_cmd,
+              (unsigned)st.last_wmi_err_code);
+        return (total >= 0) ? 0 : -1;
+    }
+    if (argc == 2 && str_eq(argv[1], "bss")) {
+        uint32_t n = wifi_get_bss_list(s_shell_bss, WIFI_MAX_BSS);
+        klogf("[SHELL] wifi bss count=%u\n", (unsigned)n);
+        wifi_print_bss_list(s_shell_bss, n);
+        return 0;
+    }
+    if ((argc == 2 || argc == 3) && str_eq(argv[1], "scan")) {
+        const char *target = (argc == 3) ? argv[2] : NULL;
+        if (wifi_svc_is_running()) {
+            int rc = wifi_svc_scan(target);
+            if (rc == WIFI_SVC_BUSY) {
+                klogf("[SHELL] wifi busy\n");
+                return -1;
+            }
+            if (rc != WIFI_SVC_OK) {
+                klogf("[SHELL] wifi scan rc=%d\n", rc);
+                return -1;
+            }
+            klogf("[SHELL] wifi scan started\n");
+            return 0;
+        }
+        int rc = wifi_scan_ssid(WMI_LONG_SCAN, target);
+        if (rc != WIFI_OK) {
+            klogf("[SHELL] wifi scan rc=%d\n", rc);
+            return -1;
+        }
+        struct wifi_state st;
+        wifi_get_state(&st);
+        for (uint32_t elapsed = 0U; elapsed < 6000U; elapsed += 5U) {
+            platform_mdelay(5U);
+            (void)wifi_poll(32U);
+            wifi_get_state(&st);
+            if (st.link_state != WIFI_STATE_SCANNING) {
+                break;
+            }
+        }
+        uint32_t n = wifi_get_bss_list(s_shell_bss, WIFI_MAX_BSS);
+        klogf("[SHELL] wifi scan done state=%u bss=%u\n", (unsigned)st.link_state, (unsigned)n);
+        wifi_print_bss_list(s_shell_bss, n);
+        return 0;
+    }
+    if ((argc == 3 || argc == 4) && str_eq(argv[1], "connect")) {
+        const char *pass = (argc == 4) ? argv[3] : NULL;
+        if (wifi_svc_is_running()) {
+            int rc = wifi_svc_connect(argv[2], pass);
+            if (rc == WIFI_SVC_BUSY) {
+                klogf("[SHELL] wifi busy\n");
+                return -1;
+            }
+            if (rc != WIFI_SVC_OK) {
+                klogf("[SHELL] wifi connect rc=%d\n", rc);
+                return -1;
+            }
+            klogf("[SHELL] wifi connect started\n");
+            return 0;
+        }
+        int rc = (pass == NULL)
+                     ? wifi_connect_open(argv[2], 0U)
+                     : wifi_connect_wpa2_psk_passphrase(argv[2], pass, 0U);
+        if (rc != WIFI_OK) {
+            klogf("[SHELL] wifi connect rc=%d\n", rc);
+            return -1;
+        }
+        struct wifi_state st;
+        wifi_get_state(&st);
+        for (uint32_t elapsed = 0U; elapsed < 10000U; elapsed += 20U) {
+            platform_mdelay(20U);
+            (void)wifi_poll(16U);
+            wifi_get_state(&st);
+            if (st.link_state == WIFI_STATE_CONNECTED ||
+                st.link_state != WIFI_STATE_CONNECTING) {
+                break;
+            }
+        }
+        klogf("[SHELL] wifi connect state=%u freq=%u bssid=%x:%x:%x:%x:%x:%x disconn=%u err=%x/%u\n",
+              (unsigned)st.link_state, (unsigned)st.conn_freq_mhz,
+              (unsigned)st.conn_bssid[0], (unsigned)st.conn_bssid[1],
+              (unsigned)st.conn_bssid[2], (unsigned)st.conn_bssid[3],
+              (unsigned)st.conn_bssid[4], (unsigned)st.conn_bssid[5],
+              (unsigned)st.last_disconn_reason,
+              (unsigned)st.last_wmi_err_cmd, (unsigned)st.last_wmi_err_code);
+        return (st.link_state == WIFI_STATE_CONNECTED) ? 0 : -1;
+    }
+    if (argc == 2 && str_eq(argv[1], "disconnect")) {
+        if (wifi_svc_is_running()) {
+            int rc = wifi_svc_disconnect();
+            if (rc == WIFI_SVC_BUSY) {
+                klogf("[SHELL] wifi busy\n");
+                return -1;
+            }
+            if (rc != WIFI_SVC_OK) {
+                klogf("[SHELL] wifi disconnect rc=%d\n", rc);
+                return -1;
+            }
+            klogf("[SHELL] wifi disconnect started\n");
+            return 0;
+        }
+        int rc = wifi_disconnect();
+        if (rc == WIFI_OK) {
+            platform_mdelay(50U);
+            (void)wifi_poll(16U);
+        }
+        klogf("[SHELL] wifi disconnect rc=%d\n", rc);
+        return (rc == WIFI_OK) ? 0 : -1;
+    }
+    if (argc == 2 && str_eq(argv[1], "off")) {
+        if (wifi_svc_is_running()) {
+            int rc = wifi_svc_off();
+            if (rc == WIFI_SVC_BUSY) {
+                klogf("[SHELL] wifi busy\n");
+                return -1;
+            }
+            if (rc != WIFI_SVC_OK) {
+                klogf("[SHELL] wifi off rc=%d\n", rc);
+                return -1;
+            }
+            klogf("[SHELL] wifi off started\n");
+            return 0;
+        }
+        int rc = wifi_power_off();
+        klogf("[SHELL] wifi off rc=%d\n", rc);
+        return (rc == WIFI_OK) ? 0 : -1;
+    }
+    if (argc == 2 && str_eq(argv[1], "regs")) {
+        struct wifi_usif2_regs r;
+        wifi_usif2_dump_regs(&r);
+        klogf("[SHELL] usif2 clc=%x stat=%x id=%x swcid=%x mode=%x prtc=%x mrps=%x tps=%x\n",
+              (unsigned)r.clc, (unsigned)r.stat, (unsigned)r.id, (unsigned)r.swcid,
+              (unsigned)r.mode_cfg, (unsigned)r.prtc_cfg,
+              (unsigned)r.mrps_ctrl, (unsigned)r.tps_ctrl);
+        klogf("[SHELL] usif2 f44=%x imsc=%x fcfg=%x fctrl=%x f110=%x txf=%x cs=%x brg=%x bgr=%x fdiv=%x\n",
+              (unsigned)r.fifo_stat_44, (unsigned)r.imsc, (unsigned)r.fifo_cfg,
+              (unsigned)r.fifo_ctrl, (unsigned)r.fifo_stat_110,
+              (unsigned)r.tx_fifo_ctrl, (unsigned)r.cs_cfg,
+              (unsigned)r.brg_cfg, (unsigned)r.bgr, (unsigned)r.fdiv_cfg);
+        klogf("[SHELL] wifi pcl51=%x pcl52=%x pcl53_int=%x pcl54=%x pcl61=%x\n",
+              (unsigned)r.pcl51, (unsigned)r.pcl52,
+              (unsigned)r.pcl53_int, (unsigned)r.pcl54, (unsigned)r.pcl61);
+        return 0;
+    }
+    if (wifi_shell_raw_is_cmd(argc, argv)) {
+        if (wifi_shell_hw_acquire(1) != 0) {
+            return -1;
+        }
+        int rrc = wifi_shell_raw_exec(argc, argv);
+        wifi_shell_hw_release();
+        if (rrc != 1) {
+            return rrc;
+        }
     }
     if ((argc == 2 || argc == 3) && str_eq(argv[1], "boot")) {
         uint32_t mode = 0U;

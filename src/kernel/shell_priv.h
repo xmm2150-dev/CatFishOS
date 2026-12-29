@@ -34,6 +34,22 @@ static inline const char *skip_ws(const char *p) {
     return p;
 }
 
+static inline void fmt_hex8(char out[3], uint8_t v) {
+    static const char hex[] = "0123456789abcdef";
+    out[0] = hex[(v >> 4) & 0xFU];
+    out[1] = hex[v & 0xFU];
+    out[2] = '\0';
+}
+
+static inline void fmt_hex16(char out[5], uint16_t v) {
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 3; i >= 0; i--) {
+        out[i] = hex[v & 0xFU];
+        v >>= 4;
+    }
+    out[4] = '\0';
+}
+
 static inline void fmt_hex32(char out[9], uint32_t v) {
     static const char hex[] = "0123456789abcdef";
     for (int i = 7; i >= 0; i--) {
@@ -106,7 +122,13 @@ int shell_cmd_fmr(int argc, char *argv[]);
 int shell_cmd_wifi(int argc, char *argv[]);
 #endif
 #if CATFISHOS_CONFIG_BT
-int shell_cmd_bt(int argc, char *argv[]);
+int  shell_cmd_bt(int argc, char *argv[]);
+int  shell_bt_diag_cmd(int argc, char *argv[]);
+struct bt_state;
+struct bt_scan_dev;
+void shell_bt_log_hex(const char *tag, const uint8_t *buf, uint32_t len);
+void shell_bt_log_unexp(const struct bt_state *st);
+void shell_bt_log_scan_devs(const struct bt_scan_dev *devs, uint32_t cnt);
 #endif
 #if CATFISHOS_CONFIG_SD
 int shell_cmd_sd(int argc, char *argv[]);

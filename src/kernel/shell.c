@@ -26,7 +26,7 @@
 #include "time.h"
 #include "timer.h"
 #include "tsp.h"
-#include "ui.h"
+#include "ui_host.h"
 #if CATFISHOS_CONFIG_SELFTEST
 #include "usrtest.h"
 #endif
@@ -144,6 +144,7 @@ static int cmd_i2c(int argc, char *argv[]) {
         return 0;
     }
     if (str_eq(argv[1], "wr") && (argc == 5 || argc == 6)) {
+#if CATFISHOS_CONFIG_DEVMEM
         if (parse_i2c_bus(argv[2], &bus) != 0) {
             klogf("[SHELL] err: bus must be tsp or pmu\n");
             return -1;
@@ -160,6 +161,10 @@ static int cmd_i2c(int argc, char *argv[]) {
         int rc = i2c_write(bus, (uint8_t)addr, buf, n);
         klogf("[SHELL] i2c wr %x rc=%d\n", (unsigned)addr, rc);
         return (rc == I2C_OK) ? 0 : -1;
+#else
+        klogf("[SHELL] err: i2c wr disabled (CONFIG_DEVMEM=0)\n");
+        return -1;
+#endif
     }
     klogf("[SHELL] err: unknown i2c subcommand\n");
     return -1;
@@ -471,6 +476,7 @@ static int cmd_kpd(int argc, char *argv[]) {
     return 0;
 }
 
+#if CATFISHOS_CONFIG_DEVMEM
 static int cmd_rd(int argc, char *argv[]) {
     if (argc < 2 || argc > 3) {
         klogf("[SHELL] err: usage: rd <hex_addr> [1..32]\n");
@@ -510,7 +516,6 @@ static int cmd_rd(int argc, char *argv[]) {
     return 0;
 }
 
-#if CATFISHOS_CONFIG_DEVMEM
 static int cmd_wr(int argc, char *argv[]) {
     if (argc != 3) {
         klogf("[SHELL] err: usage: wr <hex_addr> <hex_val>\n");
@@ -520,6 +525,10 @@ static int cmd_wr(int argc, char *argv[]) {
     uint32_t val = 0U;
     if (parse_u32_hex(argv[1], &addr) != 0 || addr == 0U || (addr & 3U) != 0U) {
         klogf("[SHELL] err: addr must be non-zero 4-byte aligned hex\n");
+        return -1;
+    }
+    if (addr >= 0x4001E000U && addr <= 0x4001FFFFU) {
+        klogf("[SHELL] err: OneNAND command/config window is write-protected\n");
         return -1;
     }
     if (parse_u32_hex(argv[2], &val) != 0) {
@@ -560,14 +569,16 @@ static int cmd_pcl(int argc, char *argv[]) {
         return -1;
     }
 
+    char ibuf[3];
     char abuf[9];
     char vbuf[9];
     for (uint32_t idx = lo; idx <= hi; idx++) {
         uint32_t addr = PCL_REG(idx);
         uint32_t val = rd32(addr);
+        fmt_hex8(ibuf, (uint8_t)idx);
         fmt_hex32(abuf, addr);
         fmt_hex32(vbuf, val);
-        klogf("[PCL] [%02x] %s = %s\n", (unsigned)idx, abuf, vbuf);
+        klogf("[PCL] [%s] %s = %s\n", ibuf, abuf, vbuf);
     }
     return 0;
 }
@@ -583,11 +594,13 @@ static int cmd_scu(int argc, char *argv[]) {
         0x10A0U, 0x10B0U, 0x10B4U, 0x10B8U, 0x10BCU, 0x10C0U, 0x10C4U, 0x10C8U,
         0x20A8U, 0x20B0U, 0x20B4U
     };
+    char obuf[5];
     char vbuf[9];
     for (size_t i = 0U; i < sizeof(k_scu_offs) / sizeof(k_scu_offs[0]); i++) {
         uint32_t off = k_scu_offs[i];
+        fmt_hex16(obuf, (uint16_t)off);
         fmt_hex32(vbuf, rd32(SCU_BASE + off));
-        klogf("[SCU] +%04x = %s\n", (unsigned)off, vbuf);
+        klogf("[SCU] +%s = %s\n", obuf, vbuf);
     }
     return 0;
 }
@@ -683,16 +696,16 @@ static int cmd_fb(const char *arg_tail) {
 
 static int cmd_ui(int argc, char *argv[]) {
     if (argc == 1) {
-        klogf("[SHELL] ui active=%d theme=%s\n", ui_is_active(),
-              (ui_get_theme() == UI_THEME_HOLO) ? "holo" : "gb");
+        klogf("[SHELL] ui active=%d theme=%s\n", ui_host_is_active(),
+              ui_host_get_theme() ? "dark" : "light");
         return 0;
     }
     if (argc != 2) {
-        klogf("[SHELL] err: usage: ui [0|1|gb|holo]\n");
+        klogf("[SHELL] err: usage: ui [0|1|dark|light|restart]\n");
         return -1;
     }
     if (str_eq(argv[1], "0")) {
-        ui_set_enabled(0);
+        ui_host_set_enabled(0);
         if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
             klogf("[SHELL] ui off (fbcon active)\n");
             return 0;
@@ -700,22 +713,25 @@ static int cmd_ui(int argc, char *argv[]) {
         klogf("[SHELL] err: fbcon init failed\n");
         return -1;
     }
-    if (str_eq(argv[1], "1") || str_eq(argv[1], "gb") || str_eq(argv[1], "holo")) {
+    if (str_eq(argv[1], "restart")) {
         fbcon_set_enabled(0);
-        ui_set_enabled(1);
-        if (!ui_is_active()) {
-            (void)ui_init();
-        }
-        if (str_eq(argv[1], "gb")) {
-            ui_set_theme(UI_THEME_GINGERBREAD);
-        } else if (str_eq(argv[1], "holo")) {
-            ui_set_theme(UI_THEME_HOLO);
-        }
-        klogf("[SHELL] ui active=%d theme=%s\n", ui_is_active(),
-              (ui_get_theme() == UI_THEME_HOLO) ? "holo" : "gb");
-        return ui_is_active() ? 0 : -1;
+        int rc = ui_host_restart();
+        klogf("[SHELL] ui restart rc=%d active=%d\n", rc, ui_host_is_active());
+        return rc;
     }
-    klogf("[SHELL] err: usage: ui [0|1|gb|holo]\n");
+    if (str_eq(argv[1], "1") || str_eq(argv[1], "dark") || str_eq(argv[1], "light")) {
+        fbcon_set_enabled(0);
+        ui_host_set_enabled(1);
+        if (str_eq(argv[1], "light")) {
+            ui_host_set_theme(0U);
+        } else if (str_eq(argv[1], "dark")) {
+            ui_host_set_theme(1U);
+        }
+        klogf("[SHELL] ui active=%d theme=%s\n", ui_host_is_active(),
+              ui_host_get_theme() ? "dark" : "light");
+        return ui_host_is_active() ? 0 : -1;
+    }
+    klogf("[SHELL] err: usage: ui [0|1|dark|light|restart]\n");
     return -1;
 }
 
@@ -748,6 +764,9 @@ static int cmd_ps(int argc, char *argv[]) {
         int send_rc = ipc_send(port, &ping);
         int32_t exit_code = 0;
         int join_rc = thread_join(tid, &exit_code, 1000U);
+        if (join_rc != 0) {
+            (void)thread_kill(tid);
+        }
         (void)ipc_port_free(port);
         uint32_t allocs_after = mm_alloc_count();
         klogf("[SHELL] ps test: send=%d join=%d code=%d allocs=%u->%u\n",
@@ -761,7 +780,7 @@ static int cmd_ps(int argc, char *argv[]) {
         return -1;
     }
 
-    struct thread_info list[THREAD_MAX];
+    static struct thread_info list[THREAD_MAX];
     uint32_t n = thread_list(list, THREAD_MAX);
     klogf("[SHELL] threads (%u active, sched=%d cur=%u):\n",
           (unsigned)n, sched_is_running(), (unsigned)thread_current_id());
@@ -979,8 +998,8 @@ static const struct shell_cmd s_cmds[] = {
     { "icu",     "icu [src]",                                   "ICU global state or source 1..127 details",       cmd_icu,     1U, 2U },
     { "rtc",     "rtc",                                         "RTC / OSC32K clock and counters snapshot",        cmd_rtc,     1U, 1U },
     { "kpd",     "kpd",                                         "KPD matrix, IRQ, and PCL/SCU snapshot",           cmd_kpd,     1U, 1U },
-    { "rd",      "rd <hex_addr> [1..32]",                       "read 1..32 aligned 32-bit words",                 cmd_rd,      2U, 3U },
 #if CATFISHOS_CONFIG_DEVMEM
+    { "rd",      "rd <hex_addr> [1..32]",                       "read 1..32 aligned 32-bit words",                 cmd_rd,      2U, 3U },
     { "wr",      "wr <hex_addr> <hex_val>",                     "write one aligned 32-bit word",                   cmd_wr,      3U, 3U },
 #endif
     { "pcl",     "pcl [idx_hex [hi_hex]]",                      "dump safe PCL regs (0x00..0x4A)",                 cmd_pcl,     1U, 3U },
@@ -989,7 +1008,7 @@ static const struct shell_cmd s_cmds[] = {
     { "i2c",     "i2c <bus>|scan <bus>|rd ...|wr ...",          "I2C line state, scan, read, and write",           cmd_i2c,     2U, 6U },
     { "tsp",     "tsp [pwr <0|1>|read]",                        "TSP status, VTOUCH control, or 10B read",         cmd_tsp,     1U, 3U },
     { "pmu",     "pmu [status|regs|chg <on|off>|adc|ch <0..15>]", "MAX8985 charger & VBAT ADC",                  cmd_pmu,     1U, 3U },
-    { "ui",      "ui [0|1|gb|holo]",                            "toggle UI vs fbcon, or switch theme",             cmd_ui,      1U, 2U },
+    { "ui",      "ui [0|1|dark|light|restart]",                 "toggle UI vs fbcon, switch theme, or restart",    cmd_ui,      1U, 2U },
     { "pm",      "pm [dim|sleep|wake|timeout <s> [d]|dim <s>]", "power state & auto dim/sleep timers",             cmd_pm,      1U, 4U },
 #if CATFISHOS_CONFIG_AUDIO
     { "audio",   "audio [status|dbg|diag|load|route|vol|mute|beep|chime|mic|loop|cmd|stop]", "DSP audio & mic",  shell_cmd_audio,   1U, SHELL_MAX_TOKENS },
@@ -1011,14 +1030,27 @@ static const struct shell_cmd s_cmds[] = {
     { "log",     "log [level <err|info|dbg>|input <0|1>]",      "log verbosity & input trace",                     cmd_log,     1U, 3U },
 };
 
+static void log_help_row(const char *usage, const char *desc) {
+    size_t len = 0U;
+    while (usage[len] != '\0') {
+        len++;
+    }
+    klogf("  %s", usage);
+    while (len < 24U) {
+        klogf(" ");
+        len++;
+    }
+    klogf(" - %s\n", desc);
+}
+
 static int cmd_help(int argc, char *argv[]) {
     (void)argc;
     (void)argv;
     klogf("[SHELL] commands:\n");
     for (size_t i = 0U; i < sizeof(s_cmds) / sizeof(s_cmds[0]); i++) {
-        klogf("  %-24s - %s\n", s_cmds[i].usage, s_cmds[i].desc);
+        log_help_row(s_cmds[i].usage, s_cmds[i].desc);
     }
-    klogf("  %-24s - %s\n", "fb clear | <text>", "clear or append line to fbcon");
+    log_help_row("fb clear | <text>", "clear or append line to fbcon");
     return 0;
 }
 

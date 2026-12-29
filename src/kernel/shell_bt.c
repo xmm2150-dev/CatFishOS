@@ -84,8 +84,7 @@ static int bt_cold_boot_sync(void) {
     int irc = bt_hw_power_on();
     if (irc == BT_OK) {
         bt_usif3_set_pinmux(1, BT_PCL49_M0_TX, BT_PCL50_M0_CTS);
-        irc = bt_usif3_uart_init(BT_UART_BGR_115200, BT_UART_ROM_FDIV_115200_26M,
-                                 BT_PRTC_8E1);
+        irc = bt_usif3_uart_init_stock(BT_PRTC_CODE_8E1);
     }
     if (irc == BT_OK) {
         bt_uart_flush_rx();
@@ -566,8 +565,10 @@ int shell_cmd_bt(int argc, char *argv[]) {
         bt_get_state(&st);
         uint8_t prev_unexp = st.unexp_count;
         uint16_t rst = 0U, farg = 0U, parg = 0U;
+        uint32_t rt0 = uptime_ms();
         int rc = bt_bccmd_radiotest((uint16_t)tid, (uint16_t)p1,
                                     (uint16_t)p2, (uint16_t)p3, &rst);
+        uint32_t rdt = uptime_ms() - rt0;
         bt_drain_unsolicited(100U);
         (void)bt_bccmd_get_u16(BT_BCCMD_VAR_FAULT_ARG, &farg);
         (void)bt_bccmd_get_u16(BT_BCCMD_VAR_PANIC_ARG, &parg);
@@ -575,9 +576,9 @@ int shell_cmd_bt(int argc, char *argv[]) {
         uint8_t new_unexp = (st.unexp_count >= prev_unexp)
                                 ? (uint8_t)(st.unexp_count - prev_unexp)
                                 : 0U;
-        klogf("[SHELL] bt radiotest id=%u p1=%u p2=%x p3=%x rc=%d st=%x farg=%x parg=%x new_unexp=%u\n",
+        klogf("[SHELL] bt radiotest id=%u p1=%u p2=%x p3=%x rc=%d dt=%ums st=%x farg=%x parg=%x new_unexp=%u\n",
               (unsigned)tid, (unsigned)p1, (unsigned)p2, (unsigned)p3,
-              rc, (unsigned)rst, (unsigned)farg, (unsigned)parg,
+              rc, (unsigned)rdt, (unsigned)rst, (unsigned)farg, (unsigned)parg,
               (unsigned)new_unexp);
         if (st.unexp_count > 0U) {
             shell_bt_log_unexp(&st);
@@ -747,8 +748,7 @@ int shell_cmd_bt(int argc, char *argv[]) {
             int irc = bt_hw_power_on();
             if (irc == BT_OK) {
                 bt_usif3_set_pinmux(1, BT_PCL49_M0_TX, BT_PCL50_M0_CTS);
-                irc = bt_usif3_uart_init(BT_UART_BGR_115200, BT_UART_ROM_FDIV_115200_26M,
-                                         BT_PRTC_8E1);
+                irc = bt_usif3_uart_init_stock(BT_PRTC_CODE_8E1);
             }
             if (irc == BT_OK) {
                 bt_uart_flush_rx();
@@ -768,13 +768,17 @@ int shell_cmd_bt(int argc, char *argv[]) {
                 vrc = bt_set_discoverable(1);
                 if (vrc == BT_OK) {
                     src = bt_scan(1U, wdevs, BT_SCAN_MAX_DEVS, &cnt);
+                    if (src != BT_OK) {
+                        uint8_t cst = 0xFFU;
+                        (void)bt_hci_inquiry_cancel(&cst);
+                    }
                 }
             }
             struct bt_state st;
             struct bt_usif3_regs r;
             bt_get_state(&st);
             uint16_t cv = 0U, ftrim = 0U, ldr = 0U, farg = 0U, parg = 0U, rnd = 0U;
-            uint32_t clk0 = 0U, clk1 = 0U;
+            uint32_t clk0 = 0U, clk1 = 0U, clk_dt_ms = 0U;
             int ftrc = -1, lrc = -1, frc = -1, prc = -1, c0rc = -1, c1rc = -1, rrc = -1;
             int has_diag = 0;
             if (brc == BT_OK && hrc == BT_OK && (st.unexp_count > 0U || src != BT_OK)) {
@@ -783,9 +787,11 @@ int shell_cmd_bt(int argc, char *argv[]) {
                 lrc = bt_bccmd_get_u16(BT_BCCMD_VAR_BUILDID_LOADER, &ldr);
                 frc = bt_bccmd_get_u16(BT_BCCMD_VAR_FAULT_ARG, &farg);
                 prc = bt_bccmd_get_u16(BT_BCCMD_VAR_PANIC_ARG, &parg);
+                uint32_t ct0 = uptime_ms();
                 c0rc = bt_bccmd_get_u32(BT_BCCMD_VAR_CLOCK, &clk0);
                 platform_mdelay(100U);
                 c1rc = bt_bccmd_get_u32(BT_BCCMD_VAR_CLOCK, &clk1);
+                clk_dt_ms = uptime_ms() - ct0;
                 rrc = bt_bccmd_get_u16(BT_BCCMD_VAR_RAND, &rnd);
                 has_diag = 1;
             }
@@ -806,9 +812,9 @@ int shell_cmd_bt(int argc, char *argv[]) {
                       (unsigned)ldr, lrc,
                       (unsigned)farg, frc,
                       (unsigned)parg, prc);
-                klogf("[SHELL] bt clk=%x->%x(d=%u,rc=%d/%d) rnd=%x(rc=%d)\n",
+                klogf("[SHELL] bt clk=%x->%x(d=%u,dt=%ums,rc=%d/%d) rnd=%x(rc=%d)\n",
                       (unsigned)clk0, (unsigned)clk1, (unsigned)(clk1 - clk0),
-                      c0rc, c1rc, (unsigned)rnd, rrc);
+                      (unsigned)clk_dt_ms, c0rc, c1rc, (unsigned)rnd, rrc);
             }
             if (st.unexp_count > 0U) {
                 shell_bt_log_unexp(&st);

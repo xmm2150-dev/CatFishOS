@@ -117,6 +117,19 @@ uint32_t bt_bcsp_encode_frame(uint8_t seq, uint8_t ack, uint8_t rel, uint8_t ch,
     return pos;
 }
 
+static void record_bad_frame(uint8_t reason, const uint8_t *buf, uint32_t len) {
+    bt_priv_st.bcsp_bad_hdr++;
+    bt_priv_st.last_bad_reason = reason;
+    bt_priv_st.last_bad_len = (len > 0xFFFFU) ? 0xFFFFU : (uint16_t)len;
+    uint32_t n = (len > sizeof(bt_priv_st.last_bad_raw))
+                     ? (uint32_t)sizeof(bt_priv_st.last_bad_raw)
+                     : len;
+    bt_priv_mem_zero(bt_priv_st.last_bad_raw, (uint32_t)sizeof(bt_priv_st.last_bad_raw));
+    if (buf != NULL && n > 0U) {
+        bt_priv_mem_copy(bt_priv_st.last_bad_raw, buf, n);
+    }
+}
+
 int bt_bcsp_decode_frame(const uint8_t *slip_buf, uint32_t slip_len,
                          struct bt_bcsp_pkt *out) {
     if (slip_buf == NULL || out == NULL || slip_len < 4U) {
@@ -134,7 +147,7 @@ int bt_bcsp_decode_frame(const uint8_t *slip_buf, uint32_t slip_len,
             } else if (b == BT_SLIP_ESC_ESC) {
                 b = BT_SLIP_ESC;
             } else {
-                bt_priv_st.bcsp_bad_hdr++;
+                record_bad_frame(1U, slip_buf, slip_len);
                 return BT_ERR_PROTO;
             }
             esc = 0;
@@ -145,27 +158,27 @@ int bt_bcsp_decode_frame(const uint8_t *slip_buf, uint32_t slip_len,
             continue;
         }
         if (rlen >= sizeof(bt_priv_dec_raw)) {
-            bt_priv_st.bcsp_bad_hdr++;
+            record_bad_frame(2U, slip_buf, slip_len);
             return BT_ERR_PROTO;
         }
         bt_priv_dec_raw[rlen++] = b;
     }
 
     if (esc || rlen < 4U) {
-        bt_priv_st.bcsp_bad_hdr++;
+        record_bad_frame(3U, bt_priv_dec_raw, rlen);
         return BT_ERR_PROTO;
     }
 
     uint8_t want = bt_bcsp_hdr_csum(bt_priv_dec_raw[0], bt_priv_dec_raw[1], bt_priv_dec_raw[2]);
     if (bt_priv_dec_raw[3] != want) {
-        bt_priv_st.bcsp_bad_hdr++;
+        record_bad_frame(4U, bt_priv_dec_raw, rlen);
         return BT_ERR_PROTO;
     }
 
     uint16_t plen = (uint16_t)(((bt_priv_dec_raw[1] >> 4) & 0x0FU) | ((uint16_t)bt_priv_dec_raw[2] << 4));
     uint8_t has_crc = (uint8_t)((bt_priv_dec_raw[0] >> 6) & 1U);
     if (plen > sizeof(out->data) || rlen < (uint32_t)(4U + plen + (has_crc ? 2U : 0U))) {
-        bt_priv_st.bcsp_bad_hdr++;
+        record_bad_frame(5U, bt_priv_dec_raw, rlen);
         return BT_ERR_PROTO;
     }
     if (has_crc) {
@@ -173,7 +186,7 @@ int bt_bcsp_decode_frame(const uint8_t *slip_buf, uint32_t slip_len,
                                       (uint16_t)bt_priv_dec_raw[5U + plen]);
         uint16_t exp_crc = bt_bcsp_crc16(bt_priv_dec_raw, 4U + plen);
         if (got_crc != exp_crc) {
-            bt_priv_st.bcsp_bad_hdr++;
+            record_bad_frame(6U, bt_priv_dec_raw, rlen);
             return BT_ERR_PROTO;
         }
     }
@@ -346,6 +359,7 @@ int bt_bcsp_sync(uint32_t max_tries) {
     }
 
     bt_priv_st.bcsp_synced = 0U;
+    bt_priv_st.last_raw_len = 0U;
     bt_priv_st.tx_seq = 0U;
     bt_priv_st.rx_ack = 0U;
     bt_priv_st.rx_expected_seq = 0U;
@@ -355,9 +369,10 @@ int bt_bcsp_sync(uint32_t max_tries) {
     bt_priv_slip_in_frame = 0;
     bt_priv_slip_len = 0U;
     int got_sync_resp = 0;
+    int got_conf = 0;
 
     for (uint32_t i = 0U; i < max_tries; i++) {
-        const uint8_t *tx_pl = got_sync_resp ? bt_priv_bcsp_conf : bt_priv_bcsp_sync;
+        const uint8_t *tx_pl = (got_sync_resp || got_conf) ? bt_priv_bcsp_conf : bt_priv_bcsp_sync;
         int rc = bt_priv_bcsp_send_pkt(0U, 0U, 0U, BT_BCSP_CH_LE, tx_pl, 4U);
         if (rc != BT_OK) {
             return rc;
@@ -386,8 +401,10 @@ int bt_bcsp_sync(uint32_t max_tries) {
                     got_sync_resp = 1;
                     (void)bt_priv_bcsp_send_pkt(0U, 0U, 0U, BT_BCSP_CH_LE, bt_priv_bcsp_conf, 4U);
                 } else if (bt_priv_mem_eq4(bt_priv_rx_pkt.data, bt_priv_bcsp_conf)) {
+                    got_conf = 1;
                     (void)bt_priv_bcsp_send_pkt(0U, 0U, 0U, BT_BCSP_CH_LE, bt_priv_bcsp_conf_resp, 4U);
-                } else if (bt_priv_mem_eq4(bt_priv_rx_pkt.data, bt_priv_bcsp_conf_resp) && got_sync_resp) {
+                    (void)bt_priv_bcsp_send_pkt(0U, 0U, 0U, BT_BCSP_CH_LE, bt_priv_bcsp_conf, 4U);
+                } else if (bt_priv_mem_eq4(bt_priv_rx_pkt.data, bt_priv_bcsp_conf_resp) && (got_sync_resp || got_conf)) {
                     bt_priv_st.bcsp_synced = 1U;
                     bt_priv_st.proto = BT_PROTO_BCSP;
                     /* Drain/answer any trailing peer CONF or SYNC so peer exits Curious state. */
@@ -645,7 +662,9 @@ int bt_up(void) {
 
     bt_usif3_set_pinmux(1, BT_PCL49_M0_TX, BT_PCL50_M0_CTS);
 
-    /* Attempt 0: live-proven Boot ROM BGR /4 (BGR=0x00CC0097, FDIV=0x17, PRTC=0x108). */
+    /* Attempt 0: Boot ROM BGR /4 (avoids the post-bt_up prof=0 stall where
+     * USIF3 RX retains 16 bytes and RIS sets 0x1000). Once HCI is up, switch
+     * to CODE_26M (TMO_CFG=0x3A, PRTC_CFG=0x00A00108) for dbad=0, rpc=4..8ms. */
     bt_priv_st.last_raw_len = 0U;
     rc = bt_usif3_uart_init(BT_UART_BGR_115200, BT_UART_ROM_FDIV_115200_26M, BT_PRTC_8E1);
     if (rc == BT_OK) {
@@ -656,13 +675,13 @@ int bt_up(void) {
         }
     }
 
-    /* Attempt 1: stock CODE 26 MHz 115200 8E1 (BGR=0x01510120, FDIV=0x19, PRTC=0x108). */
+    /* Attempt 1: stock CODE 26 MHz 115200 8E1 fallback. */
     if (rc != BT_OK) {
         bt_priv_st.last_raw_len = 0U;
-        rc = bt_usif3_uart_init_stock(BT_PRTC_8E1);
+        rc = bt_usif3_uart_init_stock(BT_PRTC_CODE_8E1);
         if (rc == BT_OK) {
             bt_uart_flush_rx();
-            rc = bt_bcsp_sync(12U);
+            rc = bt_bcsp_sync(20U);
             if (rc != BT_OK) {
                 bt_priv_save_prof_rx((uint32_t)BT_BAUD_PROF_CODE_26M);
             }
@@ -697,7 +716,16 @@ int bt_up(void) {
         return rc;
     }
 
-    return bt_finish_hci_setup();
+    rc = bt_finish_hci_setup();
+    if (rc != BT_OK) {
+        return rc;
+    }
+
+    rc = bt_set_discoverable(1);
+    if (rc == BT_OK && bt_priv_st.baud_profile != (uint8_t)BT_BAUD_PROF_CODE_26M) {
+        (void)bt_usif3_uart_init_stock(BT_PRTC_CODE_8E1);
+    }
+    return rc;
 }
 
 int bt_off(void) {
@@ -759,21 +787,25 @@ static void parse_inquiry_event(const uint8_t *evt, uint32_t elen) {
     uint8_t code = evt[0];
     uint8_t num = evt[2];
     if (code == HCI_EVT_INQUIRY_RESULT || code == HCI_EVT_INQUIRY_RESULT_RSSI) {
+        /* BT Core Spec Vol 2 Part E 7.7.2 / 7.7.33: fields are columnar (SoA). */
         int has_rssi = (code == HCI_EVT_INQUIRY_RESULT_RSSI) ? 1 : 0;
-        uint32_t pos = 3U;
-        for (uint8_t i = 0U; i < num; i++) {
-            if (pos + 14U > elen) {
-                break;
-            }
-            const uint8_t *bd = evt + pos;
-            uint8_t psr = evt[pos + 6U];
-            const uint8_t *cod = has_rssi ? (evt + pos + 8U) : (evt + pos + 9U);
-            uint16_t clk = has_rssi
-                ? (uint16_t)(evt[pos + 11U] | ((uint16_t)evt[pos + 12U] << 8))
-                : (uint16_t)(evt[pos + 12U] | ((uint16_t)evt[pos + 13U] << 8));
-            int8_t rssi = has_rssi ? (int8_t)evt[pos + 13U] : 0;
+        uint32_t n = (uint32_t)num;
+        if (n == 0U || 3U + n * 14U > elen) {
+            return;
+        }
+        uint32_t bd_off  = 3U;
+        uint32_t psr_off = bd_off + n * 6U;
+        uint32_t cod_off = psr_off + n * (has_rssi ? 2U : 3U);
+        uint32_t clk_off = cod_off + n * 3U;
+        uint32_t rss_off = clk_off + n * 2U;
+        for (uint32_t i = 0U; i < n; i++) {
+            const uint8_t *bd = evt + bd_off + i * 6U;
+            uint8_t psr = evt[psr_off + i];
+            const uint8_t *cod = evt + cod_off + i * 3U;
+            uint16_t clk = (uint16_t)(evt[clk_off + i * 2U] |
+                                      ((uint16_t)evt[clk_off + i * 2U + 1U] << 8));
+            int8_t rssi = has_rssi ? (int8_t)evt[rss_off + i] : 0;
             (void)scan_upsert(bd, psr, cod, clk, has_rssi, rssi);
-            pos += 14U;
         }
     } else if (code == HCI_EVT_EXT_INQUIRY_RESULT && elen >= 17U) {
         const uint8_t *bd = evt + 3U;

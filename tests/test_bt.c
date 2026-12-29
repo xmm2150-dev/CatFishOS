@@ -359,13 +359,24 @@ static void mock_handle_tx_frame(const uint8_t *slip, uint32_t slen) {
             const uint8_t st[6] = { 0x0FU, 0x04U, 0x00U, 0x01U, 0x01U, 0x04U };
             mock_send_hci_evt(st, sizeof(st));
 
-            /* Inquiry Result with RSSI (0x22) for device A (no name yet) */
-            const uint8_t rssi_evt[17] = {
-                0x22U, 0x0FU, 0x01U,
+            /* Inquiry Result with RSSI (0x22) for 2 devices in columnar (SoA) layout */
+            const uint8_t rssi_evt[31] = {
+                0x22U, 29U, 0x02U,
+                /* BD_ADDR[2] */
                 0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU,
-                0x01U, 0x00U,
+                0x11U, 0x22U, 0x33U, 0x44U, 0x55U, 0x66U,
+                /* Page_Scan_Repetition_Mode[2] */
+                0x01U, 0x02U,
+                /* Reserved[2] */
+                0x00U, 0x00U,
+                /* Class_of_Device[2] */
                 0x0CU, 0x02U, 0x5AU,
-                0x21U, 0x43U, (uint8_t)(-55)
+                0x04U, 0x04U, 0x24U,
+                /* Clock_Offset[2] */
+                0x21U, 0x43U,
+                0x56U, 0x78U,
+                /* RSSI[2] */
+                (uint8_t)(-55), (uint8_t)(-67)
             };
             mock_send_hci_evt(rssi_evt, sizeof(rssi_evt));
 
@@ -741,12 +752,12 @@ static void test_bt_up_vis_scan_off(void) {
     assert(bt_up() == BT_OK);
     struct bt_state st;
     bt_get_state(&st);
-    assert(st.ready == 1U && st.bcsp_synced == 1U && st.bcsp_bad_hdr == st0.bcsp_bad_hdr);
+    assert(st.ready == 1U && st.discoverable == 1U && st.bcsp_synced == 1U && st.bcsp_bad_hdr == st0.bcsp_bad_hdr);
     assert(g_scu_804 == BT_SCU_PWR_ON);
     assert(st.bccmd_build_id == 6817U && st.bccmd_ps_ok == 28U && st.bccmd_ps_fail == 0U);
     assert(st.warm_reset_done == 1U && st.wrst_acked == 1U && g_mock_warm_reset_seen == 1U && g_mock_ps_count == 28U);
     assert(g_mock_ps_01f6_seen == 0U);
-    assert(st.baud_profile == BT_BAUD_PROF_ROM_DIV4);
+    assert(st.baud_profile == BT_BAUD_PROF_CODE_26M);
     assert(st.ps_01ea_def[0] == 0x0001U && st.ps_01ea_def[1] == 0xC200U && st.ps_01bf_def == 0x0806U);
     assert(st.ver_valid == 1U && st.hci_ver == 5U && st.hci_rev == 0x1234U && st.mfg_id == 0x000AU);
     assert(st.bd_addr_valid == 1U && st.bd_addr[5] == 0x11U && st.bd_addr[0] == 0x66U);
@@ -758,11 +769,17 @@ static void test_bt_up_vis_scan_off(void) {
     struct bt_scan_dev devs[BT_SCAN_MAX_DEVS];
     uint32_t count = 0U;
     assert(bt_scan(2U, devs, BT_SCAN_MAX_DEVS, &count) == BT_OK);
-    assert(count == 2U);
+    assert(count == 3U);
     assert(devs[0].has_rssi == 1U && devs[0].rssi == -55);
+    assert(devs[0].page_scan_rep == 0x01U && devs[0].clock_offset == 0x4321U);
     assert(strcmp(devs[0].name, "Headset") == 0);
-    assert(devs[1].has_rssi == 1U && devs[1].rssi == -48);
-    assert(strcmp(devs[1].name, "Pixel") == 0);
+    assert(devs[1].has_rssi == 1U && devs[1].rssi == -67);
+    assert(devs[1].page_scan_rep == 0x02U && devs[1].clock_offset == 0x7856U);
+    assert(devs[1].bd_addr[0] == 0x11U && devs[1].bd_addr[5] == 0x66U);
+    assert(devs[1].cod[0] == 0x04U && devs[1].cod[2] == 0x24U);
+    assert(strcmp(devs[1].name, "Headset") == 0);
+    assert(devs[2].has_rssi == 1U && devs[2].rssi == -48);
+    assert(strcmp(devs[2].name, "Pixel") == 0);
 
     assert(bt_off() == BT_OK);
     bt_get_state(&st);

@@ -75,11 +75,12 @@
 
 /* SCU / CGU clock registers for BT and USIF3 (CODE sub_5E73DC / sub_4020B6E4) */
 #define BT_SCU_CLKOUT_REG       0xE49010B4U
-#define BT_SCU_CLKOUT0_MUX_MASK 0x00000003U
+#define BT_SCU_CLKOUT0_MUX_MASK 0x0000003BU /* bits[5:3] div | bits[1:0] mux */
 #define BT_SCU_CLKOUT0_32K_EN   0x00000043U /* bits[1:0]=3 (32.768 kHz) | bit 6 (EN) */
 #define BT_SCU_FSYS1_EN         0x01000000U /* bit 24: 32.768 kHz enable (CODE sub_40209C44(0x8000)); sub_40C213DC sets it alongside CLKOUT0; FSYS1 26 MHz is gated by PCL[72] FSYS_EN/BT_REQ_CLK and RFIC 3-wire GSMTU */
 
 #define BT_SCU_PWR_REG          0xE4900804U /* CODE sub_4007CC48 -> sub_40155CD4(1) -> sub_4127D188(1) -> sub_402073BC(0, 0x1C80) */
+#define BT_SCU_PWR_MASK         0x00001FFFU /* bits[12:0] managed by stock sub_402072C8 */
 #define BT_SCU_PWR_ON           0x00001C80U /* 7296: shared Wi-Fi/BT rail enable */
 #define BT_SCU_PWR_OFF          0x00000C80U /* 3200 */
 
@@ -270,6 +271,9 @@ struct bt_state {
     uint32_t bcsp_tx_pkts;
     uint32_t bcsp_rx_pkts;
     uint32_t bcsp_bad_hdr;
+    uint8_t  last_bad_reason;
+    uint16_t last_bad_len;
+    uint8_t  last_bad_raw[24];
     uint32_t last_raw_len;
     uint8_t  last_raw[BT_RAW_CAP];
     uint8_t  prof_rx_len[3];

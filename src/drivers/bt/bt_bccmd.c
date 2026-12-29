@@ -945,9 +945,8 @@ int bt_probe(struct bt_probe_result *res, uint32_t prtc_extra) {
 
     /* 1) Try stock CODE 26 MHz 115200 8E1 + BCSP Link Establishment. */
     uint32_t prtc_clean = (prtc_extra != 0U) ? prtc_extra : BT_PRTC_8E1;
-    (void)prtc_use;
     bt_priv_st.last_raw_len = 0U;
-    int rc = bt_usif3_uart_init_stock(prtc_clean);
+    int rc = bt_usif3_uart_init_stock(prtc_use);
     bt_usif3_dump_regs(&res->regs_after);
     if (rc != BT_OK) {
         res->rc = rc;

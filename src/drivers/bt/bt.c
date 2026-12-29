@@ -238,8 +238,10 @@ int bt_power_en(int on) {
 int bt_hw_power_on(void) {
     /* 0) Stock DoUIBTStart (0x4007CC48 -> sub_40155CD4(1) -> sub_4127D188(1)
      *    -> sub_401F3D88(9,1,1) -> sub_402073BC(0, 0x1C80)) enables shared
-     *    Wi-Fi/BT rail via SCU+0x804 before MAX8985 GPO2. */
-    wr32(BT_SCU_PWR_REG, BT_SCU_PWR_ON);
+     *    Wi-Fi/BT rail via SCU+0x804 bits[12:0] before MAX8985 GPO2. */
+    uint32_t pwr = rd32(BT_SCU_PWR_REG);
+    pwr = (pwr & ~BT_SCU_PWR_MASK) | BT_SCU_PWR_ON;
+    wr32(BT_SCU_PWR_REG, pwr);
     mmio_barrier();
 
     /* 1) Enable shared MAX8985 GPO2 rail (CODE sub_4007CC48 -> sub_4022F1FC(1, 1)). */
@@ -248,8 +250,8 @@ int bt_hw_power_on(void) {
         return rc;
     }
 
-    /* 2) Enable CLKOUT0 (32.768 kHz) and FSYS1 (26 MHz BT clock) in SCU+0x10B4
-     *    per CODE code_image1.bin sub_5E73DC. */
+    /* 2) Enable CLKOUT0 (32.768 kHz, div=0) and bit 24 (0x8000 enable) in
+     *    SCU+0x10B4 per CODE sub_40C213DC / sub_4018C0D8 / sub_40209C44. */
     uint32_t scu = rd32(BT_SCU_CLKOUT_REG);
     scu = (scu & ~BT_SCU_CLKOUT0_MUX_MASK) | BT_SCU_CLKOUT0_32K_EN | BT_SCU_FSYS1_EN;
     wr32(BT_SCU_CLKOUT_REG, scu);

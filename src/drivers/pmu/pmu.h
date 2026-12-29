@@ -1,12 +1,8 @@
 /*
- * pmu.h - MAX8985 PMIC/Charger (I2C 0x25) & PMB8815 12-bit ADC battery driver.
+ * pmu.h - MAX8985 PMIC/charger (I2C 0x25) and PMB8815 12-bit ADC battery driver.
  *
- * Cross-checked against stock CODE (uh:fsa9590.c "MAXCHARGER": sub_401CC118,
- * sub_401CC4EC, sub_40090454, sub_40090424; ADC polled reader sub_40051FD6;
- * Li-Ion OCV lookup sub_4011A1FC & table 0x6349DA30+16).
- *
- * Architecture rule (docs/ARCHITECTURE.md): zero cross-driver #includes.
- * Platform bus and battery-detect callbacks are injected via `struct pmu_ops`.
+ * Register flow matches stock MAXCHARGER (fsa9590.c) and the polled ADC/OCV
+ * routines. Platform bus and battery-detect callbacks come in via `pmu_ops`.
  */
 #ifndef CATFISHOS_PMU_H
 #define CATFISHOS_PMU_H

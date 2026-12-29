@@ -40,7 +40,7 @@
 #define PMU_ADC_GCR        (PMU_ADC_BASE + 0xE8U)
 
 #define PMU_ADC_SPIN_MAX   10000U
-#define PMU_VBAT_RING_SZ   4U
+#define PMU_VBAT_RING_SZ   16U /* match stock CODE sub_4011A0B4 (>> 4) */
 #define PMU_VBAT_MIN_MV    2500U
 #define PMU_VBAT_MAX_MV    4600U
 
@@ -325,8 +325,10 @@ void pmu_poll(void) {
                 s_state.ovp = 0U;
             }
             if ((intr & PMU_INT_EOC_MASK) != 0U) {
+                /* Match stock CODE sub_4007F0DC: explicitly disable charger
+                 * (0x0E = 0x2D) on EOC instead of leaving 0x3B latched. */
                 s_state.charge_full = 1U;
-                s_state.charging = 0U;
+                (void)pmu_charger_enable(0);
             }
         }
 
@@ -347,6 +349,13 @@ void pmu_poll(void) {
     pmu_sample_vbat();
     if (s_state.charge_full && !s_state.charging &&
         s_state.vbat_valid && s_state.battery_pct < 96U) {
+        /* Match stock CODE sub_4007EEC8: reset charger FSM (0x2D) before
+         * clearing charge_full so the next enable cleanly writes 0x3B. */
+        if (s_state.present && !s_state.user_disabled &&
+            s_state.battery_ok && !s_state.ovp &&
+            s_state.charger_type != (uint8_t)PMU_CHG_NONE) {
+            (void)pmu_charger_enable(0);
+        }
         s_state.charge_full = 0U;
     }
 }

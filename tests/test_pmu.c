@@ -182,21 +182,36 @@ static void test_safety_and_state_machine(void) {
     pmu_get_state(&st);
     assert(st.ovp == 0U && st.charging == 1U);
 
-    /* 4. EOC -> charge_full=1, stays off until detach/reattach */
+    /* 4. EOC -> disables 0x0E (0x2D), sets charge_full=1, stays off until
+     *    detach/reattach (at high VBAT) or recharge reset below 96%. */
     g_regs[0x03] = 0x04U; /* INT1 bit 2 EOC */
+    pmu_host_set_adc_mock(PMU_OK, 840U); /* 4199 mV (~99%) */
     pmu_poll();
     pmu_get_state(&st);
-    assert(st.charge_full == 1U && st.charging == 0U);
+    assert(st.charge_full == 1U && st.charging == 0U && g_regs[0x0E] == 0x2DU);
     pmu_poll();
     pmu_get_state(&st);
-    assert(st.charge_full == 1U && st.charging == 0U);
+    assert(st.charge_full == 1U && st.charging == 0U && g_regs[0x0E] == 0x2DU);
 
     g_regs[0x09] = 0x00U; /* Detach clears charge_full */
     pmu_poll();
     g_regs[0x09] = 0x01U; /* Reattach resumes */
     pmu_poll();
     pmu_get_state(&st);
-    assert(st.charge_full == 0U && st.charging == 1U);
+    assert(st.charge_full == 0U && st.charging == 1U && g_regs[0x0E] == 0x2FU);
+
+    /* 4b. Below 96% after EOC -> resets 0x0E=0x2D, clears charge_full, next
+     *     poll cleanly re-enables charging (0x2F) matching sub_4007EEC8. */
+    g_regs[0x03] = 0x04U; /* INT1 bit 2 EOC */
+    pmu_poll();
+    pmu_get_state(&st);
+    assert(st.charge_full == 1U && st.charging == 0U && g_regs[0x0E] == 0x2DU);
+    pmu_host_set_adc_mock(PMU_OK, 700U); /* 3499 mV -> drops 4-sample avg < 96% */
+    for (int i = 0; i < 8; i++) {
+        pmu_poll();
+    }
+    pmu_get_state(&st);
+    assert(st.charge_full == 0U && st.charging == 1U && g_regs[0x0E] == 0x2FU);
 
     /* 5. Explicit user disable stays off across polls until re-enabled */
     assert(pmu_set_user_charge(0) == PMU_OK);

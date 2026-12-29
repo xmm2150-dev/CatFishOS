@@ -867,15 +867,19 @@ int fmr_read_rssi(void) {
 
 int fmr_set_power(int on) {
     if (!on) {
-        if (s_fmr.powered) {
-#ifndef CATFISHOS_HOST_TEST
-            fmr_hw_power_off();
-#else
-            if (s_ops.set_audio_fm != NULL) (void)s_ops.set_audio_fm(0, s_fmr.speaker);
-#endif
+        if (!s_fmr.powered) {
+            return FMR_OK;
         }
+#ifndef CATFISHOS_HOST_TEST
+        fmr_hw_power_off();
+#else
+        if (s_ops.set_audio_fm != NULL) (void)s_ops.set_audio_fm(0, s_fmr.speaker);
+#endif
         s_fmr.powered = 0U;
         s_fmr.hw_tuned = 0U;
+        return FMR_OK;
+    }
+    if (s_fmr.powered) {
         return FMR_OK;
     }
     int rc = FMR_OK;

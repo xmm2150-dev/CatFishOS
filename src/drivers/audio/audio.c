@@ -409,6 +409,10 @@ int audio_pcm_tx_start(void) {
     memcpy(audio_priv_ctx.pcm_cfg_words, cfg, sizeof(cfg));
     memcpy(audio_priv_ctx.dbg.cmd58, cfg, sizeof(cfg));
     rc = audio_priv_dsp_send_cmd(DSP_CMD_PCM_CFG, cfg, 6U);
+    if (rc != AUDIO_OK) {
+        audio_priv_ctx.st.pcm_tx_active = 0U;
+        (void)audio_priv_dsp_apply_afe();
+    }
     return rc;
 }
 
@@ -437,6 +441,9 @@ uint32_t audio_pcm_tx_write(const int16_t *samples, uint32_t count) {
 int audio_play_chime(enum audio_chime_id preset) {
     if (!audio_priv_ctx.st.dsp_booted) {
         return AUDIO_ERR_STATE;
+    }
+    if (audio_priv_ctx.st.pcm_tx_active) {
+        (void)audio_pcm_tx_stop();
     }
     audio_priv_ctx.tx_head = 0U;
     audio_priv_ctx.tx_tail = 0U;
@@ -483,6 +490,10 @@ int audio_pcm_rx_start(enum audio_mic mic) {
         uint16_t ctrl2[3] = { 2U, 0U, 0U };
         memcpy(audio_priv_ctx.dbg.cmd59, ctrl2, sizeof(ctrl2));
         rc = audio_priv_dsp_send_cmd(DSP_CMD_PCM_CTRL, ctrl2, 3U);
+    }
+    if (rc != AUDIO_OK) {
+        audio_priv_ctx.st.pcm_rx_active = 0U;
+        (void)audio_priv_dsp_apply_afe();
     }
     return rc;
 }
@@ -636,10 +647,12 @@ void audio_get_state(struct audio_state *out) {
     if (out == NULL) {
         return;
     }
+    uint32_t flags = irq_save();
     *out = audio_priv_ctx.st;
     out->dsp_irqs = audio_priv_ctx.isr_dsp_irqs;
     out->tx_buffered = audio_priv_ring_count(audio_priv_ctx.tx_head, audio_priv_ctx.tx_tail, AUDIO_TX_RING_SAMPLES);
     out->rx_available = audio_priv_ring_count(audio_priv_ctx.rx_head, audio_priv_ctx.rx_tail, AUDIO_RX_RING_SAMPLES);
+    irq_restore(flags);
 }
 
 void audio_get_debug(struct audio_debug *out) {

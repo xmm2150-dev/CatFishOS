@@ -166,7 +166,7 @@ int audio_dsp_validate_image(const uint8_t *buf, uint32_t len,
             }
             return AUDIO_OK;
         }
-        if ((type != 0U && type != 1U) || cnt == 0U) {
+        if ((type != 0U && type != 1U) || cnt == 0U || cnt > 4091U) {
             return AUDIO_ERR_FORMAT;
         }
         uint32_t payload_bytes = (uint32_t)cnt * 2U;
@@ -425,10 +425,14 @@ void audio_priv_hw_clocks_enable(void) {
     c10b8 = (c10b8 & ~0x07000000U) | (2U << 24);
     wr32(SCU_CLK_10B8, c10b8);
 
-    /* Audio clk 4 (48 MHz) & clk 6 (52 MHz) */
+    /* Audio clk 4 (48 MHz) & clk 6 (52 MHz); preserve USIF3 (BT) clock
+     * in bits [21:16] if already configured (e.g. 0x13 = 26 MHz). */
+    uint32_t aflags = irq_save();
     uint32_t c10bc = rd32(SCU_CLK_10BC);
-    c10bc = (c10bc & ~0x003F003BU) | 0x000B000AU;
+    uint32_t usif3_clk = c10bc & 0x003F0000U;
+    c10bc = (c10bc & ~0x003F003BU) | ((usif3_clk != 0U) ? usif3_clk : 0x000B0000U) | 0x0000000AU;
     wr32(SCU_CLK_10BC, c10bc);
+    irq_restore(aflags);
 
     /* Dom 22 (cid 0x5f 104 MHz: [10:9]=2 = 0x400, NOT |= 0x400!), Dom 23 (cid 0x70 104/108 MHz:
      * [25:24]=1 if 0, CODE sub_4020B198), Dom 30 (cid 0x61: bit 23), plus clk 3 (bit 12) & clk 0x20 (bit 31) */

@@ -9,6 +9,8 @@
 
 #include <stddef.h>
 
+_Static_assert(SET_SOUND == UI_SET_PAGE_SOUND, "UI_SET_PAGE_SOUND mismatch");
+
 struct settings_cat {
     enum settings_page        page;
     const char               *title;
@@ -86,9 +88,9 @@ static int16_t set_cat_rel_y(int idx) {
 
 static uint16_t settings_sub_rows(enum settings_page p) {
     switch (p) {
-    case SET_DISPLAY:        return 7U;
+    case SET_DISPLAY:        return 6U;
     case SET_SOUND:          return 7U;
-    case SET_BATTERY:        return 2U;
+    case SET_BATTERY:        return 3U;
     case SET_WIFI:
     case SET_WIFI_ADV:
     case SET_WIFI_SAVED:     return settings_wifi_row_count(p);
@@ -96,7 +98,7 @@ static uint16_t settings_sub_rows(enum settings_page p) {
     case SET_INPUT:          return 1U;
     case SET_MEMORY:         return 3U;
     case SET_DATETIME:       return 3U;
-    case SET_ABOUT:          return 9U;
+    case SET_ABOUT:          return 20U;
     case SET_LICENSES:       return 5U;
     case SET_PHOTO_LICENSES: return (uint16_t)ui_srv_wallpaper_count();
     default:                 return (uint16_t)SET_MAIN_CAT_CNT;
@@ -297,22 +299,24 @@ static void settings_on_row_tap(void *user, int row) {
         } else if (row == 5) {
             ui_srv_open_wallpaper_picker();
             return;
-        } else if (row == 6) {
+        }
+    } else if (s_set_page == SET_BATTERY) {
+        if (row == 1) {
+            struct ui_sys_stats st;
+            ui_srv_get_stats(&st);
+            ui_srv_set_charging(st.chg_user_off ? 1 : 0);
+        } else if (row == 2) {
             struct ui_sys_stats st;
             ui_srv_get_stats(&st);
             ui_srv_set_dvfs_sched(st.dvfs_sched ? 0 : 1);
         }
-    } else if (s_set_page == SET_BATTERY && row == 1) {
-        struct ui_sys_stats st;
-        ui_srv_get_stats(&st);
-        ui_srv_set_charging(st.chg_user_off ? 1 : 0);
     } else if (s_set_page == SET_DATETIME && (row == 0 || row == 1)) {
         uint8_t wd = 0U;
         ui_srv_get_datetime(&s_ed_year, &s_ed_mon, &s_ed_day, &wd,
                             &s_ed_hh, &s_ed_mm, &s_ed_ss);
         s_dt_edit = (row == 0) ? 1U : 2U;
         s_dt_hot = -1;
-    } else if (s_set_page == SET_ABOUT && row == 4) {
+    } else if (s_set_page == SET_ABOUT && row == 15) {
         settings_open_page(SET_LICENSES, 1);
         return;
     } else if (s_set_page == SET_LICENSES && row == 4) {
@@ -490,7 +494,8 @@ static void settings_render_main(struct gfx_ctx *ctx, int16_t ox,
             ui_fmt_2d(sub, sizeof(sub), &pos, ss);
             break;
         default:
-            ui_fmt_str(sub, sizeof(sub), &pos, "CatFishOS 0.2 | GT-S5222");
+            ui_fmt_str(sub, sizeof(sub), &pos, "CatFishOS 0.2 | ");
+            ui_fmt_str(sub, sizeof(sub), &pos, ui_srv_device_model());
             break;
         }
         ui_draw_icon_row(ctx, ox, ry, SET_CAT_H, s_set_cats[i].icon,
@@ -833,9 +838,6 @@ static void settings_render_display(struct gfx_ctx *ctx, int16_t ox,
     ui_draw_list_row(ctx, list, ox, 5U, "Wallpaper",
                      ui_srv_wallpaper_name(ui_srv_get_wallpaper()),
                      ">", 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 6U, "CPU Frequency Scaling",
-                     st->dvfs_sched ? "Auto 26-208 MHz (Sched)" : "Fixed 208 MHz",
-                     st->dvfs_sched ? "AUTO" : "MAX", st->dvfs_sched, UI_ROW_TOGGLE, st->dvfs_sched);
 }
 
 static void settings_render_sound(struct gfx_ctx *ctx, int16_t ox,
@@ -912,6 +914,9 @@ static void settings_render_battery(struct gfx_ctx *ctx, int16_t ox,
                      : (st->chg_user_off ? "Paused by user" : "Charging enabled"),
                      NULL, st->charging, UI_ROW_TOGGLE,
                      (st->charger_type != 0U && !st->chg_user_off) ? 1 : 0);
+    ui_draw_list_row(ctx, list, ox, 2U, "CPU Frequency Scaling",
+                     st->dvfs_sched ? "Auto 26-208 MHz (Sched)" : "Fixed 208 MHz",
+                     st->dvfs_sched ? "AUTO" : "MAX", st->dvfs_sched, UI_ROW_TOGGLE, st->dvfs_sched);
 
     settings_render_battery_chart(ctx, ox, st);
 }
@@ -993,38 +998,94 @@ static void settings_render_datetime(struct gfx_ctx *ctx, int16_t ox,
     ui_draw_list_row(ctx, list, ox, 2U, "System Uptime", l0, NULL, 0, UI_ROW_PLAIN, 0);
 }
 
+static const char *dev_field_or_na(const char *s) {
+    return (s != NULL && s[0] != '\0') ? s : "Unavailable";
+}
+
+static void fmt_hex16(char *dst, size_t cap, size_t *pos, uint16_t v) {
+    static const char k_hex[] = "0123456789ABCDEF";
+    ui_fmt_ch(dst, cap, pos, k_hex[(v >> 12) & 0x0FU]);
+    ui_fmt_ch(dst, cap, pos, k_hex[(v >> 8) & 0x0FU]);
+    ui_fmt_ch(dst, cap, pos, k_hex[(v >> 4) & 0x0FU]);
+    ui_fmt_ch(dst, cap, pos, k_hex[v & 0x0FU]);
+}
+
 static void settings_render_about(struct gfx_ctx *ctx, int16_t ox,
                                   const struct ui_list_state *list,
                                   const struct ui_sys_stats *st) {
     struct ui_thread_snap th[UI_THREAD_MAX_SNAP];
     uint32_t nth = ui_srv_get_threads(th, UI_THREAD_MAX_SNAP);
     struct ui_build_info bi;
-    char l0[48], cpu_line[40];
+    struct ui_device_info di;
+    char l0[48], cpu_line[40], nand_line[48];
     size_t pos = 0U;
 
     ui_srv_get_build_info(&bi);
+    ui_srv_get_device_info(&di);
     ui_fmt_str(cpu_line, sizeof(cpu_line), &pos, "ARM1176JZF-S (");
     ui_fmt_u32(cpu_line, sizeof(cpu_line), &pos, st->cpu_mhz);
     ui_fmt_str(cpu_line, sizeof(cpu_line), &pos, " MHz)");
+
+    pos = 0U;
+    if (di.nand_part[0] != '\0') {
+        ui_fmt_str(nand_line, sizeof(nand_line), &pos, di.nand_part);
+    }
+    if (di.has_onenand_ids) {
+        if (pos > 0U) {
+            ui_fmt_str(nand_line, sizeof(nand_line), &pos, " (");
+        }
+        fmt_hex16(nand_line, sizeof(nand_line), &pos, di.onenand_manuf_id);
+        ui_fmt_ch(nand_line, sizeof(nand_line), &pos, ':');
+        fmt_hex16(nand_line, sizeof(nand_line), &pos, di.onenand_dev_id);
+        if (di.nand_part[0] != '\0') {
+            ui_fmt_ch(nand_line, sizeof(nand_line), &pos, ')');
+        }
+    }
+    if (pos == 0U) {
+        ui_fmt_str(nand_line, sizeof(nand_line), &pos, "Unavailable");
+    }
+
     ui_draw_list_row(ctx, list, ox, 0U, "OS Version",
                      "CatFishOS 0.2", NULL, 1, UI_ROW_PLAIN, 0);
     ui_draw_list_row(ctx, list, ox, 1U, "Model",
-                     "Samsung GT-S5222", NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 2U, "Processor",
+                     dev_field_or_na(di.model), NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 2U, "Product Code",
+                     dev_field_or_na(di.product_code), NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 3U, "IMEI (SIM 1)",
+                     dev_field_or_na(di.imei1), NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 4U, "IMEI (SIM 2)",
+                     dev_field_or_na(di.imei2), NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 5U, "Serial Number",
+                     dev_field_or_na(di.serial_no), NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 6U, "CSC / Region",
+                     dev_field_or_na(di.csc), NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 7U, "Manufacture Date",
+                     dev_field_or_na(di.mfg_date), NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 8U, "Factory Firmware",
+                     dev_field_or_na(di.stock_fw), NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 9U, "Board Revision",
+                     dev_field_or_na(di.board_rev), NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 10U, "OneNAND Chip",
+                     nand_line, NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 11U, "Flash Serial",
+                     dev_field_or_na(di.flash_serial), NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 12U, "Baseband HW ID",
+                     dev_field_or_na(di.bb_hwid), NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 13U, "Processor",
                      cpu_line, NULL, 0, UI_ROW_PLAIN, 0);
     pos = 0U;
     ui_fmt_u32(l0, sizeof(l0), &pos, nth);
     ui_fmt_str(l0, sizeof(l0), &pos, " active threads");
-    ui_draw_list_row(ctx, list, ox, 3U, "Kernel Scheduler", l0, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 4U, "Open Source Licenses",
+    ui_draw_list_row(ctx, list, ox, 14U, "Kernel Scheduler", l0, NULL, 0, UI_ROW_PLAIN, 0);
+    ui_draw_list_row(ctx, list, ox, 15U, "Open Source Licenses",
                      "GPLv3, Apache 2.0, CC0", ">", 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 5U, "Build Type",
+    ui_draw_list_row(ctx, list, ox, 16U, "Build Type",
                      bi.build_type, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 6U, "Build Timestamp",
+    ui_draw_list_row(ctx, list, ox, 17U, "Build Timestamp",
                      bi.build_datetime, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 7U, "Compiler",
+    ui_draw_list_row(ctx, list, ox, 18U, "Compiler",
                      bi.compiler, NULL, 0, UI_ROW_PLAIN, 0);
-    ui_draw_list_row(ctx, list, ox, 8U, "Optimization Flags",
+    ui_draw_list_row(ctx, list, ox, 19U, "Optimization Flags",
                      bi.opt_flags, NULL, 0, UI_ROW_PLAIN, 0);
 }
 

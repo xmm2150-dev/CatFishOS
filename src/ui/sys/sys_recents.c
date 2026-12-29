@@ -61,7 +61,7 @@ static void recents_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     int16_t view_y0 = (int16_t)(REC_Y0 + oy);
     gfx_set_clip(ctx, ox, view_y0, UI_W, UI_H);
     if (ox == 0 && oy == 0) {
-        ui_draw_wallpaper_band(UI_STATUSBAR_H, UI_H);
+        ui_draw_wallpaper_band_to(ctx, UI_STATUSBAR_H, UI_H);
     }
     gfx_fill_grad_v_a4(ctx, ox, view_y0, UI_W, (int16_t)(UI_H - REC_Y0),
                        GFX_RGB(0, 0, 0), 13, 11);

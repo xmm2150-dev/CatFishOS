@@ -12,7 +12,7 @@
 
 #include <stddef.h>
 
-#define LOCK_TAB_CY      256
+#define LOCK_TAB_CY      244
 #define LOCK_TAB_R       24
 #define LOCK_KNOB_R      18
 #define LOCK_LEFT_CX     36
@@ -65,7 +65,7 @@ static void lock_draw_tab_pill(struct gfx_ctx *ctx, int16_t knob_cx, int is_left
 static void lock_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     (void)ox;
     (void)oy;
-    ui_draw_wallpaper_band(UI_STATUSBAR_H, UI_H);
+    ui_draw_wallpaper_band_to(ctx, UI_STATUSBAR_H, UI_H);
     gfx_fill_rect_a4(ctx, 0, UI_STATUSBAR_H, UI_W, (int16_t)(UI_H - UI_STATUSBAR_H),
                      GFX_RGB(0x04, 0x05, 0x08), 4);
 
@@ -84,24 +84,24 @@ static void lock_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     ui_fmt_2d(hm, sizeof(hm), &pos, hh);
     ui_fmt_ch(hm, sizeof(hm), &pos, ':');
     ui_fmt_2d(hm, sizeof(hm), &pos, mm);
-    gfx_draw_text_shadow(ctx, 16, 52, &g_font_ui_xl, hm,
-                         GFX_RGB(0xFF, 0xFF, 0xFF), GFX_RGB(0, 0, 0));
+    gfx_draw_text_2x_shadow(ctx, 16, 46, &g_font_ui_xl, hm,
+                            GFX_RGB(0xFF, 0xFF, 0xFF), GFX_RGB(0, 0, 0));
 
-    int16_t hmw = gfx_measure_text(&g_font_ui_xl, hm);
+    int16_t hmw = (int16_t)(gfx_measure_text(&g_font_ui_xl, hm) * 2);
     char sb[6];
     pos = 0U;
     ui_fmt_ch(sb, sizeof(sb), &pos, ':');
     ui_fmt_2d(sb, sizeof(sb), &pos, ss);
-    gfx_draw_text_shadow(ctx, (int16_t)(16 + hmw + 5), 62, &g_font_ui_sm,
-                         sb, GFX_RGB(0xDD, 0xDD, 0xDD), GFX_RGB(0, 0, 0));
+    gfx_draw_text_shadow(ctx, (int16_t)(16 + hmw + 8), 75, &g_font_ui_md,
+                         sb, GFX_RGB(0xDD, 0xE2, 0xE8), GFX_RGB(0, 0, 0));
 
     char dbuf[28];
     ui_srv_fmt_date(dbuf, sizeof(dbuf), yr, mo, dy, wd);
-    gfx_draw_text_shadow(ctx, 18, 84, &g_font_ui_md, dbuf,
+    gfx_draw_text_shadow(ctx, 18, 102, &g_font_ui_md, dbuf,
                          GFX_RGB(0xF2, 0xF2, 0xF2), GFX_RGB(0, 0, 0));
 
-    gfx_draw_text_shadow(ctx, 18, 102, &g_font_ui_sm, "GT-S5222",
-                         GFX_RGB(0xB8, 0xBE, 0xC6), GFX_RGB(0, 0, 0));
+    gfx_draw_text_shadow(ctx, 18, 122, &g_font_ui_sm, ui_srv_device_model(),
+                         GFX_RGB(0xC2, 0xC8, 0xD0), GFX_RGB(0, 0, 0));
 
     struct ui_sys_stats st;
     ui_srv_get_stats(&st);
@@ -114,7 +114,12 @@ static void lock_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     } else if (st.charging) {
         ui_fmt_str(sbuf, sizeof(sbuf), &pos, "Charging");
     } else if (st.charge_full) {
-        ui_fmt_str(sbuf, sizeof(sbuf), &pos, "Charged (100%)");
+        ui_fmt_str(sbuf, sizeof(sbuf), &pos, "Charged");
+        if (st.battery_valid) {
+            ui_fmt_str(sbuf, sizeof(sbuf), &pos, " (");
+            ui_fmt_u32(sbuf, sizeof(sbuf), &pos, st.battery_pct);
+            ui_fmt_str(sbuf, sizeof(sbuf), &pos, "%)");
+        }
     } else if (st.battery_valid) {
         ui_fmt_str(sbuf, sizeof(sbuf), &pos, "Battery (");
         ui_fmt_u32(sbuf, sizeof(sbuf), &pos, st.battery_pct);
@@ -122,8 +127,11 @@ static void lock_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     } else {
         ui_fmt_str(sbuf, sizeof(sbuf), &pos, st.battery_ok ? "Battery --%" : "No Battery");
     }
-    gfx_draw_text_shadow(ctx, 18, 120, &g_font_ui_md, sbuf,
-                         GFX_RGB(0xD8, 0xD8, 0xD8), GFX_RGB(0, 0, 0));
+    uint16_t scol = st.charging ? ui_theme_cur()->accent
+                  : ((st.battery_valid && st.battery_pct <= 15U) ? GFX_RGB(0xE0, 0x40, 0x30)
+                                                                 : GFX_RGB(0xE0, 0xE4, 0xE8));
+    ui_draw_centered_text(ctx, UI_W / 2, 290, &g_font_ui_md, sbuf,
+                          scol, GFX_RGB(0, 0, 0));
 
     /* AOSP 2.3 Gingerbread dual SlidingTabs */
     uint16_t unlock_col = (ui_theme_id_cur() == UI_THEME_HOLO)

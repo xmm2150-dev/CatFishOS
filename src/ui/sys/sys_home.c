@@ -12,6 +12,7 @@
 #define UI_HOME_MAX_ITEMS  48U
 #define UI_HOME_MAX_WIDGS  16U
 #define HOME_HOLD_MS       420U
+#define HOME_SNAP_MS       190U
 
 enum home_item_kind {
     HITEM_APP = 0,
@@ -52,6 +53,20 @@ static uint8_t          s_page_count = 2U;
 static uint8_t          s_cur_page;
 static int16_t          s_pan_x;
 static int16_t          s_pan_tgt;
+static uint8_t          s_pan_anim_active;
+static int16_t          s_pan_anim_from;
+static uint32_t         s_pan_anim_start_ms;
+
+static void home_start_pan_anim(int16_t tgt) {
+    s_pan_anim_from = s_pan_x;
+    s_pan_tgt = tgt;
+    if (s_pan_x != tgt) {
+        s_pan_anim_start_ms = ui_srv_uptime_ms();
+        s_pan_anim_active = 1U;
+    } else {
+        s_pan_anim_active = 0U;
+    }
+}
 
 static enum home_mode   s_mode = HMODE_NORMAL;
 static int16_t          s_selected_idx = -1;
@@ -201,6 +216,7 @@ static int place_item_auto(enum home_item_kind kind, const struct ui_app_manifes
             s_cur_page = p;
             s_pan_tgt = (int16_t)(-(int16_t)p * UI_W);
             s_pan_x = s_pan_tgt;
+            s_pan_anim_active = 0U;
             return add_item(p, c, r, cols, rows, kind, app, widget);
         }
     }
@@ -209,6 +225,7 @@ static int place_item_auto(enum home_item_kind kind, const struct ui_app_manifes
         s_cur_page = np;
         s_pan_tgt = (int16_t)(-(int16_t)np * UI_W);
         s_pan_x = s_pan_tgt;
+        s_pan_anim_active = 0U;
         if (grid_find_free(np, cols, rows, &c, &r)) {
             return add_item(np, c, r, cols, rows, kind, app, widget);
         }
@@ -267,6 +284,7 @@ static void home_on_reset(void) {
     s_cur_page = 0U;
     s_pan_x = 0;
     s_pan_tgt = 0;
+    s_pan_anim_active = 0U;
     s_mode = HMODE_NORMAL;
     s_selected_idx = -1;
     s_dock_hot = -1;
@@ -320,6 +338,7 @@ static void home_on_enter(void) {
     }
     s_pan_tgt = (int16_t)(-(int16_t)s_cur_page * UI_W);
     s_pan_x = s_pan_tgt;
+    s_pan_anim_active = 0U;
     if (s_mode != HMODE_EDIT_ITEM) {
         s_mode = HMODE_NORMAL;
         s_selected_idx = -1;
@@ -671,7 +690,7 @@ static void home_on_render(struct gfx_ctx *ctx, int16_t ox, int16_t oy) {
     (void)oy;
     const struct ui_theme *t = ui_theme_cur();
     gfx_set_clip(ctx, ox, UI_STATUSBAR_H, UI_W, UI_H);
-    ui_draw_wallpaper_band(UI_STATUSBAR_H, UI_H);
+    ui_draw_wallpaper_band_to(ctx, UI_STATUSBAR_H, UI_H);
 
     render_home_items(ctx, ox);
 
@@ -775,6 +794,7 @@ static void update_drag_target(int16_t x, int16_t y) {
             s_cur_page--;
             s_pan_tgt = (int16_t)(-(int16_t)s_cur_page * UI_W);
             s_pan_x = s_pan_tgt;
+            s_pan_anim_active = 0U;
             s_edge_hover_ms = now;
         }
     } else if (x >= UI_W - 14 && (s_cur_page + 1U < s_page_count || s_page_count < UI_HOME_MAX_PAGES)) {
@@ -787,6 +807,7 @@ static void update_drag_target(int16_t x, int16_t y) {
             s_cur_page++;
             s_pan_tgt = (int16_t)(-(int16_t)s_cur_page * UI_W);
             s_pan_x = s_pan_tgt;
+            s_pan_anim_active = 0U;
             s_edge_hover_ms = now;
         }
     } else {
@@ -1012,6 +1033,7 @@ static int modal_on_input(const struct ipc_msg *msg) {
                     s_cur_page = s_page_count++;
                     s_pan_tgt = (int16_t)(-(int16_t)s_cur_page * UI_W);
                     s_pan_x = s_pan_tgt;
+                    s_pan_anim_active = 0U;
                     ui_show_toast("Screen added");
                 }
                 ui_request_render();
@@ -1045,11 +1067,13 @@ static int modal_on_input(const struct ipc_msg *msg) {
                         }
                         s_pan_tgt = (int16_t)(-(int16_t)s_cur_page * UI_W);
                         s_pan_x = s_pan_tgt;
+                        s_pan_anim_active = 0U;
                         ui_show_toast("Screen removed");
                     } else {
                         s_cur_page = p;
                         s_pan_tgt = (int16_t)(-(int16_t)p * UI_W);
                         s_pan_x = s_pan_tgt;
+                        s_pan_anim_active = 0U;
                         s_mode = HMODE_NORMAL;
                     }
                     ui_request_render();
@@ -1088,6 +1112,7 @@ static int home_on_input(const struct ipc_msg *msg) {
         s_down_x = x;
         s_down_y = y;
         s_start_pan_x = s_pan_x;
+        s_pan_anim_active = 0U;
 
         if (s_mode == HMODE_EDIT_ITEM && s_selected_idx >= 0 &&
             s_items[s_selected_idx].used) {
@@ -1236,6 +1261,7 @@ static int home_on_input(const struct ipc_msg *msg) {
                         s_cur_page = s_items[s_selected_idx].page;
                         s_pan_tgt = (int16_t)(-(int16_t)s_cur_page * UI_W);
                         s_pan_x = s_pan_tgt;
+                        s_pan_anim_active = 0U;
                     }
                     s_mode = HMODE_EDIT_ITEM;
                 }
@@ -1257,6 +1283,7 @@ static int home_on_input(const struct ipc_msg *msg) {
                     s_cur_page = (uint8_t)(s_page_count - 1U);
                     s_pan_tgt = (int16_t)(-(int16_t)s_cur_page * UI_W);
                     s_pan_x = s_pan_tgt;
+                    s_pan_anim_active = 0U;
                 }
             } else {
                 s_mode = HMODE_NORMAL;
@@ -1274,9 +1301,9 @@ static int home_on_input(const struct ipc_msg *msg) {
 
         if (was_pan) {
             int16_t dx = (int16_t)(x - s_down_x);
-            if (dx < -40 && s_cur_page + 1U < s_page_count) {
+            if (dx < -32 && s_cur_page + 1U < s_page_count) {
                 s_cur_page++;
-            } else if (dx > 40 && s_cur_page > 0U) {
+            } else if (dx > 32 && s_cur_page > 0U) {
                 s_cur_page--;
             } else {
                 int32_t nearest = (-s_pan_x + UI_W / 2) / UI_W;
@@ -1288,7 +1315,7 @@ static int home_on_input(const struct ipc_msg *msg) {
                 }
                 s_cur_page = (uint8_t)nearest;
             }
-            s_pan_tgt = (int16_t)(-(int16_t)s_cur_page * UI_W);
+            home_start_pan_anim((int16_t)(-(int16_t)s_cur_page * UI_W));
             ui_request_anim();
             return 1;
         }
@@ -1378,10 +1405,24 @@ static int home_on_anim(uint32_t now_ms) {
             more = 1;
         }
     }
-    if (!s_panning && s_pan_x != s_pan_tgt) {
-        s_pan_x = ui_spring_step(s_pan_x, s_pan_tgt, 4);
+    if (!s_panning && (s_pan_anim_active || s_pan_x != s_pan_tgt)) {
+        if (!s_pan_anim_active) {
+            home_start_pan_anim(s_pan_tgt);
+        }
+        uint32_t el = now_ms - s_pan_anim_start_ms;
+        uint32_t p = (el >= HOME_SNAP_MS) ? 256U : ((el * 256U) / HOME_SNAP_MS);
+        uint32_t eq = ui_ease_out_q8(p);
+        int32_t diff = (int32_t)s_pan_tgt - (int32_t)s_pan_anim_from;
+        int32_t step = (diff >= 0)
+                     ? (((diff * (int32_t)eq) + 128) >> 8)
+                     : -((((-diff) * (int32_t)eq) + 128) >> 8);
+        s_pan_x = (int16_t)(s_pan_anim_from + step);
+        if (p >= 256U || s_pan_x == s_pan_tgt) {
+            s_pan_x = s_pan_tgt;
+            s_pan_anim_active = 0U;
+        }
         ui_request_render();
-        if (s_pan_x != s_pan_tgt) {
+        if (s_pan_anim_active || s_pan_x != s_pan_tgt) {
             more = 1;
         }
     }
@@ -1404,7 +1445,7 @@ static void home_on_command(int cmd, int arg) {
         }
         if (s_cur_page != 0U || s_pan_tgt != 0) {
             s_cur_page = 0U;
-            s_pan_tgt = 0;
+            home_start_pan_anim(0);
             ui_request_anim();
         }
     }

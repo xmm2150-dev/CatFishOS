@@ -296,30 +296,48 @@ static void clock_w_analog_render(struct gfx_ctx *ctx, const struct ui_rect *r,
         }
         ui_draw_analog_dial(ctx, cx, cy, rad);
 
-        uint32_t hh = 0U, mm = 0U, ss = 0U;
-        ui_srv_get_hms(&hh, &mm, &ss, NULL);
+        uint16_t yr = 2026U;
+        uint8_t mo = 12U, dy = 16U, wd = 3U, bh = 0U, bm = 0U, bs = 0U;
+        ui_srv_get_datetime(&yr, &mo, &dy, &wd, &bh, &bm, &bs);
+        uint32_t hh = bh, mm = bm, ss = bs;
         char hm[10];
         size_t pos = 0U;
         ui_fmt_2d(hm, sizeof(hm), &pos, hh);
         ui_fmt_ch(hm, sizeof(hm), &pos, ':');
         ui_fmt_2d(hm, sizeof(hm), &pos, mm);
-        int16_t tx = (int16_t)(cx + rad + 12);
-        gfx_draw_text_shadow(ctx, tx, (int16_t)(cy - 14), &g_font_ui_xl, hm,
-                             t->text_pri, GFX_RGB(0, 0, 0));
+        int16_t tx = (int16_t)(cx + rad + 10);
+        int16_t pw = (int16_t)(r->x + r->w - tx - 4);
+        if (pw > 20) {
+            gfx_fill_round_rect(ctx, (int16_t)(tx - 6), (int16_t)(cy - 23),
+                                (int16_t)(pw + 6), 47, 6,
+                                GFX_RGB(0x0A, 0x0C, 0x10), 9U);
+        }
+        gfx_draw_text_shadow(ctx, tx, (int16_t)(cy - 17), &g_font_ui_xl, hm,
+                             GFX_RGB(0xFF, 0xFF, 0xFF), GFX_RGB(0, 0, 0));
         if (rows >= 2U) {
-            char sub[16];
+            char sub[24];
             pos = 0U;
             if (s_sw_running || s_sw_accum_ms > 0U) {
                 ui_fmt_str(sub, sizeof(sub), &pos, "SW ");
                 format_sw_ms(&sub[pos], sizeof(sub) - pos, sw_elapsed_ms());
             } else {
-                ui_fmt_str(sub, sizeof(sub), &pos, "SEC :");
+                static const char *const k_wd[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
+                static const char *const k_mn[12] = {
+                    "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                    "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
+                };
+                ui_fmt_str(sub, sizeof(sub), &pos, k_wd[(wd < 7U) ? wd : 0U]);
+                ui_fmt_ch(sub, sizeof(sub), &pos, ' ');
+                ui_fmt_str(sub, sizeof(sub), &pos, k_mn[(mo >= 1U && mo <= 12U) ? (mo - 1U) : 0U]);
+                ui_fmt_ch(sub, sizeof(sub), &pos, ' ');
+                ui_fmt_u32(sub, sizeof(sub), &pos, dy);
+                ui_fmt_str(sub, sizeof(sub), &pos, "  :");
                 ui_fmt_2d(sub, sizeof(sub), &pos, ss);
             }
-            gfx_draw_text_clipped(ctx, tx, (int16_t)(cy + 12),
-                                  (int16_t)(r->x + r->w - tx - 4),
-                                  &g_font_ui_sm, sub,
-                                  s_sw_running ? t->accent : t->text_sec);
+            gfx_draw_text_shadow(ctx, tx, (int16_t)(cy + 8),
+                                 &g_font_ui_sm, sub,
+                                 s_sw_running ? t->accent : GFX_RGB(0xD8, 0xE0, 0xE8),
+                                 GFX_RGB(0, 0, 0));
         }
     } else {
         int16_t cr = (int16_t)((min_dim - 22) / 2);

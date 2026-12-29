@@ -260,9 +260,16 @@ void ui_draw_slider_bar_min(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t w
         gfx_fill_rect(ctx, x, (int16_t)(y + 7), fill, 2, t->accent);
     }
     int16_t kx = (int16_t)(x + fill);
-    gfx_fill_circle_soft(ctx, kx, (int16_t)(y + 8), 10, t->accent, 5);
-    gfx_fill_circle(ctx, kx, (int16_t)(y + 8), 5, t->accent);
-    gfx_fill_circle(ctx, kx, (int16_t)(y + 8), 2, GFX_RGB(0xFF, 0xFF, 0xFF));
+    if (ui_theme_id_cur() == UI_THEME_HOLO) {
+        gfx_blit_rgb565_a4(ctx,
+                           (int16_t)(kx - (int16_t)(g_ic_holo_scrubber.w / 2)),
+                           (int16_t)(y + 8 - (int16_t)(g_ic_holo_scrubber.h / 2)),
+                           &g_ic_holo_scrubber);
+    } else {
+        gfx_fill_circle_soft(ctx, kx, (int16_t)(y + 8), 10, t->accent, 5);
+        gfx_fill_circle(ctx, kx, (int16_t)(y + 8), 5, t->accent);
+        gfx_fill_circle(ctx, kx, (int16_t)(y + 8), 2, GFX_RGB(0xFF, 0xFF, 0xFF));
+    }
 }
 
 void ui_draw_slider_bar(struct gfx_ctx *ctx, int16_t x, int16_t y, int16_t w, uint8_t val_pct) {
@@ -291,45 +298,36 @@ uint8_t ui_slider_pct_from_x(int16_t x, int16_t bx, int16_t bw) {
 }
 
 void ui_draw_analog_dial(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int16_t r) {
-    const struct ui_theme *t = ui_theme_cur();
     uint32_t hh = 0U, mm = 0U, ss = 0U;
     ui_srv_get_hms(&hh, &mm, &ss, NULL);
 
-    gfx_fill_circle_soft(ctx, cx, cy, (int16_t)(r + 2), GFX_RGB(0x06, 0x08, 0x0E), 9);
-
-    for (uint32_t h = 0U; h < 12U; h++) {
-        int16_t vx = 0, vy = 0;
-        ui_step_vec_q8(h * 5U, &vx, &vy);
-        int16_t mx = (int16_t)(cx + ui_scale_q8((int16_t)(r - 5), vx));
-        int16_t my = (int16_t)(cy + ui_scale_q8((int16_t)(r - 5), vy));
-        if ((h % 3U) == 0U) {
-            gfx_fill_circle(ctx, mx, my, 2, t->text_pri);
-        } else {
-            gfx_fill_rect(ctx, mx, my, 2, 2, t->text_sec);
-        }
+    int16_t d = (int16_t)(r * 2);
+    if (d == (int16_t)g_ic_aosp_clock_dial.w) {
+        gfx_blit_la4(ctx, (int16_t)(cx - r), (int16_t)(cy - r), &g_ic_aosp_clock_dial);
+    } else {
+        gfx_blit_la4_scaled(ctx, (int16_t)(cx - r), (int16_t)(cy - r), d, d,
+                            &g_ic_aosp_clock_dial);
     }
+    uint16_t inv_scale_q8 = (uint16_t)(((uint32_t)g_ic_aosp_clock_dial.w << 8) /
+                                       (uint32_t)((d > 0) ? d : 1));
 
+    /* Authentic AOSP 4.0.4 hour & minute hands rotated around exact pivot. */
     int16_t vx = 0, vy = 0;
     uint32_t h12 = (hh % 12U) * 5U + (mm / 12U);
     ui_step_vec_q8(h12, &vx, &vy);
-    gfx_draw_line(ctx, cx, cy,
-                  (int16_t)(cx + ui_scale_q8((int16_t)(r * 54 / 100), vx)),
-                  (int16_t)(cy + ui_scale_q8((int16_t)(r * 54 / 100), vy)),
-                  t->text_pri, 2);
+    gfx_blit_la4_rot_q8(ctx, cx, cy, vx, vy, inv_scale_q8, &g_ic_aosp_clock_hour);
 
     ui_step_vec_q8(mm, &vx, &vy);
-    gfx_draw_line(ctx, cx, cy,
-                  (int16_t)(cx + ui_scale_q8((int16_t)(r * 78 / 100), vx)),
-                  (int16_t)(cy + ui_scale_q8((int16_t)(r * 78 / 100), vy)),
-                  t->text_pri, 2);
+    gfx_blit_la4_rot_q8(ctx, cx, cy, vx, vy, inv_scale_q8, &g_ic_aosp_clock_min);
 
+    /* Subtle live second hand in theme accent + tiny center pin. */
     ui_step_vec_q8(ss, &vx, &vy);
-    gfx_draw_line(ctx, cx, cy,
-                  (int16_t)(cx + ui_scale_q8((int16_t)(r * 86 / 100), vx)),
-                  (int16_t)(cy + ui_scale_q8((int16_t)(r * 86 / 100), vy)),
-                  t->accent, 1);
-
-    gfx_fill_circle(ctx, cx, cy, 3, t->accent);
+    int16_t x0 = (int16_t)(cx - ui_scale_q8((int16_t)(r * 16 / 100), vx));
+    int16_t y0 = (int16_t)(cy - ui_scale_q8((int16_t)(r * 16 / 100), vy));
+    int16_t x1 = (int16_t)(cx + ui_scale_q8((int16_t)(r * 80 / 100), vx));
+    int16_t y1 = (int16_t)(cy + ui_scale_q8((int16_t)(r * 80 / 100), vy));
+    gfx_draw_line(ctx, x0, y0, x1, y1, ui_theme_cur()->accent, 1);
+    gfx_fill_circle(ctx, cx, cy, 2, ui_theme_cur()->accent);
 }
 
 void ui_draw_analog_clock(struct gfx_ctx *ctx, int16_t cx, int16_t cy, int16_t r) {

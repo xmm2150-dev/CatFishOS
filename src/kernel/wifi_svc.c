@@ -32,7 +32,9 @@ enum wifi_svc_op {
     WIFI_SVC_OP_PING       = 7U,
     WIFI_SVC_OP_DNS        = 8U,
     WIFI_SVC_OP_HTTP       = 9U,
-    WIFI_SVC_OP_PM_SYNC    = 10U
+    WIFI_SVC_OP_PM_SYNC    = 10U,
+    WIFI_SVC_OP_PING6      = 11U,
+    WIFI_SVC_OP_DNS6       = 12U
 };
 
 struct wifi_saved_cred {
@@ -374,20 +376,26 @@ static void svc_do_dhcp(uint32_t timeout_ms) {
     }
 }
 
-static int svc_resolve_host(const char *host, uint32_t *out_ip, uint32_t timeout_ms) {
-    if (net_parse_ip4(host, out_ip) == NET_OK) {
+static int svc_resolve_host(const char *host, int prefer_ip6,
+                            struct net_ip_addr *out_addr, uint32_t timeout_ms) {
+    struct net_ip_addr lit;
+    if (net_parse_addr(host, &lit) == NET_OK) {
+        if ((prefer_ip6 == 0 && lit.is_ip6) || (prefer_ip6 == 1 && !lit.is_ip6)) {
+            return NET_ERR_INVAL;
+        }
+        *out_addr = lit;
         return NET_OK;
     }
     svc_net_active_begin();
     uint32_t start = uptime_ms();
-    int rc = net_dns_start(host, start);
+    int rc = net_dns_start_family(host, prefer_ip6, start);
     if (rc != NET_OK) {
         svc_net_active_end();
         return rc;
     }
     uint32_t fast = WIFI_SVC_FAST_POLL_ITERS;
     while ((uint32_t)(uptime_ms() - start) < timeout_ms) {
-        int pr = net_dns_poll(out_ip);
+        int pr = net_dns_poll_addr(out_addr);
         if (pr == 1) {
             svc_net_active_end();
             return NET_OK;
@@ -402,29 +410,29 @@ static int svc_resolve_host(const char *host, uint32_t *out_ip, uint32_t timeout
     return NET_ERR_TIMEOUT;
 }
 
-static void svc_do_dns(const char *host) {
-    uint32_t ip = 0U;
-    int rc = svc_resolve_host(host, &ip, 4000U);
+static void svc_do_dns(const char *host, int prefer_ip6) {
+    struct net_ip_addr addr;
+    int rc = svc_resolve_host(host, prefer_ip6, &addr, 4000U);
     if (rc == NET_OK) {
-        char sip[16];
-        net_fmt_ip4(ip, sip, sizeof(sip));
-        klogf("[NET] dns %s -> %s\n", host, sip);
+        char saddr[NET_IP6_STR_MAX];
+        net_fmt_addr(&addr, saddr, sizeof(saddr));
+        klogf("[NET] dns%s %s -> %s\n", addr.is_ip6 ? "6" : "", host, saddr);
     } else {
-        klogf("[NET] dns %s failed rc=%d\n", host, rc);
+        klogf("[NET] dns%s %s failed rc=%d\n", (prefer_ip6 == 1) ? "6" : "", host, rc);
     }
 }
 
-static void svc_do_ping(const char *host, uint32_t count) {
+static void svc_do_ping(const char *host, uint32_t count, int prefer_ip6) {
     svc_net_active_begin();
-    uint32_t dst_ip = 0U;
-    int rc = svc_resolve_host(host, &dst_ip, 4000U);
+    struct net_ip_addr dst;
+    int rc = svc_resolve_host(host, prefer_ip6, &dst, 4000U);
     if (rc != NET_OK) {
         svc_net_active_end();
-        klogf("[NET] ping %s resolve failed rc=%d\n", host, rc);
+        klogf("[NET] ping%s %s resolve failed rc=%d\n", (prefer_ip6 == 1) ? "6" : "", host, rc);
         return;
     }
-    char sip[16];
-    net_fmt_ip4(dst_ip, sip, sizeof(sip));
+    char sip[NET_IP6_STR_MAX];
+    net_fmt_addr(&dst, sip, sizeof(sip));
     if (count == 0U) {
         count = 4U;
     } else if (count > 10U) {
@@ -435,9 +443,11 @@ static void svc_do_ping(const char *host, uint32_t count) {
     uint32_t rtt_sum = 0U;
     for (uint32_t seq = 1U; seq <= count; seq++) {
         uint32_t start = uptime_ms();
-        rc = net_ping_start(dst_ip, (uint16_t)seq, start);
+        rc = dst.is_ip6
+                 ? net_ping6_start(dst.u.ip6, (uint16_t)seq, start)
+                 : net_ping_start(dst.u.ip4, (uint16_t)seq, start);
         if (rc != NET_OK) {
-            klogf("[NET] ping %s seq=%u err=%d\n", sip, (unsigned)seq, rc);
+            klogf("[NET] ping%s %s seq=%u err=%d\n", dst.is_ip6 ? "6" : "", sip, (unsigned)seq, rc);
             break;
         }
         int got = 0;
@@ -458,10 +468,11 @@ static void svc_do_ping(const char *host, uint32_t count) {
         if (got) {
             ok_cnt++;
             rtt_sum += rtt;
-            klogf("[NET] ping %s seq=%u ttl=%u time=%ums\n",
-                  sip, (unsigned)seq, (unsigned)ttl, (unsigned)rtt);
+            klogf("[NET] ping%s %s seq=%u %s=%u time=%ums\n",
+                  dst.is_ip6 ? "6" : "", sip, (unsigned)seq,
+                  dst.is_ip6 ? "hlim" : "ttl", (unsigned)ttl, (unsigned)rtt);
         } else {
-            klogf("[NET] ping %s seq=%u timeout\n", sip, (unsigned)seq);
+            klogf("[NET] ping%s %s seq=%u timeout\n", dst.is_ip6 ? "6" : "", sip, (unsigned)seq);
         }
         if (seq < count) {
             thread_sleep_ms(200U);
@@ -469,8 +480,8 @@ static void svc_do_ping(const char *host, uint32_t count) {
     }
     svc_net_active_end();
     uint32_t avg = (ok_cnt > 0U) ? (rtt_sum / ok_cnt) : 0U;
-    klogf("[NET] ping done %s %u/%u avg=%ums\n",
-          sip, (unsigned)ok_cnt, (unsigned)count, (unsigned)avg);
+    klogf("[NET] ping%s done %s %u/%u avg=%ums\n",
+          dst.is_ip6 ? "6" : "", sip, (unsigned)ok_cnt, (unsigned)count, (unsigned)avg);
 }
 
 static size_t append_str(char *dst, size_t cap, size_t pos, const char *s) {
@@ -483,18 +494,18 @@ static size_t append_str(char *dst, size_t cap, size_t pos, const char *s) {
 
 static void svc_do_http(const char *host, const char *path) {
     svc_net_active_begin();
-    uint32_t dst_ip = 0U;
-    int rc = svc_resolve_host(host, &dst_ip, 4000U);
+    struct net_ip_addr dst;
+    int rc = svc_resolve_host(host, 2, &dst, 4000U);
     if (rc != NET_OK) {
         svc_net_active_end();
         klogf("[NET] http %s resolve failed rc=%d\n", host, rc);
         return;
     }
-    char sip[16];
-    net_fmt_ip4(dst_ip, sip, sizeof(sip));
+    char sip[NET_IP6_STR_MAX];
+    net_fmt_addr(&dst, sip, sizeof(sip));
 
     uint32_t start = uptime_ms();
-    rc = net_tcp_connect(dst_ip, 80U, start);
+    rc = net_tcp_connect_addr(&dst, 80U, start);
     if (rc != NET_OK) {
         svc_net_active_end();
         klogf("[NET] http connect rc=%d\n", rc);
@@ -508,7 +519,8 @@ static void svc_do_http(const char *host, const char *path) {
         svc_net_wait_step(&fast);
     }
     if (!net_tcp_is_established()) {
-        klogf("[NET] http connect failed (%s:80)\n", sip);
+        klogf("[NET] http connect failed (%s%s%s:80)\n",
+              dst.is_ip6 ? "[" : "", sip, dst.is_ip6 ? "]" : "");
         net_tcp_close(uptime_ms());
         svc_net_active_end();
         return;
@@ -516,11 +528,19 @@ static void svc_do_http(const char *host, const char *path) {
 
     static char req[512];
     size_t pos = 0U;
+    uint8_t dummy6[16];
+    int host_is_ip6_lit = (net_parse_ip6(host, dummy6) == NET_OK);
     req[0] = '\0';
     pos = append_str(req, sizeof(req), pos, "GET ");
     pos = append_str(req, sizeof(req), pos, (path != NULL && path[0] != '\0') ? path : "/");
     pos = append_str(req, sizeof(req), pos, " HTTP/1.0\r\nHost: ");
+    if (host_is_ip6_lit) {
+        pos = append_str(req, sizeof(req), pos, "[");
+    }
     pos = append_str(req, sizeof(req), pos, host);
+    if (host_is_ip6_lit) {
+        pos = append_str(req, sizeof(req), pos, "]");
+    }
     pos = append_str(req, sizeof(req), pos, "\r\nUser-Agent: CatFishOS\r\nConnection: close\r\n\r\n");
     if (pos + 1U >= sizeof(req)) {
         klogf("[NET] http request too long\n");
@@ -712,6 +732,7 @@ static void svc_do_connect(const struct wifi_svc_cmd *cmd) {
           (unsigned)st.last_rx_wmi_id, last_prc);
     s_prev_link_state = st.link_state;
     if (st.link_state == WIFI_STATE_CONNECTED) {
+        net_link_up();
         svc_save_cred(cmd->ssid, pass, (pass != NULL) ? 1U : 0U);
         svc_do_dhcp(6000U);
     }
@@ -828,10 +849,16 @@ static void wifi_svc_thread(void *arg) {
                 svc_do_dhcp(8000U);
                 break;
             case WIFI_SVC_OP_PING:
-                svc_do_ping(local.host, local.count);
+                svc_do_ping(local.host, local.count, 2);
+                break;
+            case WIFI_SVC_OP_PING6:
+                svc_do_ping(local.host, local.count, 1);
                 break;
             case WIFI_SVC_OP_DNS:
-                svc_do_dns(local.host);
+                svc_do_dns(local.host, 2);
+                break;
+            case WIFI_SVC_OP_DNS6:
+                svc_do_dns(local.host, 1);
                 break;
             case WIFI_SVC_OP_HTTP:
                 svc_do_http(local.host, local.path);
@@ -1024,6 +1051,21 @@ int wifi_svc_ping(const char *host, uint32_t count) {
     return svc_enqueue(&cmd);
 }
 
+int wifi_svc_ping6(const char *host, uint32_t count) {
+    if (host == NULL || host[0] == '\0') {
+        return WIFI_SVC_ERR;
+    }
+    size_t hlen = svc_strnlen(host, WIFI_SVC_HOST_MAX);
+    if (hlen == 0U || hlen >= WIFI_SVC_HOST_MAX) {
+        return WIFI_SVC_ERR;
+    }
+    struct wifi_svc_cmd cmd;
+    svc_cmd_zero(&cmd, WIFI_SVC_OP_PING6);
+    svc_copy_str(cmd.host, host, hlen);
+    cmd.count = (count == 0U) ? 4U : ((count > 10U) ? 10U : count);
+    return svc_enqueue(&cmd);
+}
+
 int wifi_svc_dns(const char *host) {
     if (host == NULL || host[0] == '\0') {
         return WIFI_SVC_ERR;
@@ -1034,6 +1076,20 @@ int wifi_svc_dns(const char *host) {
     }
     struct wifi_svc_cmd cmd;
     svc_cmd_zero(&cmd, WIFI_SVC_OP_DNS);
+    svc_copy_str(cmd.host, host, hlen);
+    return svc_enqueue(&cmd);
+}
+
+int wifi_svc_dns6(const char *host) {
+    if (host == NULL || host[0] == '\0') {
+        return WIFI_SVC_ERR;
+    }
+    size_t hlen = svc_strnlen(host, WIFI_SVC_HOST_MAX);
+    if (hlen == 0U || hlen >= WIFI_SVC_HOST_MAX) {
+        return WIFI_SVC_ERR;
+    }
+    struct wifi_svc_cmd cmd;
+    svc_cmd_zero(&cmd, WIFI_SVC_OP_DNS6);
     svc_copy_str(cmd.host, host, hlen);
     return svc_enqueue(&cmd);
 }

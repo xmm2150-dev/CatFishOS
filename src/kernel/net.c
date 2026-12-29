@@ -1,92 +1,100 @@
 /*
- * net.c - Freestanding IPv4 stack: ARP, IPv4, ICMP, UDP, DHCPv4, DNS, TCP.
+ * net.c - Dual-stack IPv4 + IPv6 glue over unmodified lwIP 2.2.1.
  */
-#include "net_priv.h"
+#include "net.h"
 
 #include "wifi.h"
 
-#define NET_ARP_CACHE_SIZE  8U
+#include "lwip/dhcp.h"
+#include "lwip/dhcp6.h"
+#include "lwip/dns.h"
+#include "lwip/etharp.h"
+#include "lwip/ethip6.h"
+#include "lwip/icmp.h"
+#include "lwip/icmp6.h"
+#include "lwip/inet_chksum.h"
+#include "lwip/init.h"
+#include "lwip/ip.h"
+#include "lwip/ip4_addr.h"
+#include "lwip/ip6.h"
+#include "lwip/ip6_addr.h"
+#include "lwip/nd6.h"
+#include "lwip/netif.h"
+#include "lwip/pbuf.h"
+#include "lwip/prot/dhcp.h"
+#include "lwip/prot/ethernet.h"
+#include "lwip/prot/icmp.h"
+#include "lwip/prot/icmp6.h"
+#include "lwip/prot/ip6.h"
+#include "lwip/raw.h"
+#include "lwip/sys.h"
+#include "lwip/tcp.h"
+#include "lwip/timeouts.h"
+#include "netif/ethernet.h"
 
-#define NET_DHCP_SERVER_PORT 67U
-#define NET_DHCP_CLIENT_PORT 68U
-#define NET_DNS_PORT         53U
-#define NET_DHCP_MAGIC       0x63825363U
+#include <stddef.h>
+#include <stdint.h>
 
+extern void catfish_lwip_set_now(uint32_t now_ms);
+extern void catfish_lwip_seed_rand(uint32_t seed);
 
-struct arp_entry {
-    uint8_t  valid;
-    uint32_t ip;
-    uint8_t  mac[6];
-};
-
-struct dhcp_ctx {
-    uint32_t xid;
-    uint32_t offered_ip;
-    uint32_t server_id;
-    uint32_t offered_mask;
-    uint32_t offered_gw;
-    uint32_t offered_dns;
-    uint32_t offered_lease;
-    uint32_t last_tx_ms;
-    uint8_t  retries;
-};
+#define NET_PING_ID         0xCF01U
+#define NET_PING_DATA_LEN   32U
+#define NET_TCP_RX_SIZE     2048U
+#define NET_MAX_ETH_FRAME   1536U
 
 struct ping_ctx {
     uint8_t  active;
     uint8_t  done;
+    uint8_t  is_ip6;
     uint8_t  ttl;
     uint16_t id;
     uint16_t seq;
-    uint32_t dst_ip;
+    uint32_t dst_ip4;
+    uint8_t  dst_ip6[16];
     uint32_t tx_ms;
     uint32_t rtt_ms;
 };
 
 struct dns_ctx {
-    uint8_t  active;
-    int8_t   result; /* 0=pending, 1=ok, -1=fail */
-    uint16_t txid;
-    uint16_t sport;
-    uint32_t server_ip;
-    uint32_t ans_ip;
-    uint32_t last_tx_ms;
-    uint8_t  retries;
-    char     host[128];
+    uint8_t            active;
+    int8_t             result; /* 0=pending, 1=ok, -1=fail */
+    struct net_ip_addr ans;
+    uint32_t           start_ms;
 };
 
-struct net_state  net_priv_st;
-static struct arp_entry  s_arp[NET_ARP_CACHE_SIZE];
-static uint32_t          s_arp_next_slot;
-static uint32_t          s_arp_prefetch_ip;
-static uint8_t           s_arp_pend_valid;
-static uint8_t           s_arp_pend_retries;
-static uint32_t          s_arp_pend_ip;
-static uint16_t          s_arp_pend_len;
-static uint32_t          s_arp_pend_ms;
-static uint8_t           s_arp_pend_buf[NET_MAX_IP_PKT];
-static uint8_t           s_tx_ip_buf[NET_MAX_IP_PKT];
-uint8_t           net_priv_tx_l4_buf[NET_MAX_IP_PKT - 20U];
-static uint16_t          s_ip_id;
-uint16_t          net_priv_port_ctr;
-uint32_t          net_priv_xid_ctr = 0x43415401U;
+struct tcp_ctx {
+    struct tcp_pcb *pcb;
+    uint8_t         state;
+    uint8_t         peer_closed;
+    uint16_t        rx_head;
+    uint16_t        rx_tail;
+    uint8_t         rx_buf[NET_TCP_RX_SIZE];
+};
 
-static struct dhcp_ctx   s_dhcp;
-static struct ping_ctx   s_ping;
-static struct dns_ctx    s_dns;
-struct tcp_ctx    net_priv_tcp;
+static struct net_state s_st;
+static struct netif     s_netif;
+static struct raw_pcb  *s_icmp4_pcb;
+static struct raw_pcb  *s_icmp6_pcb;
+static struct ping_ctx  s_ping;
+static struct dns_ctx   s_dns;
+static struct tcp_ctx   s_tcp;
+static uint8_t          s_lwip_inited;
+static uint8_t          s_dhcp_started;
+static uint8_t          s_dhcp_failed;
+static uint32_t         s_dhcp_start_ms;
+static uint8_t          s_tx_eth_buf[NET_MAX_ETH_FRAME];
 
-static const uint8_t k_bcast_mac[6] = { 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU };
+/* ---------- Byte & address helpers ---------- */
 
-/* ---------- Freestanding byte helpers ---------- */
-
-void net_priv_zero(void *dst, size_t n) {
+static void net_zero(void *dst, size_t n) {
     uint8_t *p = (uint8_t *)dst;
     for (size_t i = 0U; i < n; i++) {
         p[i] = 0U;
     }
 }
 
-void net_priv_copy(void *dst, const void *src, size_t n) {
+static void net_copy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
     for (size_t i = 0U; i < n; i++) {
@@ -94,420 +102,438 @@ void net_priv_copy(void *dst, const void *src, size_t n) {
     }
 }
 
-uint16_t net_priv_get_be16(const uint8_t *p) {
+static uint16_t get_be16(const uint8_t *p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
 }
 
-void net_priv_put_be16(uint8_t *p, uint16_t v) {
+static void put_be16(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)((v >> 8) & 0xFFU);
     p[1] = (uint8_t)(v & 0xFFU);
 }
 
-uint32_t net_priv_get_be32(const uint8_t *p) {
-    return ((uint32_t)p[0] << 24) |
-           ((uint32_t)p[1] << 16) |
-           ((uint32_t)p[2] << 8) |
-           (uint32_t)p[3];
+static uint32_t ip4_lwip_to_host(const ip4_addr_t *a) {
+    return lwip_ntohl(ip4_addr_get_u32(a));
 }
 
-void net_priv_put_be32(uint8_t *p, uint32_t v) {
-    p[0] = (uint8_t)((v >> 24) & 0xFFU);
-    p[1] = (uint8_t)((v >> 16) & 0xFFU);
-    p[2] = (uint8_t)((v >> 8) & 0xFFU);
-    p[3] = (uint8_t)(v & 0xFFU);
+static void ip4_host_to_lwip(uint32_t host_ip, ip4_addr_t *out) {
+    ip4_addr_set_u32(out, lwip_htonl(host_ip));
 }
 
-static void get_local_mac(uint8_t out[6]) {
-    struct wifi_state wst;
-    wifi_get_state(&wst);
-    net_priv_copy(out, wst.mac_addr, 6U);
+static void ip6_lwip_to_bytes(const ip6_addr_t *a, uint8_t out[16]) {
+    const uint8_t *raw = (const uint8_t *)a->addr;
+    net_copy(out, raw, 16U);
 }
 
-/* ---------- IPv4 parse / format ---------- */
+static void ip6_bytes_to_lwip(const uint8_t b[16], ip6_addr_t *out) {
+    net_zero(out, sizeof(*out));
+    net_copy(out->addr, b, 16U);
+}
 
 int net_parse_ip4(const char *s, uint32_t *out) {
     if (s == NULL || out == NULL || s[0] == '\0') {
         return NET_ERR_INVAL;
     }
-    uint32_t res = 0U;
-    for (int part = 0; part < 4; part++) {
-        if (*s < '0' || *s > '9') {
-            return NET_ERR_INVAL;
-        }
-        uint32_t v = 0U;
-        while (*s >= '0' && *s <= '9') {
-            v = v * 10U + (uint32_t)(*s - '0');
-            if (v > 255U) {
-                return NET_ERR_INVAL;
-            }
-            s++;
-        }
-        res = (res << 8) | v;
-        if (part < 3) {
-            if (*s != '.') {
-                return NET_ERR_INVAL;
-            }
-            s++;
-        }
-    }
-    if (*s != '\0') {
+    ip4_addr_t a;
+    if (!ip4addr_aton(s, &a)) {
         return NET_ERR_INVAL;
     }
-    *out = res;
-    return NET_OK;
-}
-
-static void fmt_u8(uint8_t v, char *buf, size_t cap, size_t *pos) {
-    char tmp[4];
-    size_t n = 0U;
-    if (v == 0U) {
-        tmp[n++] = '0';
-    } else {
-        while (v > 0U && n < 3U) {
-            tmp[n++] = (char)('0' + (v % 10U));
-            v = (uint8_t)(v / 10U);
+    /* Reject shorthand forms like "1.2.3" that BSD inet_aton accepts. */
+    int dots = 0;
+    for (const char *p = s; *p != '\0'; p++) {
+        if (*p == '.') {
+            dots++;
+        } else if (*p < '0' || *p > '9') {
+            return NET_ERR_INVAL;
         }
     }
-    while (n > 0U && *pos + 1U < cap) {
-        buf[(*pos)++] = tmp[--n];
+    if (dots != 3) {
+        return NET_ERR_INVAL;
     }
+    *out = ip4_lwip_to_host(&a);
+    return NET_OK;
 }
 
 void net_fmt_ip4(uint32_t ip, char *buf, size_t cap) {
     if (buf == NULL || cap == 0U) {
         return;
     }
-    size_t pos = 0U;
-    for (int i = 3; i >= 0; i--) {
-        fmt_u8((uint8_t)((ip >> (i * 8)) & 0xFFU), buf, cap, &pos);
-        if (i > 0 && pos + 1U < cap) {
-            buf[pos++] = '.';
-        }
+    ip4_addr_t a;
+    ip4_host_to_lwip(ip, &a);
+    if (ip4addr_ntoa_r(&a, buf, (int)cap) == NULL) {
+        buf[0] = '\0';
     }
-    buf[pos] = '\0';
 }
 
-/* ---------- Checksums (RFC 1071) ---------- */
-
-static uint32_t cksum_add(uint32_t sum, const uint8_t *data, uint32_t len) {
-    uint32_t i = 0U;
-    while (i + 1U < len) {
-        sum += net_priv_get_be16(data + i);
-        i += 2U;
+int net_parse_ip6(const char *s, uint8_t out[16]) {
+    if (s == NULL || out == NULL || s[0] == '\0') {
+        return NET_ERR_INVAL;
     }
-    if (i < len) {
-        sum += ((uint32_t)data[i] << 8);
+    ip6_addr_t a;
+    if (!ip6addr_aton(s, &a)) {
+        return NET_ERR_INVAL;
     }
-    return sum;
+    ip6_lwip_to_bytes(&a, out);
+    return NET_OK;
 }
 
-static uint16_t cksum_finish(uint32_t sum) {
-    while ((sum >> 16) != 0U) {
-        sum = (sum & 0xFFFFU) + (sum >> 16);
+void net_fmt_ip6(const uint8_t ip6[16], char *buf, size_t cap) {
+    if (buf == NULL || cap == 0U) {
+        return;
     }
-    return (uint16_t)(~sum & 0xFFFFU);
-}
-
-static uint16_t net_cksum(const uint8_t *data, uint32_t len) {
-    return cksum_finish(cksum_add(0U, data, len));
-}
-
-uint16_t net_priv_cksum_pseudo(uint32_t src_ip, uint32_t dst_ip, uint8_t proto,
-                                 const uint8_t *data, uint32_t len) {
-    uint32_t sum = 0U;
-    sum += (src_ip >> 16) & 0xFFFFU;
-    sum += src_ip & 0xFFFFU;
-    sum += (dst_ip >> 16) & 0xFFFFU;
-    sum += dst_ip & 0xFFFFU;
-    sum += proto;
-    sum += len;
-    sum = cksum_add(sum, data, len);
-    return cksum_finish(sum);
-}
-
-/* ---------- ARP (RFC 826) ---------- */
-
-static void arp_count_update(void) {
-    uint8_t n = 0U;
-    for (uint32_t i = 0U; i < NET_ARP_CACHE_SIZE; i++) {
-        if (s_arp[i].valid) {
-            n++;
-        }
+    ip6_addr_t a;
+    ip6_bytes_to_lwip(ip6, &a);
+    if (ip6addr_ntoa_r(&a, buf, (int)cap) == NULL) {
+        buf[0] = '\0';
     }
-    net_priv_st.arp_entries = n;
 }
 
-static int arp_lookup(uint32_t ip, uint8_t out_mac[6]) {
-    for (uint32_t i = 0U; i < NET_ARP_CACHE_SIZE; i++) {
-        if (s_arp[i].valid && s_arp[i].ip == ip) {
-            net_priv_copy(out_mac, s_arp[i].mac, 6U);
-            return 1;
-        }
+int net_parse_addr(const char *s, struct net_ip_addr *out) {
+    if (s == NULL || out == NULL || s[0] == '\0') {
+        return NET_ERR_INVAL;
     }
-    return 0;
-}
-
-static int send_arp_pkt(uint16_t op, const uint8_t dst_eth[6],
-                        uint32_t sha_ip, const uint8_t tha_mac[6], uint32_t tha_ip) {
-    uint8_t pkt[28];
-    uint8_t my_mac[6];
-    get_local_mac(my_mac);
-
-    net_priv_put_be16(pkt + 0U, 1U);     /* HTYPE = Ethernet */
-    net_priv_put_be16(pkt + 2U, 0x0800U);/* PTYPE = IPv4 */
-    pkt[4] = 6U;
-    pkt[5] = 4U;
-    net_priv_put_be16(pkt + 6U, op);
-    net_priv_copy(pkt + 8U, my_mac, 6U);
-    net_priv_put_be32(pkt + 14U, sha_ip);
-    net_priv_copy(pkt + 18U, tha_mac, 6U);
-    net_priv_put_be32(pkt + 24U, tha_ip);
-
-    int rc = wifi_send_eth_frame(dst_eth, NET_ETH_ARP, pkt, (uint16_t)sizeof(pkt));
-    if (rc == WIFI_OK) {
-        net_priv_st.tx_arp++;
+    net_zero(out, sizeof(*out));
+    if (net_parse_ip4(s, &out->u.ip4) == NET_OK) {
+        out->is_ip6 = 0U;
         return NET_OK;
     }
-    return NET_ERR_IO;
+    if (net_parse_ip6(s, out->u.ip6) == NET_OK) {
+        out->is_ip6 = 1U;
+        return NET_OK;
+    }
+    return NET_ERR_INVAL;
 }
 
-static void arp_insert(uint32_t ip, const uint8_t mac[6]) {
-    if (ip == 0U || ip == 0xFFFFFFFFU || (net_priv_st.ip != 0U && ip == net_priv_st.ip)) {
+void net_fmt_addr(const struct net_ip_addr *addr, char *buf, size_t cap) {
+    if (addr == NULL || buf == NULL || cap == 0U) {
         return;
     }
-    if ((mac[0] & 1U) != 0U) {
-        return;
-    }
-    if ((mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0U) {
-        return;
-    }
-    for (uint32_t i = 0U; i < NET_ARP_CACHE_SIZE; i++) {
-        if (s_arp[i].valid && s_arp[i].ip == ip) {
-            net_priv_copy(s_arp[i].mac, mac, 6U);
-            goto flush;
-        }
-    }
-    struct arp_entry *e = &s_arp[s_arp_next_slot % NET_ARP_CACHE_SIZE];
-    s_arp_next_slot++;
-    e->valid = 1U;
-    e->ip = ip;
-    net_priv_copy(e->mac, mac, 6U);
-    arp_count_update();
-
-flush:
-    if (s_arp_pend_valid && s_arp_pend_ip == ip) {
-        uint16_t plen = s_arp_pend_len;
-        s_arp_pend_valid = 0U;
-        if (wifi_send_eth_frame(mac, NET_ETH_IPV4, s_arp_pend_buf, plen) == WIFI_OK) {
-            net_priv_st.tx_ip++;
-        }
+    if (addr->is_ip6) {
+        net_fmt_ip6(addr->u.ip6, buf, cap);
+    } else {
+        net_fmt_ip4(addr->u.ip4, buf, cap);
     }
 }
 
-static int arp_has_exact(uint32_t ip) {
-    for (uint32_t i = 0U; i < NET_ARP_CACHE_SIZE; i++) {
-        if (s_arp[i].valid && s_arp[i].ip == ip) {
-            return 1;
-        }
-    }
-    return 0;
+static void refresh_local_mac(void) {
+    struct wifi_state wst;
+    wifi_get_state(&wst);
+    net_copy(s_netif.hwaddr, wst.mac_addr, 6U);
+    s_netif.hwaddr_len = 6U;
+    uint32_t seed = ((uint32_t)wst.mac_addr[2] << 24) |
+                    ((uint32_t)wst.mac_addr[3] << 16) |
+                    ((uint32_t)wst.mac_addr[4] << 8) |
+                    (uint32_t)wst.mac_addr[5];
+    catfish_lwip_seed_rand(seed);
 }
 
-static void handle_arp_rx(const uint8_t *p, uint16_t len) {
-    if (len < 28U) {
-        return;
-    }
-    if (net_priv_get_be16(p + 0U) != 1U || net_priv_get_be16(p + 2U) != 0x0800U ||
-        p[4] != 6U || p[5] != 4U) {
-        return;
-    }
-    net_priv_st.rx_arp++;
-    uint16_t op = net_priv_get_be16(p + 6U);
-    uint32_t spa = net_priv_get_be32(p + 14U);
-    uint32_t tpa = net_priv_get_be32(p + 24U);
+static void net_sync_state(void) {
+    s_st.ip   = ip4_lwip_to_host(netif_ip4_addr(&s_netif));
+    s_st.mask = ip4_lwip_to_host(netif_ip4_netmask(&s_netif));
+    s_st.gw   = ip4_lwip_to_host(netif_ip4_gw(&s_netif));
 
-    int req_for_us = (op == 1U && net_priv_st.ip != 0U && tpa == net_priv_st.ip);
-    int rep_match = (op == 2U &&
-                     ((s_arp_pend_valid && spa == s_arp_pend_ip) ||
-                      (s_arp_prefetch_ip != 0U && spa == s_arp_prefetch_ip) ||
-                      arp_has_exact(spa)));
-    if (req_for_us || rep_match) {
-        if (op == 2U && s_arp_prefetch_ip != 0U && spa == s_arp_prefetch_ip) {
-            s_arp_prefetch_ip = 0U;
+    struct dhcp *dhcp = netif_dhcp_data(&s_netif);
+    if (s_st.ip != 0U && !s_dhcp_started) {
+        s_st.dhcp_state = NET_DHCP_BOUND;
+    } else if (dhcp != NULL && s_dhcp_started) {
+        if (s_dhcp_failed) {
+            s_st.dhcp_state = NET_DHCP_FAILED;
+        } else if (dhcp->state == DHCP_STATE_BOUND) {
+            s_st.dhcp_state = NET_DHCP_BOUND;
+            s_st.lease_s = dhcp->offered_t0_lease;
+        } else if (dhcp->state == DHCP_STATE_REQUESTING) {
+            s_st.dhcp_state = NET_DHCP_REQUEST;
+        } else if (dhcp->state == DHCP_STATE_SELECTING ||
+                   dhcp->state == DHCP_STATE_RENEWING ||
+                   dhcp->state == DHCP_STATE_REBINDING ||
+                   dhcp->state == DHCP_STATE_INIT ||
+                   dhcp->state == DHCP_STATE_REBOOTING) {
+            s_st.dhcp_state = NET_DHCP_DISCOVER;
         }
-        arp_insert(spa, p + 8U);
     }
 
-    if (req_for_us) {
-        (void)send_arp_pkt(2U, p + 8U, net_priv_st.ip, p + 8U, spa);
+    uint32_t dns4 = 0U;
+    uint8_t dns6_ok = 0U;
+    uint8_t dns6[16];
+    net_zero(dns6, sizeof(dns6));
+    for (u8_t i = 0U; i < DNS_MAX_SERVERS; i++) {
+        const ip_addr_t *srv = dns_getserver(i);
+        if (srv == NULL || ip_addr_isany(srv)) {
+            continue;
+        }
+        if (IP_IS_V4(srv) && dns4 == 0U) {
+            dns4 = ip4_lwip_to_host(ip_2_ip4(srv));
+        } else if (IP_IS_V6(srv) && !dns6_ok) {
+            ip6_lwip_to_bytes(ip_2_ip6(srv), dns6);
+            dns6_ok = 1U;
+        }
     }
+    if (dns4 != 0U) {
+        s_st.dns = dns4;
+    }
+    s_st.ip6_dns_valid = dns6_ok;
+    if (dns6_ok) {
+        net_copy(s_st.ip6_dns, dns6, 16U);
+    } else {
+        net_zero(s_st.ip6_dns, 16U);
+    }
+
+    /* Count valid ARP entries (indices 0..ARP_TABLE_SIZE-1). */
+    uint8_t arp_cnt = 0U;
+    for (size_t i = 0U; i < ARP_TABLE_SIZE; i++) {
+        ip4_addr_t *ip_ret = NULL;
+        struct netif *netif_ret = NULL;
+        struct eth_addr *eth_ret = NULL;
+        if (etharp_get_entry(i, &ip_ret, &netif_ret, &eth_ret) != 0) {
+            arp_cnt++;
+        }
+    }
+    s_st.arp_entries = arp_cnt;
+
+    /* Snapshot link-local and first global IPv6 address from s_netif. */
+    s_st.ip6_ll_valid = 0U;
+    s_st.ip6_ll_state = 0U;
+    net_zero(s_st.ip6_ll, 16U);
+    s_st.ip6_global_valid = 0U;
+    s_st.ip6_global_state = 0U;
+    net_zero(s_st.ip6_global, 16U);
+    for (s8_t i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+        u8_t ast = netif_ip6_addr_state(&s_netif, i);
+        if (ast == IP6_ADDR_INVALID) {
+            continue;
+        }
+        const ip6_addr_t *a6 = netif_ip6_addr(&s_netif, i);
+        if (ip6_addr_islinklocal(a6) && !s_st.ip6_ll_valid) {
+            s_st.ip6_ll_valid = ip6_addr_isvalid(ast) ? 1U : 0U;
+            s_st.ip6_ll_state = ast;
+            ip6_lwip_to_bytes(a6, s_st.ip6_ll);
+        } else if (!ip6_addr_islinklocal(a6) && !ip6_addr_isany(a6) && !s_st.ip6_global_valid) {
+            s_st.ip6_global_valid = ip6_addr_isvalid(ast) ? 1U : 0U;
+            s_st.ip6_global_state = ast;
+            ip6_lwip_to_bytes(a6, s_st.ip6_global);
+        }
+    }
+    s_st.tcp_state = s_tcp.state;
 }
 
-static uint32_t next_hop_ip(uint32_t dst_ip) {
-    if (dst_ip == 0xFFFFFFFFU) {
-        return dst_ip;
+/* ---------- lwIP netif callbacks ---------- */
+
+static err_t ar6k_linkoutput(struct netif *netif, struct pbuf *p) {
+    (void)netif;
+    if (p == NULL || p->tot_len < 14U || p->tot_len > sizeof(s_tx_eth_buf)) {
+        return ERR_BUF;
     }
-    if (net_priv_st.ip != 0U && net_priv_st.mask != 0U &&
-        (dst_ip & net_priv_st.mask) != (net_priv_st.ip & net_priv_st.mask)) {
-        return (net_priv_st.gw != 0U) ? net_priv_st.gw : dst_ip;
+    u16_t copied = pbuf_copy_partial(p, s_tx_eth_buf, p->tot_len, 0U);
+    if (copied != p->tot_len) {
+        return ERR_BUF;
     }
-    return dst_ip;
+    uint16_t etype = get_be16(s_tx_eth_buf + 12U);
+    uint16_t plen = (uint16_t)(copied - 14U);
+    int rc = wifi_send_eth_frame(s_tx_eth_buf, etype, s_tx_eth_buf + 14U, plen);
+    if (rc != WIFI_OK) {
+        return ERR_IF;
+    }
+    if (etype == NET_ETH_ARP) {
+        s_st.tx_arp++;
+    } else if (etype == NET_ETH_IPV4) {
+        s_st.tx_ip++;
+        if (plen >= 20U) {
+            uint8_t proto = s_tx_eth_buf[14U + 9U];
+            if (proto == NET_PROTO_ICMP) {
+                s_st.tx_icmp++;
+            } else if (proto == NET_PROTO_UDP) {
+                s_st.tx_udp++;
+            } else if (proto == NET_PROTO_TCP) {
+                s_st.tx_tcp++;
+            }
+        }
+    } else if (etype == NET_ETH_IPV6) {
+        s_st.tx_ip6++;
+        if (plen >= 40U) {
+            uint8_t nh = s_tx_eth_buf[14U + 6U];
+            if (nh == NET_PROTO_ICMPV6) {
+                s_st.tx_icmp6++;
+            } else if (nh == NET_PROTO_UDP) {
+                s_st.tx_udp++;
+            } else if (nh == NET_PROTO_TCP) {
+                s_st.tx_tcp++;
+            }
+        }
+    }
+    return ERR_OK;
 }
 
-int net_priv_ip4_send_raw(uint32_t src_ip, uint32_t dst_ip, uint8_t proto,
-                        const uint8_t *payld, uint16_t plen, uint32_t now_ms) {
-    if ((uint32_t)plen + 20U > NET_MAX_IP_PKT) {
-        return NET_ERR_INVAL;
-    }
-    uint16_t total = (uint16_t)(20U + plen);
-    uint8_t *ip = s_tx_ip_buf;
-    ip[0] = 0x45U;
-    ip[1] = 0x00U;
-    net_priv_put_be16(ip + 2U, total);
-    net_priv_put_be16(ip + 4U, ++s_ip_id);
-    net_priv_put_be16(ip + 6U, 0x0000U);
-    ip[8] = 64U;
-    ip[9] = proto;
-    net_priv_put_be16(ip + 10U, 0U);
-    net_priv_put_be32(ip + 12U, src_ip);
-    net_priv_put_be32(ip + 16U, dst_ip);
-    net_priv_put_be16(ip + 10U, net_cksum(ip, 20U));
-    if (plen > 0U) {
-        net_priv_copy(ip + 20U, payld, plen);
-    }
-
-    uint32_t nh = next_hop_ip(dst_ip);
-    if (nh == 0xFFFFFFFFU || (net_priv_st.mask != 0U && nh == (net_priv_st.ip | ~net_priv_st.mask))) {
-        int rc = wifi_send_eth_frame(k_bcast_mac, NET_ETH_IPV4, ip, total);
-        if (rc == WIFI_OK) {
-            net_priv_st.tx_ip++;
-            return NET_OK;
-        }
-        return NET_ERR_IO;
-    }
-
-    uint8_t dmac[6];
-    if (arp_lookup(nh, dmac)) {
-        int rc = wifi_send_eth_frame(dmac, NET_ETH_IPV4, ip, total);
-        if (rc == WIFI_OK) {
-            net_priv_st.tx_ip++;
-            return NET_OK;
-        }
-        return NET_ERR_IO;
-    }
-
-    /* Queue packet while resolving ARP (single pending slot). */
-    net_priv_copy(s_arp_pend_buf, ip, total);
-    s_arp_pend_ip = nh;
-    s_arp_pend_len = total;
-    s_arp_pend_ms = now_ms;
-    s_arp_pend_retries = 0U;
-    s_arp_pend_valid = 1U;
-    static const uint8_t zero_mac[6] = { 0U };
-    return send_arp_pkt(1U, k_bcast_mac, net_priv_st.ip, zero_mac, nh);
+static err_t ar6k_netif_init(struct netif *netif) {
+    netif->name[0] = 'w';
+    netif->name[1] = 'l';
+    netif->hostname = "CatFishOS";
+    netif->output = etharp_output;
+    netif->output_ip6 = ethip6_output;
+    netif->linkoutput = ar6k_linkoutput;
+    netif->mtu = 1500U;
+    netif->mtu6 = 1500U;
+    netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
+    netif->hwaddr_len = 6U;
+    refresh_local_mac();
+    return ERR_OK;
 }
 
-/* ---------- UDP helper ---------- */
-
-static int udp_send(uint32_t src_ip, uint16_t sport, uint32_t dst_ip, uint16_t dport,
-                    const uint8_t *data, uint16_t len, uint32_t now_ms) {
-    if ((uint32_t)len + 8U + 20U > NET_MAX_IP_PKT) {
-        return NET_ERR_INVAL;
-    }
-    uint8_t *udp = net_priv_tx_l4_buf;
-    uint16_t ulen = (uint16_t)(8U + len);
-    net_priv_put_be16(udp + 0U, sport);
-    net_priv_put_be16(udp + 2U, dport);
-    net_priv_put_be16(udp + 4U, ulen);
-    net_priv_put_be16(udp + 6U, 0U);
-    if (len > 0U) {
-        net_priv_copy(udp + 8U, data, len);
-    }
-    uint16_t csum = net_priv_cksum_pseudo(src_ip, dst_ip, NET_PROTO_UDP, udp, ulen);
-    if (csum == 0U) {
-        csum = 0xFFFFU;
-    }
-    net_priv_put_be16(udp + 6U, csum);
-    int rc = net_priv_ip4_send_raw(src_ip, dst_ip, NET_PROTO_UDP, udp, ulen, now_ms);
-    if (rc == NET_OK) {
-        net_priv_st.tx_udp++;
-    }
-    return rc;
+static void net_status_cb(struct netif *netif) {
+    (void)netif;
+    net_sync_state();
 }
 
-/* ---------- ICMP (RFC 792) ---------- */
+/* ---------- RAW ICMPv4 / ICMPv6 Echo handlers ---------- */
 
-static void handle_icmp_rx(uint32_t src_ip, uint32_t dst_ip, uint8_t ttl,
-                           const uint8_t *p, uint16_t len, uint32_t now_ms) {
-    if (len < 8U) {
-        return;
+static u8_t ping_raw_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr) {
+    (void)arg;
+    (void)pcb;
+    if (!s_ping.active || s_ping.done || p == NULL || addr == NULL) {
+        return 0U;
     }
-    if (net_cksum(p, len) != 0U) {
-        return;
+    u16_t off = ip_current_header_tot_len();
+    if (p->tot_len < (u16_t)(off + 8U)) {
+        return 0U;
     }
-    net_priv_st.rx_icmp++;
-    uint8_t type = p[0];
-    uint8_t code = p[1];
+    uint8_t hdr[8];
+    if (pbuf_copy_partial(p, hdr, 8U, off) != 8U) {
+        return 0U;
+    }
+    uint16_t id = get_be16(hdr + 4U);
+    uint16_t seq = get_be16(hdr + 6U);
+    if (id != s_ping.id || seq != s_ping.seq) {
+        return 0U;
+    }
 
-    if (type == 8U && code == 0U && net_priv_st.ip != 0U && dst_ip == net_priv_st.ip) {
-        if (len > sizeof(net_priv_tx_l4_buf)) {
-            return;
+    if (!s_ping.is_ip6 && IP_IS_V4(addr) && hdr[0] == ICMP_ER) {
+        if (ip4_lwip_to_host(ip_2_ip4(addr)) != s_ping.dst_ip4) {
+            return 0U;
         }
-        uint8_t *reply = net_priv_tx_l4_buf;
-        net_priv_copy(reply, p, len);
-        reply[0] = 0U; /* Echo Reply */
-        net_priv_put_be16(reply + 2U, 0U);
-        net_priv_put_be16(reply + 2U, net_cksum(reply, len));
-        if (net_priv_ip4_send_raw(net_priv_st.ip, src_ip, NET_PROTO_ICMP, reply, len, now_ms) == NET_OK) {
-            net_priv_st.tx_icmp++;
-        }
-    } else if (type == 0U && code == 0U && s_ping.active && !s_ping.done) {
-        uint16_t id = net_priv_get_be16(p + 4U);
-        uint16_t seq = net_priv_get_be16(p + 6U);
-        if (id == s_ping.id && seq == s_ping.seq && src_ip == s_ping.dst_ip) {
-            s_ping.done = 1U;
-            s_ping.ttl = ttl;
-            s_ping.rtt_ms = (now_ms >= s_ping.tx_ms) ? (now_ms - s_ping.tx_ms) : 0U;
-            net_priv_st.last_ping_ok = 1U;
-            net_priv_st.last_ping_ttl = ttl;
-            net_priv_st.last_ping_ip = src_ip;
-            net_priv_st.last_ping_rtt_ms = s_ping.rtt_ms;
-        }
+        const struct ip_hdr *ih = ip4_current_header();
+        uint8_t ttl = (ih != NULL) ? IPH_TTL(ih) : 0U;
+        s_ping.done = 1U;
+        s_ping.ttl = ttl;
+        s_ping.rtt_ms = (uint32_t)(sys_now() - s_ping.tx_ms);
+        s_st.last_ping_ok = 1U;
+        s_st.last_ping_is_ip6 = 0U;
+        s_st.last_ping_ttl = ttl;
+        s_st.last_ping_ip = s_ping.dst_ip4;
+        s_st.last_ping_rtt_ms = s_ping.rtt_ms;
+        pbuf_free(p);
+        return 1U;
     }
+    if (s_ping.is_ip6 && IP_IS_V6(addr) && hdr[0] == ICMP6_TYPE_EREP) {
+        uint8_t src6[16];
+        ip6_lwip_to_bytes(ip_2_ip6(addr), src6);
+        int eq = 1;
+        for (int i = 0; i < 16; i++) {
+            if (src6[i] != s_ping.dst_ip6[i]) {
+                eq = 0;
+                break;
+            }
+        }
+        if (!eq) {
+            return 0U;
+        }
+        const struct ip6_hdr *ih6 = ip6_current_header();
+        uint8_t hlim = (ih6 != NULL) ? IP6H_HOPLIM(ih6) : 0U;
+        s_ping.done = 1U;
+        s_ping.ttl = hlim;
+        s_ping.rtt_ms = (uint32_t)(sys_now() - s_ping.tx_ms);
+        s_st.last_ping_ok = 1U;
+        s_st.last_ping_is_ip6 = 1U;
+        s_st.last_ping_ttl = hlim;
+        net_copy(s_st.last_ping_ip6, src6, 16U);
+        s_st.last_ping_rtt_ms = s_ping.rtt_ms;
+        pbuf_free(p);
+        return 1U;
+    }
+    return 0U;
 }
 
 int net_ping_start(uint32_t dst_ip, uint16_t seq, uint32_t now_ms) {
-    if (net_priv_st.ip == 0U || dst_ip == 0U) {
+    net_sync_state();
+    if (s_st.ip == 0U || dst_ip == 0U || s_icmp4_pcb == NULL) {
         return NET_ERR_STATE;
     }
-    net_priv_last_now_ms = now_ms;
-    uint8_t icmp[40];
-    net_priv_zero(icmp, sizeof(icmp));
-    icmp[0] = 8U; /* Echo Request */
-    icmp[1] = 0U;
-    net_priv_put_be16(icmp + 4U, 0xCF01U);
-    net_priv_put_be16(icmp + 6U, seq);
-    for (uint32_t i = 8U; i < sizeof(icmp); i++) {
-        icmp[i] = (uint8_t)(0x30U + (i & 0x1FU));
+    catfish_lwip_set_now(now_ms);
+    struct pbuf *p = pbuf_alloc(PBUF_IP, (u16_t)(8U + NET_PING_DATA_LEN), PBUF_RAM);
+    if (p == NULL) {
+        return NET_ERR_IO;
     }
-    net_priv_put_be16(icmp + 2U, net_cksum(icmp, sizeof(icmp)));
+    uint8_t *d = (uint8_t *)p->payload;
+    net_zero(d, p->len);
+    d[0] = ICMP_ECHO;
+    d[1] = 0U;
+    put_be16(d + 4U, NET_PING_ID);
+    put_be16(d + 6U, seq);
+    for (uint32_t i = 8U; i < p->len; i++) {
+        d[i] = (uint8_t)(0x30U + (i & 0x1FU));
+    }
+    put_be16(d + 2U, 0U);
+    uint16_t cs = inet_chksum(d, p->len);
+    d[2] = (uint8_t)(cs & 0xFFU);
+    d[3] = (uint8_t)((cs >> 8) & 0xFFU);
 
+    net_zero(&s_ping, sizeof(s_ping));
     s_ping.active = 1U;
-    s_ping.done = 0U;
-    s_ping.id = 0xCF01U;
+    s_ping.id = NET_PING_ID;
     s_ping.seq = seq;
-    s_ping.dst_ip = dst_ip;
+    s_ping.dst_ip4 = dst_ip;
     s_ping.tx_ms = now_ms;
-    s_ping.rtt_ms = 0U;
-    s_ping.ttl = 0U;
 
-    int rc = net_priv_ip4_send_raw(net_priv_st.ip, dst_ip, NET_PROTO_ICMP, icmp, (uint16_t)sizeof(icmp), now_ms);
-    if (rc == NET_OK) {
-        net_priv_st.tx_icmp++;
-    } else {
+    ip_addr_t target;
+    IP_SET_TYPE_VAL(target, IPADDR_TYPE_V4);
+    ip4_host_to_lwip(dst_ip, ip_2_ip4(&target));
+    err_t err = raw_sendto(s_icmp4_pcb, p, &target);
+    pbuf_free(p);
+    if (err != ERR_OK) {
         s_ping.active = 0U;
+        return NET_ERR_IO;
     }
-    return rc;
+    return NET_OK;
+}
+
+int net_ping6_start(const uint8_t dst_ip6[16], uint16_t seq, uint32_t now_ms) {
+    if (dst_ip6 == NULL || s_icmp6_pcb == NULL) {
+        return NET_ERR_INVAL;
+    }
+    net_sync_state();
+    if (!s_st.ip6_ll_valid && !s_st.ip6_global_valid) {
+        return NET_ERR_STATE;
+    }
+    catfish_lwip_set_now(now_ms);
+    struct pbuf *p = pbuf_alloc(PBUF_IP, (u16_t)(8U + NET_PING_DATA_LEN), PBUF_RAM);
+    if (p == NULL) {
+        return NET_ERR_IO;
+    }
+    uint8_t *d = (uint8_t *)p->payload;
+    net_zero(d, p->len);
+    d[0] = ICMP6_TYPE_EREQ;
+    d[1] = 0U;
+    put_be16(d + 4U, NET_PING_ID);
+    put_be16(d + 6U, seq);
+    for (uint32_t i = 8U; i < p->len; i++) {
+        d[i] = (uint8_t)(0x30U + (i & 0x1FU));
+    }
+
+    net_zero(&s_ping, sizeof(s_ping));
+    s_ping.active = 1U;
+    s_ping.is_ip6 = 1U;
+    s_ping.id = NET_PING_ID;
+    s_ping.seq = seq;
+    net_copy(s_ping.dst_ip6, dst_ip6, 16U);
+    s_ping.tx_ms = now_ms;
+
+    ip_addr_t target;
+    IP_SET_TYPE_VAL(target, IPADDR_TYPE_V6);
+    ip6_bytes_to_lwip(dst_ip6, ip_2_ip6(&target));
+    err_t err = raw_sendto(s_icmp6_pcb, p, &target);
+    pbuf_free(p);
+    if (err != ERR_OK) {
+        s_ping.active = 0U;
+        return NET_ERR_IO;
+    }
+    return NET_OK;
 }
 
 int net_ping_poll(uint32_t *out_rtt_ms, uint8_t *out_ttl) {
@@ -527,214 +553,103 @@ int net_ping_poll(uint32_t *out_rtt_ms, uint8_t *out_ttl) {
     return 1;
 }
 
-/* ---------- DHCPv4 client (RFC 2131) ---------- */
+/* ---------- DNS (A / AAAA / dual-stack) ---------- */
 
-static int dhcp_send_msg(uint8_t msg_type, uint32_t req_ip, uint32_t server_id, uint32_t now_ms) {
-    uint8_t pkt[312];
-    uint8_t my_mac[6];
-    get_local_mac(my_mac);
-    net_priv_zero(pkt, sizeof(pkt));
-
-    pkt[0] = 1U; /* BOOTREQUEST */
-    pkt[1] = 1U; /* Ethernet */
-    pkt[2] = 6U; /* HLEN */
-    net_priv_put_be32(pkt + 4U, s_dhcp.xid);
-    /* First 2 attempts request unicast OFFER (over PTK); retries 2..3 request broadcast. */
-    net_priv_put_be16(pkt + 10U, (s_dhcp.retries >= 2U) ? 0x8000U : 0x0000U);
-    net_priv_copy(pkt + 28U, my_mac, 6U);
-    net_priv_put_be32(pkt + 236U, NET_DHCP_MAGIC);
-
-    uint32_t off = 240U;
-    pkt[off++] = 53U; pkt[off++] = 1U; pkt[off++] = msg_type;
-    if (msg_type == 3U) { /* DHCPREQUEST */
-        pkt[off++] = 50U; pkt[off++] = 4U; net_priv_put_be32(pkt + off, req_ip); off += 4U;
-        if (server_id != 0U) {
-            pkt[off++] = 54U; pkt[off++] = 4U; net_priv_put_be32(pkt + off, server_id); off += 4U;
-        }
-    }
-    /* Client Identifier option (61): hardware type Ethernet (1) + MAC */
-    pkt[off++] = 61U; pkt[off++] = 7U; pkt[off++] = 1U;
-    net_priv_copy(pkt + off, my_mac, 6U); off += 6U;
-    /* Hostname option (12): CatFishOS */
-    static const char k_host[] = "CatFishOS";
-    pkt[off++] = 12U; pkt[off++] = 9U;
-    net_priv_copy(pkt + off, k_host, 9U); off += 9U;
-    /* Parameter Request List (55): Subnet Mask(1), Router(3), DNS(6) */
-    pkt[off++] = 55U; pkt[off++] = 3U;
-    pkt[off++] = 1U; pkt[off++] = 3U; pkt[off++] = 6U;
-    pkt[off++] = 255U; /* End */
-
-    uint16_t tx_len = (off < 300U) ? 300U : (uint16_t)off;
-    s_dhcp.last_tx_ms = now_ms;
-    return udp_send(0U, NET_DHCP_CLIENT_PORT, 0xFFFFFFFFU, NET_DHCP_SERVER_PORT,
-                    pkt, tx_len, now_ms);
-}
-
-int net_dhcp_start(uint32_t now_ms) {
-    net_priv_last_now_ms = now_ms;
-    net_priv_zero(&s_dhcp, sizeof(s_dhcp));
-    net_priv_st.ip = 0U;
-    net_priv_st.mask = 0U;
-    net_priv_st.gw = 0U;
-    net_priv_st.dns = 0U;
-    net_priv_st.lease_s = 0U;
-    s_dhcp.xid = ++net_priv_xid_ctr ^ (now_ms * 2654435761U);
-    net_priv_st.dhcp_state = NET_DHCP_DISCOVER;
-    return dhcp_send_msg(1U, 0U, 0U, now_ms);
-}
-
-static void handle_dhcp_rx(const uint8_t *p, uint16_t len, uint32_t now_ms) {
-    if (len < 244U || p[0] != 2U) { /* BOOTREPLY */
+static void dns_found_cb(const char *name, const ip_addr_t *ipaddr, void *arg) {
+    (void)name;
+    (void)arg;
+    if (!s_dns.active || s_dns.result != 0) {
         return;
     }
-    if (net_priv_get_be32(p + 4U) != s_dhcp.xid || net_priv_get_be32(p + 236U) != NET_DHCP_MAGIC) {
+    if (ipaddr == NULL) {
+        s_dns.result = -1;
         return;
     }
-    uint8_t my_mac[6];
-    get_local_mac(my_mac);
-    for (int i = 0; i < 6; i++) {
-        if (p[28 + i] != my_mac[i]) {
-            return;
-        }
+    net_zero(&s_dns.ans, sizeof(s_dns.ans));
+    if (IP_IS_V6(ipaddr)) {
+        s_dns.ans.is_ip6 = 1U;
+        ip6_lwip_to_bytes(ip_2_ip6(ipaddr), s_dns.ans.u.ip6);
+    } else {
+        s_dns.ans.is_ip6 = 0U;
+        s_dns.ans.u.ip4 = ip4_lwip_to_host(ip_2_ip4(ipaddr));
     }
+    s_dns.result = 1;
+}
 
-    uint32_t yiaddr = net_priv_get_be32(p + 16U);
-    uint8_t msg_type = 0U;
-    uint32_t server_id = 0U, mask = 0U, gw = 0U, dns = 0U, lease = 0U;
-    uint32_t off = 240U;
-    while (off < len) {
-        uint8_t opt = p[off++];
-        if (opt == 0U) {
-            continue;
-        }
-        if (opt == 255U) {
-            break;
-        }
-        if (off >= len) {
-            break;
-        }
-        uint8_t olen = p[off++];
-        if (off + olen > len) {
-            break;
-        }
-        if (opt == 53U && olen >= 1U) {
-            msg_type = p[off];
-        } else if (opt == 1U && olen >= 4U) {
-            mask = net_priv_get_be32(p + off);
-        } else if (opt == 3U && olen >= 4U) {
-            gw = net_priv_get_be32(p + off);
-        } else if (opt == 6U && olen >= 4U) {
-            dns = net_priv_get_be32(p + off);
-        } else if (opt == 51U && olen >= 4U) {
-            lease = net_priv_get_be32(p + off);
-        } else if (opt == 54U && olen >= 4U) {
-            server_id = net_priv_get_be32(p + off);
-        }
-        off += olen;
+static void ensure_dns_servers(void) {
+    net_sync_state();
+    int has4 = (s_st.dns != 0U);
+    int has6 = (s_st.ip6_dns_valid != 0U);
+    if (!has4 && s_st.ip != 0U) {
+        ip_addr_t d;
+        IP_SET_TYPE_VAL(d, IPADDR_TYPE_V4);
+        ip4_host_to_lwip(net_ip4(1U, 1U, 1U, 1U), ip_2_ip4(&d));
+        dns_setserver(0U, &d);
     }
-
-    if (net_priv_st.dhcp_state == NET_DHCP_DISCOVER && msg_type == 2U && yiaddr != 0U) {
-        s_dhcp.offered_ip = yiaddr;
-        s_dhcp.server_id = server_id;
-        s_dhcp.offered_mask = mask;
-        s_dhcp.offered_gw = gw;
-        s_dhcp.offered_dns = dns;
-        s_dhcp.offered_lease = lease;
-        s_dhcp.retries = 0U;
-        net_priv_st.dhcp_state = NET_DHCP_REQUEST;
-        (void)dhcp_send_msg(3U, yiaddr, server_id, now_ms);
-    } else if (net_priv_st.dhcp_state == NET_DHCP_REQUEST && msg_type == 5U && yiaddr != 0U) {
-        if (s_dhcp.server_id != 0U && server_id != s_dhcp.server_id) {
-            return;
-        }
-        net_priv_st.ip = yiaddr;
-        net_priv_st.mask = (mask != 0U) ? mask : s_dhcp.offered_mask;
-        net_priv_st.gw = (gw != 0U) ? gw : s_dhcp.offered_gw;
-        net_priv_st.dns = (dns != 0U) ? dns : s_dhcp.offered_dns;
-        net_priv_st.lease_s = (lease != 0U) ? lease : s_dhcp.offered_lease;
-        net_priv_st.dhcp_state = NET_DHCP_BOUND;
-        /* Gratuitous ARP announce */
-        (void)send_arp_pkt(1U, k_bcast_mac, net_priv_st.ip, k_bcast_mac, net_priv_st.ip);
-    } else if (net_priv_st.dhcp_state == NET_DHCP_REQUEST && msg_type == 6U) {
-        net_priv_st.dhcp_state = NET_DHCP_FAILED;
+    if (!has6 && s_st.ip6_global_valid) {
+        ip_addr_t d6;
+        IP_SET_TYPE_VAL(d6, IPADDR_TYPE_V6);
+        static const uint8_t cf_dns6[16] = {
+            0x26, 0x06, 0x47, 0x00, 0x47, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x11
+        };
+        ip6_bytes_to_lwip(cf_dns6, ip_2_ip6(&d6));
+        dns_setserver(has4 ? 1U : 2U, &d6);
     }
 }
 
-/* ---------- DNS resolver (RFC 1035) ---------- */
-
-static int dns_send_query(uint32_t now_ms) {
-    uint8_t pkt[256];
-    net_priv_zero(pkt, 12U);
-    net_priv_put_be16(pkt + 0U, s_dns.txid);
-    net_priv_put_be16(pkt + 2U, 0x0100U); /* RD=1 */
-    net_priv_put_be16(pkt + 4U, 1U);      /* QDCOUNT=1 */
-
-    uint32_t off = 12U;
-    const char *p = s_dns.host;
-    while (*p != '\0') {
-        uint32_t lpos = off++;
-        uint8_t llen = 0U;
-        while (*p != '\0' && *p != '.') {
-            if (off + 6U >= sizeof(pkt) || llen >= 63U) {
-                return NET_ERR_INVAL;
-            }
-            pkt[off++] = (uint8_t)*p++;
-            llen++;
-        }
-        if (llen == 0U) {
-            return NET_ERR_INVAL;
-        }
-        pkt[lpos] = llen;
-        if (*p == '.') {
-            p++;
-        }
-    }
-    pkt[off++] = 0U;
-    net_priv_put_be16(pkt + off, 1U); off += 2U; /* QTYPE = A */
-    net_priv_put_be16(pkt + off, 1U); off += 2U; /* QCLASS = IN */
-
-    s_dns.last_tx_ms = now_ms;
-    return udp_send(net_priv_st.ip, s_dns.sport, s_dns.server_ip, NET_DNS_PORT,
-                    pkt, (uint16_t)off, now_ms);
-}
-
-int net_dns_start(const char *host, uint32_t now_ms) {
-    if (net_priv_st.ip == 0U) {
-        return NET_ERR_STATE;
-    }
+int net_dns_start_family(const char *host, int prefer_ip6, uint32_t now_ms) {
     if (host == NULL || host[0] == '\0') {
         return NET_ERR_INVAL;
     }
-    uint32_t literal = 0U;
-    if (net_parse_ip4(host, &literal) == NET_OK) {
-        s_dns.active = 1U;
-        s_dns.result = 1;
-        s_dns.ans_ip = literal;
-        return NET_OK;
-    }
-    size_t len = 0U;
-    while (host[len] != '\0') {
-        if (len >= sizeof(s_dns.host) - 1U) {
+    net_sync_state();
+    struct net_ip_addr lit;
+    if (net_parse_addr(host, &lit) == NET_OK) {
+        if ((prefer_ip6 == 0 && lit.is_ip6) || (prefer_ip6 == 1 && !lit.is_ip6)) {
             return NET_ERR_INVAL;
         }
-        len++;
+        net_zero(&s_dns, sizeof(s_dns));
+        s_dns.active = 1U;
+        s_dns.result = 1;
+        s_dns.ans = lit;
+        return NET_OK;
     }
-    net_priv_last_now_ms = now_ms;
-    net_priv_zero(&s_dns, sizeof(s_dns));
-    net_priv_copy(s_dns.host, host, len);
-    s_dns.host[len] = '\0';
-    s_dns.txid = (uint16_t)((++net_priv_xid_ctr ^ (now_ms * 2654435761U)) & 0xFFFFU);
-    s_dns.sport = (uint16_t)(49152U + ((++net_priv_port_ctr ^ (uint16_t)(now_ms >> 3)) & 0x3FFFU));
-    s_dns.server_ip = (net_priv_st.dns != 0U) ? net_priv_st.dns : net_ip4(1U, 1U, 1U, 1U);
+    if (s_st.ip == 0U && !s_st.ip6_global_valid) {
+        return NET_ERR_STATE;
+    }
+    catfish_lwip_set_now(now_ms);
+    ensure_dns_servers();
+
+    u8_t addrtype = LWIP_DNS_ADDRTYPE_IPV4;
+    if (prefer_ip6 == 1) {
+        addrtype = LWIP_DNS_ADDRTYPE_IPV6;
+    } else if (prefer_ip6 == 2) {
+        addrtype = s_st.ip6_global_valid
+                       ? LWIP_DNS_ADDRTYPE_IPV6_IPV4
+                       : LWIP_DNS_ADDRTYPE_IPV4_IPV6;
+    }
+
+    net_zero(&s_dns, sizeof(s_dns));
     s_dns.active = 1U;
-    int rc = dns_send_query(now_ms);
-    if (rc != NET_OK) {
-        s_dns.active = 0U;
+    s_dns.start_ms = now_ms;
+    ip_addr_t resolved;
+    err_t err = dns_gethostbyname_addrtype(host, &resolved, dns_found_cb, NULL, addrtype);
+    if (err == ERR_OK) {
+        dns_found_cb(host, &resolved, NULL);
+        return NET_OK;
     }
-    return rc;
+    if (err == ERR_INPROGRESS) {
+        return NET_OK;
+    }
+    s_dns.active = 0U;
+    return NET_ERR_IO;
 }
 
-int net_dns_poll(uint32_t *out_ip) {
+int net_dns_start(const char *host, uint32_t now_ms) {
+    return net_dns_start_family(host, 0, now_ms);
+}
+
+int net_dns_poll_addr(struct net_ip_addr *out_addr) {
     if (!s_dns.active) {
         return NET_ERR_STATE;
     }
@@ -742,164 +657,303 @@ int net_dns_poll(uint32_t *out_ip) {
         return 0;
     }
     int rc = s_dns.result;
-    if (rc == 1 && out_ip != NULL) {
-        *out_ip = s_dns.ans_ip;
+    if (rc == 1 && out_addr != NULL) {
+        *out_addr = s_dns.ans;
     }
     s_dns.active = 0U;
     return rc;
 }
 
-static uint32_t dns_skip_name(const uint8_t *msg, uint16_t len, uint32_t off) {
-    uint32_t hops = 0U;
-    while (off < len && hops < 64U) {
-        uint8_t c = msg[off];
-        if (c == 0U) {
-            return off + 1U;
+int net_dns_poll(uint32_t *out_ip) {
+    struct net_ip_addr a;
+    int rc = net_dns_poll_addr(&a);
+    if (rc == 1) {
+        if (a.is_ip6) {
+            return -1;
         }
-        if ((c & 0xC0U) == 0xC0U) {
-            if (off + 2U > len) {
-                return len + 1U;
+        if (out_ip != NULL) {
+            *out_ip = a.u.ip4;
+        }
+    }
+    return rc;
+}
+
+/* ---------- Single-socket dual-stack TCP client ---------- */
+
+static uint16_t tcp_rx_used(void) {
+    return (uint16_t)(s_tcp.rx_head - s_tcp.rx_tail);
+}
+
+static uint16_t tcp_rx_free(void) {
+    return (uint16_t)(NET_TCP_RX_SIZE - tcp_rx_used());
+}
+
+static void tcp_err_cb(void *arg, err_t err) {
+    (void)arg;
+    (void)err;
+    s_tcp.pcb = NULL;
+    s_tcp.state = NET_TCP_RESET;
+    s_tcp.peer_closed = 1U;
+    s_st.tcp_state = s_tcp.state;
+}
+
+static err_t tcp_recv_cb(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t err) {
+    (void)arg;
+    if (err != ERR_OK) {
+        if (p != NULL) {
+            pbuf_free(p);
+        }
+        return err;
+    }
+    if (p == NULL) {
+        s_tcp.peer_closed = 1U;
+        if (s_tcp.state == NET_TCP_FIN_WAIT) {
+            s_tcp.state = NET_TCP_CLOSED;
+            s_st.tcp_state = s_tcp.state;
+        }
+        return ERR_OK;
+    }
+    uint16_t space = tcp_rx_free();
+    if (space < p->tot_len) {
+        return ERR_MEM; /* lwIP will retry once app drains rx_buf */
+    }
+    for (struct pbuf *q = p; q != NULL; q = q->next) {
+        const uint8_t *b = (const uint8_t *)q->payload;
+        for (u16_t i = 0U; i < q->len; i++) {
+            s_tcp.rx_buf[s_tcp.rx_head & (NET_TCP_RX_SIZE - 1U)] = b[i];
+            s_tcp.rx_head++;
+        }
+    }
+    tcp_recved(tpcb, p->tot_len);
+    pbuf_free(p);
+    return ERR_OK;
+}
+
+static err_t tcp_connected_cb(void *arg, struct tcp_pcb *tpcb, err_t err) {
+    (void)arg;
+    if (err != ERR_OK) {
+        s_tcp.state = NET_TCP_RESET;
+        s_tcp.peer_closed = 1U;
+        s_st.tcp_state = s_tcp.state;
+        return err;
+    }
+    s_tcp.state = NET_TCP_ESTABLISHED;
+    s_st.tcp_state = s_tcp.state;
+    tcp_recv(tpcb, tcp_recv_cb);
+    return ERR_OK;
+}
+
+int net_tcp_connect_addr(const struct net_ip_addr *dst, uint16_t dst_port, uint32_t now_ms) {
+    if (dst == NULL || dst_port == 0U) {
+        return NET_ERR_INVAL;
+    }
+    net_sync_state();
+    if ((!dst->is_ip6 && (s_st.ip == 0U || dst->u.ip4 == 0U)) ||
+        (dst->is_ip6 && !s_st.ip6_ll_valid && !s_st.ip6_global_valid)) {
+        return NET_ERR_STATE;
+    }
+    catfish_lwip_set_now(now_ms);
+    if (s_tcp.pcb != NULL) {
+        tcp_arg(s_tcp.pcb, NULL);
+        tcp_err(s_tcp.pcb, NULL);
+        tcp_recv(s_tcp.pcb, NULL);
+        tcp_abort(s_tcp.pcb);
+        s_tcp.pcb = NULL;
+    }
+    net_zero(&s_tcp, sizeof(s_tcp));
+
+    struct tcp_pcb *pcb = tcp_new_ip_type(dst->is_ip6 ? IPADDR_TYPE_V6 : IPADDR_TYPE_V4);
+    if (pcb == NULL) {
+        return NET_ERR_IO;
+    }
+    ip_addr_t target;
+    if (dst->is_ip6) {
+        IP_SET_TYPE_VAL(target, IPADDR_TYPE_V6);
+        ip6_bytes_to_lwip(dst->u.ip6, ip_2_ip6(&target));
+    } else {
+        IP_SET_TYPE_VAL(target, IPADDR_TYPE_V4);
+        ip4_host_to_lwip(dst->u.ip4, ip_2_ip4(&target));
+    }
+    tcp_arg(pcb, NULL);
+    tcp_err(pcb, tcp_err_cb);
+    tcp_recv(pcb, tcp_recv_cb);
+    err_t err = tcp_connect(pcb, &target, dst_port, tcp_connected_cb);
+    if (err != ERR_OK) {
+        tcp_arg(pcb, NULL);
+        tcp_err(pcb, NULL);
+        tcp_recv(pcb, NULL);
+        tcp_abort(pcb);
+        return NET_ERR_IO;
+    }
+    s_tcp.pcb = pcb;
+    s_tcp.state = NET_TCP_SYN_SENT;
+    s_st.tcp_state = s_tcp.state;
+    return NET_OK;
+}
+
+int net_tcp_connect(uint32_t dst_ip, uint16_t dst_port, uint32_t now_ms) {
+    struct net_ip_addr a;
+    net_zero(&a, sizeof(a));
+    a.u.ip4 = dst_ip;
+    return net_tcp_connect_addr(&a, dst_port, now_ms);
+}
+
+int net_tcp_connect6(const uint8_t dst_ip6[16], uint16_t dst_port, uint32_t now_ms) {
+    if (dst_ip6 == NULL) {
+        return NET_ERR_INVAL;
+    }
+    struct net_ip_addr a;
+    a.is_ip6 = 1U;
+    net_copy(a.u.ip6, dst_ip6, 16U);
+    return net_tcp_connect_addr(&a, dst_port, now_ms);
+}
+
+int net_tcp_is_established(void) {
+    return (s_tcp.state == NET_TCP_ESTABLISHED) ? 1 : 0;
+}
+
+int net_tcp_is_closed(void) {
+    return (s_tcp.state == NET_TCP_CLOSED || s_tcp.state == NET_TCP_RESET) ? 1 : 0;
+}
+
+int net_tcp_peer_closed(void) {
+    return s_tcp.peer_closed ? 1 : 0;
+}
+
+int net_tcp_send(const uint8_t *data, uint16_t len, uint32_t now_ms) {
+    if (s_tcp.state != NET_TCP_ESTABLISHED || s_tcp.pcb == NULL) {
+        return NET_ERR_STATE;
+    }
+    if (data == NULL || len == 0U) {
+        return 0;
+    }
+    catfish_lwip_set_now(now_ms);
+    u16_t avail = tcp_sndbuf(s_tcp.pcb);
+    if (avail == 0U) {
+        return NET_ERR_BUSY;
+    }
+    u16_t send_len = (len < avail) ? len : avail;
+    err_t err = tcp_write(s_tcp.pcb, data, send_len, TCP_WRITE_FLAG_COPY);
+    if (err == ERR_MEM) {
+        return NET_ERR_BUSY;
+    }
+    if (err != ERR_OK) {
+        return NET_ERR_IO;
+    }
+    (void)tcp_output(s_tcp.pcb);
+    return (int)send_len;
+}
+
+uint16_t net_tcp_recv(uint8_t *out, uint16_t cap) {
+    if (out == NULL || cap == 0U) {
+        return 0U;
+    }
+    uint16_t avail = tcp_rx_used();
+    if (avail == 0U) {
+        return 0U;
+    }
+    uint16_t take = (avail < cap) ? avail : cap;
+    for (uint16_t i = 0U; i < take; i++) {
+        out[i] = s_tcp.rx_buf[s_tcp.rx_tail & (NET_TCP_RX_SIZE - 1U)];
+        s_tcp.rx_tail++;
+    }
+    return take;
+}
+
+void net_tcp_close(uint32_t now_ms) {
+    catfish_lwip_set_now(now_ms);
+    if (s_tcp.pcb != NULL) {
+        struct tcp_pcb *pcb = s_tcp.pcb;
+        s_tcp.pcb = NULL;
+        tcp_arg(pcb, NULL);
+        tcp_err(pcb, NULL);
+        tcp_recv(pcb, NULL);
+        if (s_tcp.state == NET_TCP_ESTABLISHED) {
+            s_tcp.state = NET_TCP_FIN_WAIT;
+            s_st.tcp_state = s_tcp.state;
+            if (tcp_close(pcb) != ERR_OK) {
+                tcp_abort(pcb);
+                s_tcp.state = NET_TCP_CLOSED;
+                s_st.tcp_state = s_tcp.state;
             }
-            return off + 2U;
+        } else {
+            tcp_abort(pcb);
+            s_tcp.state = NET_TCP_CLOSED;
+            s_st.tcp_state = s_tcp.state;
         }
-        if ((c & 0xC0U) != 0U) {
-            return len + 1U;
-        }
-        off += (uint32_t)c + 1U;
-        hops++;
-    }
-    return len + 1U;
-}
-
-static void handle_dns_rx(const uint8_t *p, uint16_t len) {
-    if (!s_dns.active || s_dns.result != 0 || len < 12U) {
-        return;
-    }
-    if (net_priv_get_be16(p + 0U) != s_dns.txid) {
-        return;
-    }
-    uint16_t flags = net_priv_get_be16(p + 2U);
-    if ((flags & 0x8000U) == 0U || (flags & 0x000FU) != 0U) {
-        s_dns.result = -1;
-        return;
-    }
-    uint16_t qd = net_priv_get_be16(p + 4U);
-    uint16_t an = net_priv_get_be16(p + 6U);
-    uint32_t off = 12U;
-    for (uint16_t i = 0U; i < qd; i++) {
-        off = dns_skip_name(p, len, off);
-        if (off + 4U > len) {
-            s_dns.result = -1;
-            return;
-        }
-        off += 4U;
-    }
-    for (uint16_t i = 0U; i < an; i++) {
-        off = dns_skip_name(p, len, off);
-        if (off + 10U > len) {
-            break;
-        }
-        uint16_t rtype = net_priv_get_be16(p + off);
-        uint16_t rclass = net_priv_get_be16(p + off + 2U);
-        uint16_t rdlen = net_priv_get_be16(p + off + 8U);
-        off += 10U;
-        if (off + rdlen > len) {
-            break;
-        }
-        if (rtype == 1U && rclass == 1U && rdlen == 4U) {
-            s_dns.ans_ip = net_priv_get_be32(p + off);
-            s_dns.result = 1;
-            return;
-        }
-        off += rdlen;
-    }
-    s_dns.result = -1;
-}
-
-
-/* ---------- IPv4 RX & Ethernet dispatch ---------- */
-
-static void handle_udp_rx(uint32_t src_ip, uint32_t dst_ip,
-                          const uint8_t *p, uint16_t len, uint32_t now_ms) {
-    if (len < 8U) {
-        return;
-    }
-    uint16_t ulen = net_priv_get_be16(p + 4U);
-    if (ulen < 8U || ulen > len) {
-        return;
-    }
-    uint16_t rx_csum = net_priv_get_be16(p + 6U);
-    if (rx_csum != 0U &&
-        net_priv_cksum_pseudo(src_ip, dst_ip, NET_PROTO_UDP, p, ulen) != 0U) {
-        return;
-    }
-    net_priv_st.rx_udp++;
-    uint16_t dport = net_priv_get_be16(p + 2U);
-    if (dport == NET_DHCP_CLIENT_PORT) {
-        handle_dhcp_rx(p + 8U, (uint16_t)(ulen - 8U), now_ms);
-    } else if (s_dns.active && dport == s_dns.sport) {
-        if (s_dns.server_ip != 0U && src_ip != s_dns.server_ip) {
-            return;
-        }
-        handle_dns_rx(p + 8U, (uint16_t)(ulen - 8U));
+    } else {
+        s_tcp.state = NET_TCP_CLOSED;
+        s_st.tcp_state = s_tcp.state;
     }
 }
 
-static void handle_ip4_rx(const uint8_t *p, uint16_t len, uint32_t now_ms) {
-    if (len < 20U) {
-        return;
-    }
-    uint8_t ver = (uint8_t)(p[0] >> 4);
-    uint16_t ihl = (uint16_t)((p[0] & 0x0FU) << 2);
-    if (ver != 4U || ihl < 20U || ihl > len) {
-        return;
-    }
-    uint16_t total = net_priv_get_be16(p + 2U);
-    if (total < ihl || total > len) {
-        return;
-    }
-    if ((net_priv_get_be16(p + 6U) & 0x3FFFU) != 0U) {
-        return;
-    }
-    if (net_cksum(p, ihl) != 0U) {
-        return;
-    }
-    uint32_t src_ip = net_priv_get_be32(p + 12U);
-    uint32_t dst_ip = net_priv_get_be32(p + 16U);
-    if (net_priv_st.ip != 0U && dst_ip != net_priv_st.ip && dst_ip != 0xFFFFFFFFU &&
-        !(net_priv_st.mask != 0U && dst_ip == (net_priv_st.ip | ~net_priv_st.mask))) {
-        return;
-    }
-    net_priv_st.rx_ip++;
-    uint8_t ttl = p[8];
-    uint8_t proto = p[9];
-    const uint8_t *payld = p + ihl;
-    uint16_t plen = (uint16_t)(total - ihl);
-
-    if (proto == NET_PROTO_ICMP) {
-        handle_icmp_rx(src_ip, dst_ip, ttl, payld, plen, now_ms);
-    } else if (proto == NET_PROTO_UDP) {
-        handle_udp_rx(src_ip, dst_ip, payld, plen, now_ms);
-    } else if (proto == NET_PROTO_TCP) {
-        if (net_priv_st.ip != 0U && dst_ip == net_priv_st.ip) {
-            net_priv_handle_tcp_rx(src_ip, payld, plen, now_ms);
-        }
-    }
-}
-
-uint32_t net_priv_last_now_ms;
+/* ---------- Ethernet RX, DHCP, lifecycle ---------- */
 
 static void net_eth_rx_bridge(const uint8_t src[6], const uint8_t dst[6],
                               uint16_t ethertype, const uint8_t *payload,
                               uint16_t len, void *ctx) {
     (void)ctx;
-    (void)src;
-    (void)dst;
-    if (ethertype == NET_ETH_ARP) {
-        handle_arp_rx(payload, len);
-    } else if (ethertype == NET_ETH_IPV4) {
-        handle_ip4_rx(payload, len, net_priv_last_now_ms);
+    if (!s_lwip_inited || src == NULL || dst == NULL || (len > 0U && payload == NULL)) {
+        return;
     }
+    if ((uint32_t)len + 14U > NET_MAX_ETH_FRAME) {
+        return;
+    }
+    if (ethertype == NET_ETH_ARP && len >= 28U) {
+        const uint8_t *shw = payload + 8U;
+        int all_zero = (shw[0] | shw[1] | shw[2] | shw[3] | shw[4] | shw[5]) == 0U;
+        uint32_t sip = ((uint32_t)payload[14] << 24) | ((uint32_t)payload[15] << 16) |
+                       ((uint32_t)payload[16] << 8)  | (uint32_t)payload[17];
+        if (all_zero || (shw[0] & 0x01U) != 0U || (s_st.ip != 0U && sip == s_st.ip)) {
+            return;
+        }
+    }
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)(14U + len), PBUF_POOL);
+    if (p == NULL) {
+        return;
+    }
+    uint8_t hdr[14];
+    net_copy(hdr + 0U, dst, 6U);
+    net_copy(hdr + 6U, src, 6U);
+    put_be16(hdr + 12U, ethertype);
+    if (pbuf_take_at(p, hdr, 14U, 0U) != ERR_OK ||
+        (len > 0U && pbuf_take_at(p, payload, len, 14U) != ERR_OK)) {
+        pbuf_free(p);
+        return;
+    }
+
+    if (ethertype == NET_ETH_ARP) {
+        s_st.rx_arp++;
+    } else if (ethertype == NET_ETH_IPV4) {
+        s_st.rx_ip++;
+        if (len >= 20U) {
+            uint8_t proto = payload[9];
+            if (proto == NET_PROTO_ICMP) {
+                s_st.rx_icmp++;
+            } else if (proto == NET_PROTO_UDP) {
+                s_st.rx_udp++;
+            } else if (proto == NET_PROTO_TCP) {
+                s_st.rx_tcp++;
+            }
+        }
+    } else if (ethertype == NET_ETH_IPV6) {
+        s_st.rx_ip6++;
+        if (len >= 40U) {
+            uint8_t nh = payload[6];
+            if (nh == NET_PROTO_ICMPV6) {
+                s_st.rx_icmp6++;
+            } else if (nh == NET_PROTO_UDP) {
+                s_st.rx_udp++;
+            } else if (nh == NET_PROTO_TCP) {
+                s_st.rx_tcp++;
+            }
+        }
+    }
+
+    if (s_netif.input(p, &s_netif) != ERR_OK) {
+        pbuf_free(p);
+    }
+    net_sync_state();
 }
 
 void net_rx_eth(const uint8_t src[6], const uint8_t dst[6],
@@ -908,101 +962,170 @@ void net_rx_eth(const uint8_t src[6], const uint8_t dst[6],
 }
 
 void net_init(void) {
+    if (!s_lwip_inited) {
+        lwip_init();
+        ip4_addr_t z;
+        ip4_addr_set_zero(&z);
+        (void)netif_add(&s_netif, &z, &z, &z, NULL, ar6k_netif_init, ethernet_input);
+        netif_set_default(&s_netif);
+        netif_set_status_callback(&s_netif, net_status_cb);
+        s_icmp4_pcb = raw_new(IP_PROTO_ICMP);
+        if (s_icmp4_pcb != NULL) {
+            raw_recv(s_icmp4_pcb, ping_raw_recv, NULL);
+            raw_bind(s_icmp4_pcb, IP_ADDR_ANY);
+        }
+        s_icmp6_pcb = raw_new(IP6_NEXTH_ICMP6);
+        if (s_icmp6_pcb != NULL) {
+            s_icmp6_pcb->chksum_reqd = 1U;
+            s_icmp6_pcb->chksum_offset = 2U;
+            raw_recv(s_icmp6_pcb, ping_raw_recv, NULL);
+            raw_bind(s_icmp6_pcb, IP6_ADDR_ANY);
+        }
+        s_lwip_inited = 1U;
+    }
     net_reset();
     wifi_set_eth_rx_cb(net_eth_rx_bridge, NULL);
 }
 
+static void clear_ip6_addrs(void) {
+    for (s8_t i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+        netif_ip6_addr_set_state(&s_netif, i, IP6_ADDR_INVALID);
+        ip6_addr_set_zero(ip_2_ip6(&s_netif.ip6_addr[i]));
+    }
+}
+
 void net_reset(void) {
-    net_priv_zero(&net_priv_st, sizeof(net_priv_st));
-    net_priv_zero(s_arp, sizeof(s_arp));
-    net_priv_zero(&s_dhcp, sizeof(s_dhcp));
-    net_priv_zero(&s_ping, sizeof(s_ping));
-    net_priv_zero(&s_dns, sizeof(s_dns));
-    net_priv_zero(&net_priv_tcp, sizeof(net_priv_tcp));
-    s_arp_pend_valid = 0U;
-    s_arp_next_slot = 0U;
-    s_arp_prefetch_ip = 0U;
+    if (s_lwip_inited) {
+        net_tcp_close(sys_now());
+        dhcp_stop(&s_netif);
+        dhcp6_disable(&s_netif);
+        ip4_addr_t z;
+        ip4_addr_set_zero(&z);
+        netif_set_addr(&s_netif, &z, &z, &z);
+        clear_ip6_addrs();
+        for (u8_t i = 0U; i < DNS_MAX_SERVERS; i++) {
+            dns_setserver(i, NULL);
+        }
+        refresh_local_mac();
+        netif_set_up(&s_netif);
+        netif_set_link_up(&s_netif);
+    }
+    s_dhcp_started = 0U;
+    s_dhcp_failed = 0U;
+    s_dhcp_start_ms = 0U;
+    net_zero(&s_ping, sizeof(s_ping));
+    net_zero(&s_dns, sizeof(s_dns));
+    net_zero(&s_tcp, sizeof(s_tcp));
+    net_zero(&s_st, sizeof(s_st));
+}
+
+void net_link_up(void) {
+    if (!s_lwip_inited) {
+        net_init();
+    }
+    refresh_local_mac();
+    netif_set_up(&s_netif);
+    netif_set_link_up(&s_netif);
+    netif_create_ip6_linklocal_address(&s_netif, 1);
+    (void)dhcp6_enable_stateless(&s_netif);
+    nd6_restart_netif(&s_netif);
+    net_sync_state();
+}
+
+void net_link_down(void) {
+    net_reset();
 }
 
 int net_set_static(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns) {
-    if (ip == 0U) {
+    if (ip == 0U || !s_lwip_inited) {
         return NET_ERR_INVAL;
     }
-    net_priv_st.ip = ip;
-    net_priv_st.mask = mask;
-    net_priv_st.gw = gw;
-    net_priv_st.dns = dns;
-    net_priv_st.lease_s = 0U;
-    net_priv_st.dhcp_state = NET_DHCP_BOUND;
+    dhcp_stop(&s_netif);
+    s_dhcp_started = 0U;
+    s_dhcp_failed = 0U;
+    ip4_addr_t a, m, g;
+    ip4_host_to_lwip(ip, &a);
+    ip4_host_to_lwip(mask, &m);
+    ip4_host_to_lwip(gw, &g);
+    netif_set_addr(&s_netif, &a, &m, &g);
+    if (dns != 0U) {
+        ip_addr_t d;
+        IP_SET_TYPE_VAL(d, IPADDR_TYPE_V4);
+        ip4_host_to_lwip(dns, ip_2_ip4(&d));
+        dns_setserver(0U, &d);
+    }
+    s_st.dhcp_state = NET_DHCP_BOUND;
+    s_st.lease_s = 0U;
+    net_sync_state();
     return NET_OK;
 }
 
 int net_arp_has(uint32_t ip) {
-    if (ip == 0U || ip == 0xFFFFFFFFU) {
+    if (!s_lwip_inited || ip == 0U || ip == 0xFFFFFFFFU) {
         return 0;
     }
-    uint32_t nh = next_hop_ip(ip);
-    uint8_t dmac[6];
-    return arp_lookup(nh, dmac);
+    ip4_addr_t target;
+    ip4_host_to_lwip(ip, &target);
+    struct eth_addr *eth_ret = NULL;
+    const ip4_addr_t *ip_ret = NULL;
+    return (etharp_find_addr(&s_netif, &target, &eth_ret, &ip_ret) >= 0) ? 1 : 0;
 }
 
 int net_arp_prefetch(uint32_t ip) {
-    if (net_priv_st.ip == 0U || ip == 0U || ip == 0xFFFFFFFFU) {
+    if (!s_lwip_inited || s_st.ip == 0U || ip == 0U || ip == 0xFFFFFFFFU) {
         return NET_ERR_STATE;
     }
-    uint32_t nh = next_hop_ip(ip);
-    uint8_t dmac[6];
-    if (arp_lookup(nh, dmac)) {
+    if (net_arp_has(ip)) {
         return NET_OK;
     }
-    s_arp_prefetch_ip = nh;
-    static const uint8_t zero_mac[6] = { 0U };
-    return send_arp_pkt(1U, k_bcast_mac, net_priv_st.ip, zero_mac, nh);
+    ip4_addr_t target;
+    ip4_host_to_lwip(ip, &target);
+    return (etharp_query(&s_netif, &target, NULL) == ERR_OK) ? NET_OK : NET_ERR_IO;
+}
+
+int net_dhcp_start(uint32_t now_ms) {
+    if (!s_lwip_inited) {
+        return NET_ERR_STATE;
+    }
+    catfish_lwip_set_now(now_ms);
+    refresh_local_mac();
+    dhcp_stop(&s_netif);
+    ip4_addr_t z;
+    ip4_addr_set_zero(&z);
+    netif_set_addr(&s_netif, &z, &z, &z);
+    s_dhcp_started = 1U;
+    s_dhcp_failed = 0U;
+    s_dhcp_start_ms = now_ms;
+    s_st.dhcp_state = NET_DHCP_DISCOVER;
+    s_st.lease_s = 0U;
+    err_t err = dhcp_start(&s_netif);
+    if (err != ERR_OK) {
+        s_dhcp_failed = 1U;
+        s_st.dhcp_state = NET_DHCP_FAILED;
+        return NET_ERR_IO;
+    }
+    net_sync_state();
+    return NET_OK;
 }
 
 void net_tick(uint32_t now_ms) {
-    net_priv_last_now_ms = now_ms;
-
-    if (s_arp_pend_valid && (uint32_t)(now_ms - s_arp_pend_ms) >= 100U) {
-        if (s_arp_pend_retries >= 5U) {
-            s_arp_pend_valid = 0U;
-            s_arp_pend_retries = 0U;
-        } else {
-            s_arp_pend_retries++;
-            s_arp_pend_ms = now_ms;
-            static const uint8_t zero_mac[6] = { 0U };
-            (void)send_arp_pkt(1U, k_bcast_mac, net_priv_st.ip, zero_mac, s_arp_pend_ip);
-        }
+    if (!s_lwip_inited) {
+        return;
     }
-
-    if ((net_priv_st.dhcp_state == NET_DHCP_DISCOVER || net_priv_st.dhcp_state == NET_DHCP_REQUEST) &&
-        (uint32_t)(now_ms - s_dhcp.last_tx_ms) >= 1500U) {
-        if (s_dhcp.retries >= 3U) {
-            net_priv_st.dhcp_state = NET_DHCP_FAILED;
-        } else {
-            s_dhcp.retries++;
-            if (net_priv_st.dhcp_state == NET_DHCP_DISCOVER) {
-                (void)dhcp_send_msg(1U, 0U, 0U, now_ms);
-            } else {
-                (void)dhcp_send_msg(3U, s_dhcp.offered_ip, s_dhcp.server_id, now_ms);
-            }
-        }
+    catfish_lwip_set_now(now_ms);
+    sys_check_timeouts();
+    if (s_dhcp_started && !s_dhcp_failed && s_st.ip == 0U &&
+        (uint32_t)(now_ms - s_dhcp_start_ms) >= 10000U) {
+        s_dhcp_failed = 1U;
     }
-
-    if (s_dns.active && s_dns.result == 0 && (uint32_t)(now_ms - s_dns.last_tx_ms) >= 1500U) {
-        if (s_dns.retries >= 1U) {
-            s_dns.result = -1;
-        } else {
-            s_dns.retries++;
-            (void)dns_send_query(now_ms);
-        }
-    }
-
-    net_priv_tcp_tick(now_ms);
+    net_sync_state();
 }
 
 void net_get_state(struct net_state *out) {
     if (out != NULL) {
-        *out = net_priv_st;
+        if (s_lwip_inited) {
+            net_sync_state();
+        }
+        *out = s_st;
     }
 }

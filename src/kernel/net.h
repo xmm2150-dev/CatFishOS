@@ -1,10 +1,11 @@
 /*
- * net.h - Lightweight freestanding IPv4 stack for CatFishOS.
+ * net.h - Dual-stack freestanding IPv4 + IPv6 network API for CatFishOS.
  *
- * Implements ARP, IPv4, ICMP echo client/server, UDP, DHCPv4 client,
- * DNS A-record resolver, and a single-socket TCP client directly over
- * wifi_send_eth_frame() / wifi_set_eth_rx_cb().  Zero heap, zero float,
- * static BSS (~6 KiB), byte-wise unaligned-safe wire parsing.
+ * Backed by unmodified upstream lwIP 2.2.1 (third_party/lwip/, BSD-3-Clause):
+ *   - IPv4: ARP, ICMP echo client/server, UDP, DHCPv4, DNS (A), TCP client
+ *   - IPv6: NDP (RS/RA/NS/NA/DAD), SLAAC, RDNSS, stateless DHCPv6,
+ *           ICMPv6 echo client/server (ping6), DNS (AAAA + dual-stack), TCP
+ *   - Static lwIP heap/pools inside BSS, zero float, zero 64-bit division.
  */
 #ifndef CATFISHOS_NET_H
 #define CATFISHOS_NET_H
@@ -22,10 +23,14 @@
 
 #define NET_ETH_ARP      0x0806U
 #define NET_ETH_IPV4     0x0800U
+#define NET_ETH_IPV6     0x86DDU
 
 #define NET_PROTO_ICMP   1U
 #define NET_PROTO_TCP    6U
 #define NET_PROTO_UDP    17U
+#define NET_PROTO_ICMPV6 58U
+
+#define NET_IP6_STR_MAX  46U
 
 enum net_dhcp_state {
     NET_DHCP_IDLE     = 0,
@@ -43,6 +48,14 @@ enum net_tcp_state {
     NET_TCP_RESET       = 4
 };
 
+struct net_ip_addr {
+    uint8_t is_ip6; /* 0 = IPv4, 1 = IPv6 */
+    union {
+        uint32_t ip4;      /* host byte order, matching net_ip4() */
+        uint8_t  ip6[16];  /* network byte order (RFC 4291) */
+    } u;
+};
+
 struct net_state {
     uint32_t ip;
     uint32_t mask;
@@ -56,12 +69,26 @@ struct net_state {
     uint8_t  last_ping_ttl;
     uint32_t last_ping_ip;
     uint32_t last_ping_rtt_ms;
+    uint8_t  ip6_ll_valid;
+    uint8_t  ip6_ll_state;
+    uint8_t  ip6_ll[16];
+    uint8_t  ip6_global_valid;
+    uint8_t  ip6_global_state;
+    uint8_t  ip6_global[16];
+    uint8_t  ip6_dns_valid;
+    uint8_t  ip6_dns[16];
+    uint8_t  last_ping_is_ip6;
+    uint8_t  last_ping_ip6[16];
     uint32_t rx_ip;
     uint32_t tx_ip;
+    uint32_t rx_ip6;
+    uint32_t tx_ip6;
     uint32_t rx_arp;
     uint32_t tx_arp;
     uint32_t rx_icmp;
     uint32_t tx_icmp;
+    uint32_t rx_icmp6;
+    uint32_t tx_icmp6;
     uint32_t rx_udp;
     uint32_t tx_udp;
     uint32_t rx_tcp;
@@ -75,9 +102,15 @@ static inline uint32_t net_ip4(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
 
 int  net_parse_ip4(const char *s, uint32_t *out);
 void net_fmt_ip4(uint32_t ip, char *buf, size_t cap);
+int  net_parse_ip6(const char *s, uint8_t out[16]);
+void net_fmt_ip6(const uint8_t ip6[16], char *buf, size_t cap);
+int  net_parse_addr(const char *s, struct net_ip_addr *out);
+void net_fmt_addr(const struct net_ip_addr *addr, char *buf, size_t cap);
 
 void net_init(void);
 void net_reset(void);
+void net_link_up(void);
+void net_link_down(void);
 void net_tick(uint32_t now_ms);
 void net_get_state(struct net_state *out);
 int  net_set_static(uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns);
@@ -93,16 +126,21 @@ int  net_arp_prefetch(uint32_t ip);
 /* DHCPv4 client */
 int  net_dhcp_start(uint32_t now_ms);
 
-/* ICMP Echo client (ping) */
+/* ICMP / ICMPv6 Echo client (ping / ping6) */
 int  net_ping_start(uint32_t dst_ip, uint16_t seq, uint32_t now_ms);
+int  net_ping6_start(const uint8_t dst_ip6[16], uint16_t seq, uint32_t now_ms);
 int  net_ping_poll(uint32_t *out_rtt_ms, uint8_t *out_ttl);
 
-/* DNS A-record resolver */
+/* DNS resolver (prefer_ip6: 0=A, 1=AAAA, 2=AAAA with A fallback) */
 int  net_dns_start(const char *host, uint32_t now_ms);
+int  net_dns_start_family(const char *host, int prefer_ip6, uint32_t now_ms);
 int  net_dns_poll(uint32_t *out_ip);
+int  net_dns_poll_addr(struct net_ip_addr *out_addr);
 
-/* Single-socket TCP client */
+/* Single-socket dual-stack TCP client */
 int      net_tcp_connect(uint32_t dst_ip, uint16_t dst_port, uint32_t now_ms);
+int      net_tcp_connect6(const uint8_t dst_ip6[16], uint16_t dst_port, uint32_t now_ms);
+int      net_tcp_connect_addr(const struct net_ip_addr *dst, uint16_t dst_port, uint32_t now_ms);
 int      net_tcp_is_established(void);
 int      net_tcp_is_closed(void);
 int      net_tcp_peer_closed(void);

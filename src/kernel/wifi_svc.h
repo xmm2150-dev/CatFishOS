@@ -38,7 +38,9 @@ int wifi_svc_off(void);
 
 int wifi_svc_dhcp(void);
 int wifi_svc_ping(const char *host, uint32_t count);
+int wifi_svc_ping6(const char *host, uint32_t count);
 int wifi_svc_dns(const char *host);
+int wifi_svc_dns6(const char *host);
 int wifi_svc_http(const char *host, const char *path);
 int wifi_svc_set_pm_policy(uint32_t policy);
 uint32_t wifi_svc_get_pm_policy(void);

@@ -364,6 +364,13 @@ int shell_cmd_wifi(int argc, char *argv[]) {
         klogf("[SHELL] wifi ip=%s mask=%s gw=%s dns=%s dhcp=%u arp=%u rx=%u tx=%u\n",
               sip, smask, sgw, sdns, (unsigned)nst.dhcp_state,
               (unsigned)nst.arp_entries, (unsigned)nst.rx_ip, (unsigned)nst.tx_ip);
+        if (nst.ip6_ll_valid || nst.ip6_global_valid || nst.ip6_ll_state != 0U) {
+            char s6ll[NET_IP6_STR_MAX], s6g[NET_IP6_STR_MAX];
+            net_fmt_ip6(nst.ip6_ll, s6ll, sizeof(s6ll));
+            net_fmt_ip6(nst.ip6_global, s6g, sizeof(s6g));
+            klogf("[SHELL] wifi ip6=%s(v=%u) ll=%s(v=%u)\n",
+                  s6g, (unsigned)nst.ip6_global_valid, s6ll, (unsigned)nst.ip6_ll_valid);
+        }
         if (!is_diag) {
             return 0;
         }
@@ -400,12 +407,22 @@ int shell_cmd_wifi(int argc, char *argv[]) {
               (unsigned)st.mac_addr[0], (unsigned)st.mac_addr[1],
               (unsigned)st.mac_addr[2], (unsigned)st.mac_addr[3],
               (unsigned)st.mac_addr[4], (unsigned)st.mac_addr[5]);
-        klogf("[SHELL] net arp=%u(%u/%u) ip=%u/%u icmp=%u/%u udp=%u/%u tcp=%u/%u(st=%u)\n",
+        klogf("[SHELL] net arp=%u(%u/%u) ip=%u/%u ip6=%u/%u icmp=%u/%u icmp6=%u/%u udp=%u/%u tcp=%u/%u(st=%u)\n",
               (unsigned)nst.arp_entries, (unsigned)nst.rx_arp, (unsigned)nst.tx_arp,
               (unsigned)nst.rx_ip, (unsigned)nst.tx_ip,
+              (unsigned)nst.rx_ip6, (unsigned)nst.tx_ip6,
               (unsigned)nst.rx_icmp, (unsigned)nst.tx_icmp,
+              (unsigned)nst.rx_icmp6, (unsigned)nst.tx_icmp6,
               (unsigned)nst.rx_udp, (unsigned)nst.tx_udp,
               (unsigned)nst.rx_tcp, (unsigned)nst.tx_tcp, (unsigned)nst.tcp_state);
+        char s6ll[NET_IP6_STR_MAX], s6g[NET_IP6_STR_MAX], s6d[NET_IP6_STR_MAX];
+        net_fmt_ip6(nst.ip6_ll, s6ll, sizeof(s6ll));
+        net_fmt_ip6(nst.ip6_global, s6g, sizeof(s6g));
+        net_fmt_ip6(nst.ip6_dns, s6d, sizeof(s6d));
+        klogf("[SHELL] net ip6=%s(st=%x) ll=%s(st=%x) dns6=%s(v=%u)\n",
+              s6g, (unsigned)nst.ip6_global_state,
+              s6ll, (unsigned)nst.ip6_ll_state,
+              s6d, (unsigned)nst.ip6_dns_valid);
         return 0;
     }
     if (argc == 2 && str_eq(argv[1], "dhcp")) {
@@ -431,6 +448,20 @@ int shell_cmd_wifi(int argc, char *argv[]) {
         klogf("[SHELL] wifi ping %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
         return (rc == WIFI_SVC_OK) ? 0 : -1;
     }
+    if ((argc == 3 || argc == 4) && str_eq(argv[1], "ping6")) {
+        if (!wifi_svc_is_running()) {
+            klogf("[SHELL] net ping6 requires wifi_svc\n");
+            return -1;
+        }
+        uint32_t cnt = 4U;
+        if (argc == 4 && (parse_u32_dec(argv[3], &cnt) != 0 || cnt == 0U || cnt > 10U)) {
+            klogf("[SHELL] err: wifi ping6 <host> [1..10]\n");
+            return -1;
+        }
+        int rc = wifi_svc_ping6(argv[2], cnt);
+        klogf("[SHELL] wifi ping6 %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
+        return (rc == WIFI_SVC_OK) ? 0 : -1;
+    }
     if (argc == 3 && str_eq(argv[1], "dns")) {
         if (!wifi_svc_is_running()) {
             klogf("[SHELL] net dns requires wifi_svc\n");
@@ -438,6 +469,15 @@ int shell_cmd_wifi(int argc, char *argv[]) {
         }
         int rc = wifi_svc_dns(argv[2]);
         klogf("[SHELL] wifi dns %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
+        return (rc == WIFI_SVC_OK) ? 0 : -1;
+    }
+    if (argc == 3 && str_eq(argv[1], "dns6")) {
+        if (!wifi_svc_is_running()) {
+            klogf("[SHELL] net dns6 requires wifi_svc\n");
+            return -1;
+        }
+        int rc = wifi_svc_dns6(argv[2]);
+        klogf("[SHELL] wifi dns6 %s\n", (rc == WIFI_SVC_OK) ? "started" : ((rc == WIFI_SVC_BUSY) ? "busy" : "err"));
         return (rc == WIFI_SVC_OK) ? 0 : -1;
     }
     if ((argc == 3 || argc == 4) && str_eq(argv[1], "http")) {
@@ -665,7 +705,8 @@ int shell_cmd_wifi(int argc, char *argv[]) {
         return 0;
     }
     if (wifi_shell_raw_is_cmd(argc, argv)) {
-        if (wifi_shell_hw_acquire(1) != 0) {
+        int require_off = !str_eq(argv[1], "wmi");
+        if (wifi_shell_hw_acquire(require_off) != 0) {
             return -1;
         }
         int rrc = wifi_shell_raw_exec(argc, argv);
@@ -730,6 +771,6 @@ int shell_cmd_wifi(int argc, char *argv[]) {
         }
         return (rc == WIFI_OK) ? 0 : -1;
     }
-    klogf("[SHELL] err: usage: wifi [status|ip|dhcp|ping <host> [n]|dns <host>|http <host> [path]|probe|poll [ms]|regs|mux on|off|up|down|reg <r> [v]|erd <a> [n]|ewr <a> <hex>|wrd <a32>|bmi|boot [0..3]|spi info|spi dump|spi init [div]|spi xfer <hex>|scan [ssid]|bss|connect <ssid> [pass]|disconnect|off]\n");
+    klogf("[SHELL] err: usage: wifi [status|ip|dhcp|ping <host> [n]|ping6 <host> [n]|dns <host>|dns6 <host>|http <host> [path]|probe|poll [ms]|regs|mux on|off|up|down|reg <r> [v]|erd <a> [n]|ewr <a> <hex>|wrd <a32>|bmi|boot [0..3]|spi info|spi dump|spi init [div]|spi xfer <hex>|scan [ssid]|bss|connect <ssid> [pass]|disconnect|off]\n");
     return -1;
 }

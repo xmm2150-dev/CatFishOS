@@ -40,6 +40,7 @@ uint32_t uptime_ms(void) { return g_ticks * TIME_TICK_MS; }
 int  usb_is_configured(void) { return g_usb_cfg; }
 void usb_poll_ep0(void) {}
 int  dwc2_irq_is_enabled(void) { return 1; }
+int  dwc2_irq_recover_if_needed(void) { return 0; }
 int  dwc2_poll_rx(void) { return 0; }
 uint32_t dwc2_rx_available(void) { return 0U; }
 uint32_t dwc2_rx_packets(void) { return g_usb_rx_pkts; }

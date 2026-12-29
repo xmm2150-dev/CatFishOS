@@ -104,6 +104,7 @@ static uint32_t g_bulk_mps_shift = 6U;
 static volatile uint32_t g_configured = 0U;
 static volatile uint8_t s_irq_enabled = 0U;
 static volatile uint8_t s_irq_pending = 0U;
+static volatile uint8_t s_irq_overflow = 0U;
 static volatile uint32_t s_irq_hits = 0U;
 static volatile uint32_t s_irq_storms = 0U;
 static uint32_t s_storm_streak = 0U;
@@ -336,8 +337,8 @@ static void ep0_send_data(const void *buf, uint32_t len) {
     /* All callers pass descriptors <= 26 B (or 0/2 B), but the payload is
      * staged in ep0_data_buf: never copy past it.  Clamping cannot cut a
      * real transfer, only a caller bug, which is counted. */
-    if (len > sizeof(ep0_data_buf)) {
-        len = sizeof(ep0_data_buf);
+    if (len > EP0_MPS) {
+        len = EP0_MPS;
         s_ep0_overruns++;
     }
     if (len > 0U && buf != (const void *)ep0_data_buf) {
@@ -377,14 +378,20 @@ static void ep0_handle_setup(void) {
             ep0_send_data(0, 0U);
         } else if (b_req == 0x09U) { /* SET_CONFIGURATION */
             dwc2_configure_fifos();
-            dwc2_enable_log_ep();
             if (w_val != 0U) {
+                dwc2_enable_log_ep();
                 dwc2_enable_rx_ep();
                 g_configured = 1U;
                 dwc2_rx_arm();
             } else {
                 g_configured = 0U;
+                s_tx_armed = 0U;
                 s_rx_armed = 0;
+                s_tx_reset_gen++;
+                dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
+                dwc2_ep_disable(DWC2_DOEPCTL(SHELL_OUT_EP), DWC2_DOEPINT(SHELL_OUT_EP), 0, 0U);
+                wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
+                wr32(DWC2_DOEPINT(SHELL_OUT_EP), 0xFFFFFFFFU);
             }
             ep0_send_data(0, 0U);
         } else if (b_req == 0x06U) { /* GET_DESCRIPTOR */
@@ -399,7 +406,7 @@ static void ep0_handle_setup(void) {
             } else if (dtype == 3U) {
                 if (didx == 0U) { ptr = s_str0_desc; dlen = sizeof(s_str0_desc); }
                 else if (didx == 1U) { ptr = s_str1_desc; dlen = sizeof(s_str1_desc); }
-                else { ptr = s_str2_desc; dlen = sizeof(s_str2_desc); }
+                else if (didx == 2U) { ptr = s_str2_desc; dlen = sizeof(s_str2_desc); }
             }
             if (ptr != 0) {
                 if (dlen > w_len) dlen = w_len;
@@ -407,6 +414,9 @@ static void ep0_handle_setup(void) {
                 ep0_status_out();
             } else {
                 wr32(DWC2_DIEPCTL(0U), rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
+                if ((bm_req & 0x80U) == 0U && w_len > 0U) {
+                    wr32(DWC2_DOEPCTL(0U), rd32(DWC2_DOEPCTL(0U)) | DEPCTL_STALL);
+                }
             }
         } else if (b_req == 0x00U) { /* GET_STATUS */
             ep0_data_buf[0] = 0U;
@@ -442,13 +452,22 @@ static void ep0_handle_setup(void) {
                 ep0_send_data(0, 0U);
             } else {
                 wr32(DWC2_DIEPCTL(0U), rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
+                if ((bm_req & 0x80U) == 0U && w_len > 0U) {
+                    wr32(DWC2_DOEPCTL(0U), rd32(DWC2_DOEPCTL(0U)) | DEPCTL_STALL);
+                }
             }
         } else {
             wr32(DWC2_DIEPCTL(0U), rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
+            if ((bm_req & 0x80U) == 0U && w_len > 0U) {
+                wr32(DWC2_DOEPCTL(0U), rd32(DWC2_DOEPCTL(0U)) | DEPCTL_STALL);
+            }
         }
     } else {
         /* No class/vendor requests in the log protocol. */
         wr32(DWC2_DIEPCTL(0U), rd32(DWC2_DIEPCTL(0U)) | DEPCTL_STALL);
+        if ((bm_req & 0x80U) == 0U && w_len > 0U) {
+            wr32(DWC2_DOEPCTL(0U), rd32(DWC2_DOEPCTL(0U)) | DEPCTL_STALL);
+        }
     }
 
     ep0_arm_setup();
@@ -475,8 +494,12 @@ static void dwc2_handle_disconnect(void) {
     wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
     wr32(DWC2_DOEPINT(SHELL_OUT_EP), 0xFFFFFFFFU);
     s_rx_armed = 0;
-    s_rx_head = 0U;
-    s_rx_tail = 0U;
+    {
+        uint32_t rx_flags = irq_save();
+        s_rx_head = 0U;
+        s_rx_tail = 0U;
+        irq_restore(rx_flags);
+    }
     ep0_arm_setup();
 }
 
@@ -513,8 +536,12 @@ void usb_poll_ep0(void) {
         s_tx_armed = 0U;
         s_tx_reset_gen++;
         s_rx_armed = 0;
-        s_rx_head = 0U;
-        s_rx_tail = 0U;
+        {
+            uint32_t rx_flags = irq_save();
+            s_rx_head = 0U;
+            s_rx_tail = 0U;
+            irq_restore(rx_flags);
+        }
         if (s_irq_enabled != 0U) {
             dwc2_program_irq_masks();
         }
@@ -640,6 +667,15 @@ int usb_log_init(void) {
     wr32(DWC2_DCTL, rd32(DWC2_DCTL) & ~DCTL_SFTDISCON); /* Connect */
 
     g_configured = 0U;
+    s_tx_armed = 0U;
+    s_rx_armed = 0;
+    s_tx_reset_gen++;
+    {
+        uint32_t rx_flags = irq_save();
+        s_rx_head = 0U;
+        s_rx_tail = 0U;
+        irq_restore(rx_flags);
+    }
     s_usb_progress = 0U;
     s_storm_streak = 0U;
     ep0_arm_setup();
@@ -667,6 +703,9 @@ int dwc2_bulk_in_start(const void *buf, uint32_t len) {
     if (g_configured == 0U || (rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
         return -1;
     }
+    if (buf == NULL || ((uintptr_t)buf & 3U) != 0U || len > 65472U) {
+        return -1;
+    }
     if ((rd32(DWC2_DIEPCTL(LOG_IN_EP)) & DEPCTL_EPENA) != 0U) {
         dwc2_ep_disable(DWC2_DIEPCTL(LOG_IN_EP), DWC2_DIEPINT(LOG_IN_EP), 1, LOG_IN_EP);
     }
@@ -676,8 +715,8 @@ int dwc2_bulk_in_start(const void *buf, uint32_t len) {
     if (len > 0U) {
         dcache_clean_range(buf, len);
     }
-    s_tx_armed = 1U;
     wr32(DWC2_DIEPINT(LOG_IN_EP), 0xFFFFFFFFU);
+    s_tx_armed = 1U;
     wr32(DWC2_DIEPTSIZ(LOG_IN_EP), (pktcnt << 19) | (len & 0x7FFFFU));
     wr32(DWC2_DIEPDMA(LOG_IN_EP), (uint32_t)(uintptr_t)buf);
     cp15_drain_write_buffer();
@@ -802,6 +841,7 @@ void dwc2_irq_enable(int on) {
     uint32_t flags = irq_save();
     if (on != 0) {
         s_irq_pending = 0U;
+        s_irq_overflow = 0U;
         s_storm_streak = 0U;
         s_usb_progress = 0U;
         wr32(DWC2_GINTSTS, GINTSTS_USBRST | GINTSTS_ENUMDONE | GINTSTS_USBSUSP);
@@ -812,6 +852,7 @@ void dwc2_irq_enable(int on) {
     } else {
         s_irq_enabled = 0U;
         s_irq_pending = 0U;
+        s_irq_overflow = 0U;
         wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) & ~GAHBCFG_GLBLINTR);
         wr32(DWC2_GINTMSK, 0U);
         wr32(DWC2_DAINTMSK, 0U);
@@ -839,9 +880,10 @@ void usb_irq_handler(uint32_t src) {
             .arg = { src, gint, 0U, 0U }
         };
         if (ipc_send_from_isr(s_evt_port, &ev) != IPC_OK) {
+            /* Keep GLBLINTR masked on queue overflow to avoid an infinite
+             * level-IRQ livelock; idle hook polls and restores GLBLINTR. */
             s_irq_pending = 0U;
-            wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) | GAHBCFG_GLBLINTR);
-            mmio_barrier();
+            s_irq_overflow = 1U;
         }
     } else if (s_evt_port == IPC_PORT_NONE) {
         wr32(DWC2_GAHBCFG, rd32(DWC2_GAHBCFG) | GAHBCFG_GLBLINTR);
@@ -874,22 +916,25 @@ static void dwc2_clear_residual_irqs(int force_all) {
         wr32(DWC2_DOEPINT(SHELL_OUT_EP), doep2_clr);
     }
 
-    uint32_t g = rd32(DWC2_GINTSTS);
-    if ((g & GINTSTS_OTGINT) != 0U) {
-        uint32_t gotg = rd32(DWC2_GOTGINT);
-        if (gotg != 0U) {
-            wr32(DWC2_GOTGINT, gotg);
+    if (force_all) {
+        uint32_t g = rd32(DWC2_GINTSTS);
+        if ((g & GINTSTS_OTGINT) != 0U) {
+            uint32_t gotg = rd32(DWC2_GOTGINT);
+            if (gotg != 0U) {
+                wr32(DWC2_GOTGINT, gotg);
+            }
         }
-    }
-    uint32_t g_w1c = g & (GINTSTS_USBSUSP | GINTSTS_USBRST | GINTSTS_ENUMDONE);
-    if (g_w1c != 0U) {
-        wr32(DWC2_GINTSTS, g_w1c);
+        uint32_t g_w1c = g & (GINTSTS_USBSUSP | GINTSTS_USBRST | GINTSTS_ENUMDONE);
+        if (g_w1c != 0U) {
+            wr32(DWC2_GINTSTS, g_w1c);
+        }
     }
 }
 
 void dwc2_irq_service_complete(void) {
     uint32_t flags = irq_save();
     s_irq_pending = 0U;
+    s_irq_overflow = 0U;
 
     if (g_configured != 0U && (rd32(DWC2_DSTS) & DSTS_SUSPSTS) != 0U) {
         s_tx_armed = 0U;
@@ -930,6 +975,21 @@ void dwc2_irq_service_complete(void) {
         mmio_barrier();
     }
     irq_restore(flags);
+}
+
+int dwc2_irq_recover_if_needed(void) {
+    uint32_t flags = irq_save();
+    if (s_irq_overflow == 0U || s_irq_enabled == 0U) {
+        irq_restore(flags);
+        return 0;
+    }
+    s_irq_overflow = 0U;
+    irq_restore(flags);
+
+    usb_poll_ep0();
+    (void)dwc2_poll_rx();
+    dwc2_irq_service_complete();
+    return 1;
 }
 
 int dwc2_irq_is_enabled(void) {

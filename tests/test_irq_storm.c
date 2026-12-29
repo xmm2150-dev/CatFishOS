@@ -369,6 +369,26 @@ static void test_dwc2_suspend_and_storm_guard(void) {
     assert(dwc2_irq_storms() == 1U);
     assert((host_test_dwc2_rd32(DWC2_BASE + 0x014U) & g_d_gintmsk) == 0U);
     assert((g_d_gintmsk & ((1U << 12) | (1U << 13))) == ((1U << 12) | (1U << 13)));
+
+    /* Simulate IPC_PORT_USB queue overflow in ISR: GLBLINTR must be masked, and
+     * dwc2_irq_recover_if_needed() must drain and re-enable GLBLINTR cleanly. */
+    dwc2_irq_enable(1);
+    assert((g_d_gahbcfg & 1U) != 0U);
+    struct ipc_msg fill;
+    memset(&fill, 0, sizeof(fill));
+    fill.type = IPC_MSG_IRQ_EVENT;
+    for (uint32_t i = 0U; i < 128U; i++) {
+        if (ipc_send_from_isr(IPC_PORT_USB, &fill) != IPC_OK) {
+            break;
+        }
+    }
+    g_d_gintsts = (1U << 11);
+    usb_irq_handler(9U);
+    assert((g_d_gahbcfg & 1U) == 0U); /* masked after queue overflow */
+    assert(dwc2_irq_recover_if_needed() == 1);
+    assert((g_d_gahbcfg & 1U) != 0U); /* recovered */
+    assert(dwc2_irq_recover_if_needed() == 0);
+    (void)ipc_pump();
 }
 
 static int is_i2c_pcl(uint32_t addr) {

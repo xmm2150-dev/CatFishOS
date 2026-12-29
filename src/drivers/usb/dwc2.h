@@ -71,6 +71,7 @@ void dwc2_set_event_port(ipc_port_t dst);
 void dwc2_irq_enable(int on);
 void usb_irq_handler(uint32_t src);
 void dwc2_irq_service_complete(void);
+int dwc2_irq_recover_if_needed(void);
 int dwc2_irq_is_enabled(void);
 uint32_t dwc2_irq_count(void);
 uint32_t dwc2_irq_storms(void);

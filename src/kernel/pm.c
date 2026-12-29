@@ -3,6 +3,7 @@
  */
 
 #include "pm.h"
+#include "irq.h"
 #include "lcd.h"
 #include "log.h"
 #include "time.h"
@@ -19,6 +20,7 @@ static uint32_t s_sleep_start_ms;
 static uint32_t s_sleep_count;
 static uint32_t s_total_sleep_ms;
 static uint32_t s_idle_timer_id;
+static uint8_t  s_pm_transitioning;
 
 static struct pm_bat_sample s_bat_hist[PM_BAT_HIST_MAX];
 static uint16_t             s_bat_count;
@@ -48,13 +50,28 @@ static uint32_t pm_next_idle_delay_ms(void) {
 }
 
 static void pm_arm_idle_timer(uint32_t delay_ms) {
-    if (s_idle_timer_id != 0U) {
-        (void)ipc_timer_cancel(s_idle_timer_id);
-        s_idle_timer_id = 0U;
+    uint32_t flags = irq_save();
+    uint32_t old_id = s_idle_timer_id;
+    s_idle_timer_id = 0U;
+    uint8_t state = s_state;
+    irq_restore(flags);
+    if (old_id != 0U) {
+        (void)ipc_timer_cancel(old_id);
     }
-    if (delay_ms > 0U && s_state != PM_SLEEP && ipc_is_initialized()) {
-        (void)ipc_timer_add(IPC_PORT_KERNEL, delay_ms, 0,
-                            PM_TIMER_COOKIE_IDLE, &s_idle_timer_id);
+    if (delay_ms > 0U && state != PM_SLEEP && ipc_is_initialized()) {
+        uint32_t new_id = 0U;
+        if (ipc_timer_add(IPC_PORT_KERNEL, delay_ms, 0,
+                          PM_TIMER_COOKIE_IDLE, &new_id) == IPC_OK) {
+            flags = irq_save();
+            if (s_state != PM_SLEEP && s_idle_timer_id == 0U) {
+                s_idle_timer_id = new_id;
+                new_id = 0U;
+            }
+            irq_restore(flags);
+            if (new_id != 0U) {
+                (void)ipc_timer_cancel(new_id);
+            }
+        }
     }
 }
 
@@ -90,9 +107,12 @@ void pm_enter_dim(void) {
     if (s_state != PM_ACTIVE) {
         return;
     }
-    if (s_idle_timer_id != 0U) {
-        (void)ipc_timer_cancel(s_idle_timer_id);
-        s_idle_timer_id = 0U;
+    uint32_t flags = irq_save();
+    uint32_t old_id = s_idle_timer_id;
+    s_idle_timer_id = 0U;
+    irq_restore(flags);
+    if (old_id != 0U) {
+        (void)ipc_timer_cancel(old_id);
     }
 
     s_state = PM_DIM;
@@ -111,17 +131,22 @@ void pm_enter_dim(void) {
 }
 
 void pm_enter_sleep(void) {
-    if (s_state == PM_SLEEP) {
+    uint32_t flags = irq_save();
+    if (s_state == PM_SLEEP || s_pm_transitioning != 0U) {
+        irq_restore(flags);
         return;
     }
-    if (s_idle_timer_id != 0U) {
-        (void)ipc_timer_cancel(s_idle_timer_id);
-        s_idle_timer_id = 0U;
-    }
-
+    s_pm_transitioning = 1U;
+    uint32_t old_id = s_idle_timer_id;
+    s_idle_timer_id = 0U;
     s_state = PM_SLEEP;
     s_sleep_start_ms = uptime_ms();
     s_sleep_count++;
+    irq_restore(flags);
+
+    if (old_id != 0U) {
+        (void)ipc_timer_cancel(old_id);
+    }
 
     if (s_hooks.on_display_sleep != NULL) {
         s_hooks.on_display_sleep();
@@ -138,20 +163,32 @@ void pm_enter_sleep(void) {
     if (time_get_dvfs_mode() != CPU_DVFS_OFF) {
         (void)time_set_cpu_26m(1);
     }
+    flags = irq_save();
+    s_pm_transitioning = 0U;
+    irq_restore(flags);
     klog_dbg("[PM] sleep (deep_idle=1)\n");
 }
 
 void pm_wake(void) {
+    uint32_t flags = irq_save();
+    if (s_pm_transitioning != 0U) {
+        irq_restore(flags);
+        return;
+    }
     if (s_state != PM_SLEEP) {
+        irq_restore(flags);
         pm_note_activity();
         return;
     }
+    s_pm_transitioning = 1U;
+    s_total_sleep_ms += (uint32_t)(uptime_ms() - s_sleep_start_ms);
+    s_state = PM_ACTIVE;
+    irq_restore(flags);
+
     if (time_get_dvfs_mode() != CPU_DVFS_OFF) {
         (void)time_set_cpu_26m(0);
     }
     time_set_deep_idle(0);
-    s_total_sleep_ms += (uint32_t)(uptime_ms() - s_sleep_start_ms);
-    s_state = PM_ACTIVE;
 
     /* Power touchscreen rail before lcd_sleep(0)'s 120 ms SLPOUT wait so
      * controller POR overlaps with panel wake. */
@@ -174,6 +211,9 @@ void pm_wake(void) {
     if (s_hooks.on_pmu_resched != NULL) {
         s_hooks.on_pmu_resched(PM_PMU_ACTIVE_MS);
     }
+    flags = irq_save();
+    s_pm_transitioning = 0U;
+    irq_restore(flags);
     pm_note_activity();
     klog_dbg("[PM] wake\n");
 }
@@ -236,13 +276,16 @@ static void pm_sync_idle_timer(void) {
 }
 
 void pm_set_auto_dim_ms(uint32_t ms) {
+    uint32_t flags = irq_save();
     if (s_auto_sleep_ms > 0U && ms >= s_auto_sleep_ms) {
         ms = 0U;
     }
     s_auto_dim_ms = ms;
-    if (s_state == PM_DIM) {
+    uint8_t state = s_state;
+    irq_restore(flags);
+    if (state == PM_DIM) {
         pm_note_activity();
-    } else if (s_state == PM_ACTIVE) {
+    } else if (state == PM_ACTIVE) {
         pm_sync_idle_timer();
     }
 }
@@ -252,10 +295,12 @@ uint32_t pm_get_auto_dim_ms(void) {
 }
 
 void pm_set_auto_sleep_ms(uint32_t ms) {
+    uint32_t flags = irq_save();
     s_auto_sleep_ms = ms;
     if (ms > 0U && s_auto_dim_ms >= ms) {
         s_auto_dim_ms = (ms >= 10000U) ? (ms - 5000U) : (ms / 2U);
     }
+    irq_restore(flags);
     pm_sync_idle_timer();
 }
 
@@ -268,7 +313,11 @@ void pm_handle_timer(const struct ipc_msg *msg) {
         msg->arg[1] != PM_TIMER_COOKIE_IDLE) {
         return;
     }
-    s_idle_timer_id = 0U;
+    uint32_t flags = irq_save();
+    if (s_idle_timer_id == msg->arg[0]) {
+        s_idle_timer_id = 0U;
+    }
+    irq_restore(flags);
     pm_sync_idle_timer();
 }
 
@@ -310,6 +359,7 @@ void pm_record_battery_sample(uint32_t now_ms, uint8_t pct, uint8_t valid, uint8
         flags |= PM_BAT_F_VALID;
     }
 
+    uint32_t flags_irq = irq_save();
     if (!s_bat_session_init || (charging ? 1U : 0U) != s_bat_session_chg) {
         s_bat_session_init = 1U;
         s_bat_session_chg = charging ? 1U : 0U;
@@ -337,9 +387,11 @@ void pm_record_battery_sample(uint32_t now_ms, uint8_t pct, uint8_t valid, uint8
         if (now_s <= last->uptime_s) {
             last->pct = pct;
             last->flags = flags;
+            irq_restore(flags_irq);
             return;
         }
         if (last->pct == pct && last->flags == flags && (now_s - last->uptime_s) < 300U) {
+            irq_restore(flags_irq);
             return;
         }
     }
@@ -366,11 +418,13 @@ void pm_record_battery_sample(uint32_t now_ms, uint8_t pct, uint8_t valid, uint8
     s_bat_hist[s_bat_count].pct = pct;
     s_bat_hist[s_bat_count].flags = flags;
     s_bat_count++;
+    irq_restore(flags_irq);
 }
 
 uint32_t pm_get_battery_history(struct pm_bat_sample *out, uint32_t max,
                                 struct pm_bat_hist_meta *meta) {
     uint32_t now_s = uptime_ms() / 1000U;
+    uint32_t flags_irq = irq_save();
     uint32_t n = (s_bat_count < max) ? (uint32_t)s_bat_count : max;
     if (out != NULL && n > 0U) {
         uint32_t start = (uint32_t)s_bat_count - n;
@@ -386,5 +440,6 @@ uint32_t pm_get_battery_history(struct pm_bat_sample *out, uint32_t max,
         meta->session_s = (now_s >= s_bat_session_start_s)
                         ? (now_s - s_bat_session_start_s) : 0U;
     }
+    irq_restore(flags_irq);
     return n;
 }

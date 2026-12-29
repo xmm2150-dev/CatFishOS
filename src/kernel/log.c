@@ -27,6 +27,7 @@ static uint32_t s_head;
 static uint32_t s_tail;
 static uint32_t s_fb_tail;
 static uint32_t s_dropped_bytes;
+static uint8_t  s_ring_wrapped;
 
 static uint8_t s_dma_buf_fallback[LOG_DMA_BYTES] __attribute__((aligned(32)));
 static uint8_t *s_dma_buf = s_dma_buf_fallback;
@@ -54,6 +55,7 @@ void log_init(void) {
     s_tail = 0U;
     s_fb_tail = 0U;
     s_dropped_bytes = 0U;
+    s_ring_wrapped = 0U;
     s_dma_end = 0U;
     s_dma_busy = 0;
     s_busy_polls = 0U;
@@ -115,7 +117,7 @@ uint32_t log_copy_tail(char *dst, uint32_t cap) {
         return 0U;
     }
     uint32_t flags = irq_save();
-    uint32_t total = (s_head >= LOG_RING_BYTES) ? LOG_RING_BYTES : s_head;
+    uint32_t total = (s_ring_wrapped != 0U || s_head >= LOG_RING_BYTES) ? LOG_RING_BYTES : s_head;
     uint32_t want = (total < (cap - 1U)) ? total : (cap - 1U);
     if (want == 0U) {
         dst[0] = '\0';
@@ -137,6 +139,9 @@ static void ring_putc(char c) {
     }
     s_ring[s_head & LOG_RING_MASK] = (uint8_t)c;
     s_head++;
+    if (s_head == LOG_RING_BYTES) {
+        s_ring_wrapped = 1U;
+    }
 }
 
 static void ring_puts(const char *s) {
@@ -304,14 +309,16 @@ int log_has_pending(void) {
     return pending;
 }
 
-static void log_flush_poll_locked(void);
+static void log_flush_poll_usb_locked(void);
 
 void log_flush_sync(uint32_t max_polls) {
     uint32_t t0_ms = uptime_ms();
     int use_ms = irq_enabled();
     for (uint32_t i = 0U; i < max_polls && log_has_pending(); i++) {
+        /* Drain fbcon outside sched_preempt_disable() so LCD WFI stays preemptible. */
+        log_drain_fbcon();
         sched_preempt_disable();
-        log_flush_poll_locked();
+        log_flush_poll_usb_locked();
         if (dwc2_irq_is_enabled()) {
             /* Do NOT call dwc2_irq_service_complete() in a tight poll loop:
              * 32 polls finish in ~5 us at 208 MHz and falsely trip the DWC2
@@ -356,8 +363,7 @@ void log_service_or_wfi(void) {
     irq_restore(flags);
 }
 
-static void log_flush_poll_locked(void) {
-    log_drain_fbcon();
+static void log_flush_poll_usb_locked(void) {
 
     if (s_dma_busy) {
         if (!usb_is_configured() || dwc2_tx_reset_gen() != s_dma_tx_gen) {
@@ -442,21 +448,27 @@ static void log_flush_poll_locked(void) {
 }
 
 void log_flush_poll(void) {
+    log_drain_fbcon();
     sched_preempt_disable();
-    log_flush_poll_locked();
+    log_flush_poll_usb_locked();
     sched_preempt_enable();
 }
 
 int log_ipc_idle_step(void *ctx) {
     (void)ctx;
+    log_drain_fbcon();
     sched_preempt_disable();
-    log_flush_poll_locked();
+    log_flush_poll_usb_locked();
     int more;
     if (dwc2_irq_is_enabled()) {
+        /* If an earlier USB IRQ dropped its IPC wake on a full queue and left
+         * GLBLINTR masked, recover here so USB does not stay wedged forever. */
+        int recovered = dwc2_irq_recover_if_needed();
         /* EP0, EP2 OUT, and EP1 IN completion are driven by ICU_SRC_USB (9);
          * return 0 while DMA is in flight or stalled so idle/ipc_run sleeps in WFI. */
         uint32_t flags = irq_save();
-        more = ((fbcon_is_ready() && s_head != s_fb_tail) ||
+        more = (recovered ||
+                (fbcon_is_ready() && s_head != s_fb_tail) ||
                 (!s_dma_busy && !s_usb_tx_stalled && usb_is_configured() && s_head != s_tail)) ? 1 : 0;
         irq_restore(flags);
         if (dwc2_rx_available() > 0U) {

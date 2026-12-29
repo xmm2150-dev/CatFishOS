@@ -54,7 +54,7 @@
 #include "thread.h"
 #include "time.h"
 #include "tsp.h"
-#include "ui.h"
+#include "ui_host.h"
 
 #include <stddef.h>
 
@@ -79,14 +79,17 @@ static void on_input_event(const struct ipc_msg *msg, void *ctx) {
         return;
     }
     if (pm_is_sleeping()) {
-        if (!ui_is_active() && msg->type == IPC_MSG_KEY_DOWN &&
+        if (msg->type == IPC_MSG_KEY_DOWN &&
             (msg->arg[0] == KPD_KEY_POWER || msg->arg[0] == KPD_KEY_HOME)) {
             pm_wake();
-            return;
         }
-    } else {
-        pm_note_activity();
+        return;
     }
+    if (msg->type == IPC_MSG_KEY_DOWN && msg->arg[0] == KPD_KEY_POWER) {
+        pm_enter_sleep();
+        return;
+    }
+    pm_note_activity();
     if (log_get_input_trace()) {
         if (msg->type == IPC_MSG_KEY_DOWN || msg->type == IPC_MSG_KEY_UP) {
             uint8_t key = (uint8_t)msg->arg[0];
@@ -115,7 +118,7 @@ static void on_input_event(const struct ipc_msg *msg, void *ctx) {
                   (unsigned)msg->arg[3]);
         }
     }
-    ui_handle_input(msg);
+    ui_host_handle_input(msg);
 }
 
 static void on_pm_resched_pmu(uint32_t interval_ms) {
@@ -439,7 +442,7 @@ static void boot_display(void) {
     /* LCD panel bring-up: wire battery guard + SDRAM framebuffer before lcd_init(). */
     lcd_set_battery_check_hook(pmu_battery_present);
     lcd_set_dma_wait_hook(lcd_wait_dcc_irq);
-    uint16_t *lcd_fb = (uint16_t *)kmalloc_aligned(LCD_FRAMEBUFFER_BYTES, 32U);
+    uint16_t *lcd_fb = (uint16_t *)kmalloc_aligned(LCD_FB_ALLOC_BYTES, 4096U);
     if (lcd_fb != NULL) {
         lcd_attach_framebuffer(lcd_fb);
         klog_dbg("[LCD] fb attached @%x (%uB)\n",
@@ -512,14 +515,8 @@ static void boot_peripherals(void) {
     i2c_set_lock_hooks(sched_preempt_disable, sched_preempt_enable);
     (void)i2c_init(I2C_BUS_TSP);
     (void)i2c_init(I2C_BUS_PMU);
-    tsp_set_ops(&s_tsp_ops);
-    if (tsp_init() == TSP_OK) {
-        if (icu_register(ICU_SRC_EINT9, tsp_irq_handler, 6U) == 0) {
-            tsp_irq_enable(1);
-        } else {
-            klog_err("[TSP] icu30 register failed\n");
-        }
-    }
+    /* Register PMU shared GPO arbiter before tsp_init() so BOARD_GPO_USER_TSP
+     * is refcounted and Wi-Fi/BT power-off cannot cut VTOUCH_2.9V. */
     pmu_set_ops(&s_pmu_ops);
     board_power_set_gpo_handler(pmu_gpo_rail_set);
     int pmu_rc = pmu_init();
@@ -535,6 +532,14 @@ static void boot_peripherals(void) {
                   (unsigned)pst.battery_ok);
     } else {
         klog_err("[PMU] init failed (%d)\n", pmu_rc);
+    }
+    tsp_set_ops(&s_tsp_ops);
+    if (tsp_init() == TSP_OK) {
+        if (icu_register(ICU_SRC_EINT9, tsp_irq_handler, 6U) == 0) {
+            tsp_irq_enable(1);
+        } else {
+            klog_err("[TSP] icu30 register failed\n");
+        }
     }
 #if CATFISHOS_CONFIG_AUDIO
     boot_audio();
@@ -586,7 +591,7 @@ static void boot_peripherals(void) {
         klog_err("[SD] icu96 register failed\n");
     }
 #endif
-    if (lcd_framebuffer() != NULL && ui_init() != 0) {
+    if (lcd_framebuffer() != NULL && ui_host_init() != 0) {
         if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
             klog_info("[FBCON] 30x40 console active\n");
         }
@@ -605,10 +610,10 @@ static void boot_power_and_timers(struct usb_svc_state *usb_state) {
     pmu_get_state(&pst);
     pm_record_battery_sample(uptime_ms(), pst.battery_pct, pst.vbat_valid, pst.charging);
     static const struct pm_hooks pm_hooks = {
-        .on_display_dim   = ui_on_pm_dim,
-        .on_display_undim = ui_on_pm_undim,
-        .on_display_sleep = ui_on_pm_sleep,
-        .on_display_wake  = ui_on_pm_wake,
+        .on_display_dim   = ui_host_on_pm_dim,
+        .on_display_undim = ui_host_on_pm_undim,
+        .on_display_sleep = ui_host_on_pm_sleep,
+        .on_display_wake  = ui_host_on_pm_wake,
         .on_pmu_resched   = on_pm_resched_pmu
     };
     pm_set_hooks(&pm_hooks);

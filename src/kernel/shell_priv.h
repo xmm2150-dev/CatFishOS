@@ -134,5 +134,8 @@ void shell_bt_log_scan_devs(const struct bt_scan_dev *devs, uint32_t cnt);
 int shell_cmd_sd(int argc, char *argv[]);
 int shell_cmd_fs(int argc, char *argv[]);
 #endif
+#if CATFISHOS_CONFIG_GSM_RX
+int shell_cmd_gsm(int argc, char *argv[]);
+#endif
 
 #endif /* CATFISHOS_SHELL_PRIV_H */

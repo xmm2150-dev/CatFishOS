@@ -10,6 +10,7 @@
 #include "dwc2.h"
 #include "fbcon.h"
 #include "fmr.h"
+#include "gsm_rx.h"
 #include "wifi.h"
 #include "wifi_hw.h"
 #include "i2c.h"
@@ -100,6 +101,10 @@ uint32_t icu_read_mask_reg(uint32_t w) { (void)w; return 0U; }
 uint32_t icu_table_handler(uint32_t src) { (void)src; return 0U; }
 uint32_t icu_table_prio(uint32_t src) { (void)src; return 6U; }
 uint32_t icu_total_irqs(void) { return 42U; }
+int      icu_register(uint32_t src, icu_handler_t handler, uint8_t prio) {
+    (void)src; (void)handler; (void)prio;
+    return 0;
+}
 
 uint32_t uptime_ms(void) { return 1000U; }
 uint32_t time_ticks(void) { return 250U; }
@@ -169,6 +174,7 @@ void     pmu_set_vbat_ch(uint8_t ch) { (void)ch; }
 const char *pmu_chg_name(uint8_t t) { (void)t; return "NONE"; }
 
 void     rtc_read_counters(uint32_t *sub, uint32_t *sec) { *sub = 1U; *sec = 2U; }
+uint32_t rtc_subsec(void) { return 1U; }
 void     rtc_get_datetime(uint16_t *y, uint8_t *mo, uint8_t *d, uint8_t *w,
                           uint8_t *hh, uint8_t *mm, uint8_t *ss) {
     *y = 2026U; *mo = 12U; *d = 23U; *w = 3U; *hh = 10U; *mm = 0U; *ss = 0U;
@@ -226,6 +232,7 @@ const char *thread_state_name(uint8_t s) { (void)s; return "READY"; }
 int      usrtest_run(void) { return 0; }
 
 int      audio_init(void) { return AUDIO_OK; }
+int      audio_init_xpeek(void) { return AUDIO_OK; }
 int      audio_init_nand(void) { return AUDIO_OK; }
 void     audio_get_state(struct audio_state *o) { memset(o, 0, sizeof(*o)); }
 void     audio_get_debug(struct audio_debug *o) { memset(o, 0, sizeof(*o)); }
@@ -260,6 +267,63 @@ int      fmr_set_mute(int m) { (void)m; return FMR_OK; }
 int      fmr_set_speaker(int s) { (void)s; return FMR_OK; }
 int      fmr_set_volume(uint8_t v) { (void)v; return FMR_OK; }
 int      fmr_read_rssi(void) { return 42; }
+
+int      gsm_rx_probe(struct gsm_rx_state *out) {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+        out->probed = 1U;
+        out->mod_id = 0x0400U;
+    }
+    return GSM_RX_OK;
+}
+void     gsm_rx_get_state(struct gsm_rx_state *out) { (void)gsm_rx_probe(out); }
+int      gsm_rx_init(void) { return GSM_RX_OK; }
+int      gsm_rx_calc_pll(uint32_t arfcn, struct gsm_pll_cfg *out) {
+    if (out == NULL || arfcn > 124U) {
+        return GSM_RX_ERR_INVAL;
+    }
+    memset(out, 0, sizeof(*out));
+    out->band = GSM_BAND_900;
+    out->freq_100khz = 9350U + 2U * arfcn;
+    return GSM_RX_OK;
+}
+int      gsm_rx_tune_arfcn(uint32_t arfcn, uint32_t neg_dbm, struct gsm_pll_cfg *out) {
+    (void)neg_dbm;
+    return gsm_rx_calc_pll(arfcn, out);
+}
+int      gsm_rx_set_gain(uint32_t neg_dbm) { (void)neg_dbm; return GSM_RX_OK; }
+int      gsm_rx_rf_write_raw(uint32_t word) { (void)word; return GSM_RX_OK; }
+int      gsm_rx_set_afc(uint16_t dac_13b, uint8_t flags) {
+    (void)dac_13b;
+    (void)flags;
+    return GSM_RX_OK;
+}
+int      gsm_rx_arm_rx_window(uint16_t qb_start, uint16_t width_qb) {
+    (void)qb_start;
+    (void)width_qb;
+    return GSM_RX_OK;
+}
+uint32_t gsm_rx_dsp_read_d2a(void) { return 0U; }
+int      gsm_rx_dsp_cfg_rx_slot(uint16_t slot_id, uint16_t mode,
+                                uint16_t a3, uint16_t a4, uint16_t a5) {
+    (void)slot_id;
+    (void)mode;
+    (void)a3;
+    (void)a4;
+    (void)a5;
+    return GSM_RX_OK;
+}
+int      gsm_rx_dsp_send_modem_cmd(uint16_t cmd, const uint16_t *args, uint32_t n_args) {
+    (void)cmd;
+    (void)args;
+    (void)n_args;
+    return GSM_RX_OK;
+}
+uint32_t gsm_rx_read_qb(void) { return 1234U; }
+void     gsm_rx_set_irq_mask(uint32_t mask) { (void)mask; }
+void     gsm_rx_stop(void) {}
+void     msleep(uint32_t ms) { (void)ms; }
+void     platform_udelay(uint32_t us) { (void)us; }
 
 int wifi_probe_usif(struct wifi_usif_probe *out) {
     if (out != NULL) {
@@ -409,7 +473,11 @@ int wifi_svc_dhcp(void) { g_mock_wifi_svc_calls++; return WIFI_SVC_OK; }
 int wifi_svc_ping(const char *host, uint32_t count) {
     (void)host; (void)count; g_mock_wifi_svc_calls++; return WIFI_SVC_OK;
 }
+int wifi_svc_ping6(const char *host, uint32_t count) {
+    (void)host; (void)count; g_mock_wifi_svc_calls++; return WIFI_SVC_OK;
+}
 int wifi_svc_dns(const char *host) { (void)host; g_mock_wifi_svc_calls++; return WIFI_SVC_OK; }
+int wifi_svc_dns6(const char *host) { (void)host; g_mock_wifi_svc_calls++; return WIFI_SVC_OK; }
 int wifi_svc_http(const char *host, const char *path) {
     (void)host; (void)path; g_mock_wifi_svc_calls++; return WIFI_SVC_OK;
 }
@@ -424,9 +492,28 @@ void net_fmt_ip4(uint32_t ip, char *buf, size_t cap) {
         snprintf(buf, cap, "0.0.0.0");
     }
 }
+void net_fmt_ip6(const uint8_t ip6[16], char *buf, size_t cap) {
+    (void)ip6;
+    if (buf != NULL && cap > 0U) {
+        snprintf(buf, cap, "::");
+    }
+}
 
 void bt_usif3_dump_regs(struct bt_usif3_regs *out) { memset(out, 0, sizeof(*out)); }
 void bt_get_state(struct bt_state *out) { memset(out, 0, sizeof(*out)); }
+int  bt_bccmd_set_pskey(uint16_t pskey, uint16_t store,
+                        const uint16_t *words, uint16_t nwords) {
+    (void)pskey; (void)store; (void)words; (void)nwords;
+    return BT_OK;
+}
+int  bt_bccmd_warm_reset(void) { return BT_OK; }
+uint32_t bt_bcsp_encode_frame(uint8_t seq, uint8_t ack, uint8_t rel, uint8_t ch,
+                              const uint8_t *payload, uint16_t len,
+                              uint8_t *out, uint32_t out_cap) {
+    (void)seq; (void)ack; (void)rel; (void)ch; (void)payload; (void)len;
+    (void)out; (void)out_cap;
+    return 0U;
+}
 
 #include "fs.h"
 #include "mm.h"

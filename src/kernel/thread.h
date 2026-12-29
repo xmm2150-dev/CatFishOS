@@ -71,12 +71,19 @@ int thread_create(const char *name, thread_fn_t entry, void *arg,
 int thread_create_user(const char *name, thread_fn_t entry, void *arg,
                        enum thread_prio prio, uint32_t uid, uint32_t gid,
                        uint32_t caps, thread_id_t *out_id);
+int thread_create_ui_user(const char *name, thread_fn_t entry, void *arg,
+                          enum thread_prio prio, uint32_t uid, uint32_t gid,
+                          uint32_t caps, void *fb_pa, uint32_t fb_bytes,
+                          thread_id_t *out_id);
 void __attribute__((noreturn)) thread_exit(int32_t code);
+int thread_kill(thread_id_t id);
+int thread_is_alive(thread_id_t id);
 int thread_join(thread_id_t id, int32_t *out_code, uint32_t timeout_ms);
 void thread_detach(thread_id_t id);
 uint32_t thread_reap(void);
 
 const struct cred *thread_current_cred(void);
+const struct mmu_user_as *thread_current_user_as(void);
 int thread_drop_caps(uint32_t keep_mask);
 uint32_t thread_current_kstack_top(void);
 int thread_is_user_mode(void);
@@ -86,6 +93,10 @@ void thread_yield(void);
 void thread_sleep_ms(uint32_t ms);
 void sched_preempt_disable(void);
 void sched_preempt_enable(void);
+int  sched_is_preempt_locked(void);
+void thread_syscall_enter(void);
+void thread_syscall_exit(void);
+int  thread_is_kill_pending(void);
 thread_id_t thread_current_id(void);
 uint32_t thread_list(struct thread_info *out, uint32_t max_entries);
 const char *thread_state_name(uint8_t state);

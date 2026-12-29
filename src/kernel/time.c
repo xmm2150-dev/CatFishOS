@@ -293,6 +293,10 @@ int time_set_cpu_26m(int low_26m) {
         return -1;
     }
     uint32_t flags = irq_save();
+    if (low_26m != 0 && s_dvfs_hold_cnt != 0U) {
+        irq_restore(flags);
+        return -1;
+    }
     set_cpu_26m_locked(low_26m);
     irq_restore(flags);
     return 0;
@@ -458,7 +462,7 @@ void msleep(uint32_t ms) {
         return;
     }
 
-    if (sched_is_running()) {
+    if (sched_is_running() && !sched_is_preempt_locked()) {
         thread_sleep_ms(ms);
         return;
     }

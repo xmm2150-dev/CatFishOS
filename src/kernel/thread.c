@@ -26,6 +26,9 @@ struct thread_tcb {
     uint8_t     has_timeout;
     uint8_t     detached;
     uint8_t     is_user;
+    uint8_t     in_syscall;
+    uint8_t     kill_pending;
+    uint32_t    preempt_cnt;
     uint32_t    ticks_left;
     uint32_t    wakeup_tick;
     uint16_t    wait_port;
@@ -47,8 +50,12 @@ static uint32_t s_next_tid = 1U;
 static int s_initialized;
 static volatile int s_running;
 static volatile uint32_t s_isr_ticks;
-static volatile uint32_t s_preempt_lock;
+static volatile uint32_t s_preempt_boot;
 static volatile int s_deferred_resched;
+
+static inline uint32_t sched_cur_preempt_cnt(void) {
+    return (s_current != NULL) ? s_current->preempt_cnt : s_preempt_boot;
+}
 
 volatile uint32_t sched_need_resched;
 
@@ -180,6 +187,10 @@ static void sched_switch_locked(uint32_t saved_flags, int rotate_cur) {
     if (!s_running || s_current == NULL) {
         return;
     }
+    if (s_current->preempt_cnt != 0U && s_current->state != THREAD_ZOMBIE) {
+        s_deferred_resched = 1;
+        return;
+    }
 
     struct thread_tcb *prev = s_current;
     struct thread_tcb *next = pick_next_thread(prev, rotate_cur);
@@ -220,7 +231,7 @@ void sched_init(void) {
     s_next_tid = THREAD_MAIN_ID;
     s_running = 0;
     s_isr_ticks = 0U;
-    s_preempt_lock = 0U;
+    s_preempt_boot = 0U;
     s_deferred_resched = 0;
     sched_need_resched = 0U;
 
@@ -282,7 +293,8 @@ static void release_thread_resources(thread_id_t tid, uint8_t *stack_base,
 
 static int thread_create_common(const char *name, thread_fn_t entry, void *arg,
                                 enum thread_prio prio, uint32_t stack_size,
-                                int is_user, uint32_t uid, uint32_t gid,
+                                int is_user, int is_ui, void *fb_pa,
+                                uint32_t fb_bytes, uint32_t uid, uint32_t gid,
                                 uint32_t caps, thread_id_t *out_id) {
     if (!s_initialized || entry == NULL || (uint32_t)prio >= THREAD_PRIO_COUNT) {
         return -1;
@@ -344,13 +356,22 @@ static int thread_create_common(const char *name, thread_fn_t entry, void *arg,
     struct mmu_user_as user_as;
     mm_zero(&user_as, sizeof(user_as));
 #ifndef CATFISHOS_HOST_TEST
-    if (is_user && mmu_user_as_create(&user_as) != 0) {
-        release_thread_resources(THREAD_INVALID_ID, stack, kstack_slot, 0U, NULL);
-        flags = irq_save();
-        s_reserved_mask &= ~(1U << slot_idx);
-        irq_restore(flags);
-        return -1;
+    if (is_user) {
+        int as_rc = is_ui
+                    ? mmu_user_as_create_ui(&user_as, fb_pa, fb_bytes)
+                    : mmu_user_as_create(&user_as);
+        if (as_rc != 0) {
+            release_thread_resources(THREAD_INVALID_ID, stack, kstack_slot, 0U, NULL);
+            flags = irq_save();
+            s_reserved_mask &= ~(1U << slot_idx);
+            irq_restore(flags);
+            return -1;
+        }
     }
+#else
+    (void)is_ui;
+    (void)fb_pa;
+    (void)fb_bytes;
 #endif
 
     flags = irq_save();
@@ -375,7 +396,7 @@ static int thread_create_common(const char *name, thread_fn_t entry, void *arg,
     slot->user_as = user_as;
     copy_name(slot->name, name);
     slot->sp = init_thread_frame((uintptr_t)stack + mapped_size, entry, arg,
-                                 is_user ? MMU_USER_STACK_TOP_VA : 0U,
+                                 is_user ? (is_ui ? MMU_UI_STACK_TOP_VA : MMU_USER_STACK_TOP_VA) : 0U,
                                  is_user ? 0x10U : 0x13U,
                                  is_user ? NULL : thread_entry_exit_trampoline);
     s_reserved_mask &= ~(1U << slot_idx);
@@ -384,7 +405,7 @@ static int thread_create_common(const char *name, thread_fn_t entry, void *arg,
         *out_id = tid;
     }
     if (s_running && s_current != NULL && slot->prio < s_current->prio) {
-        if (s_preempt_lock != 0U) {
+        if (sched_cur_preempt_cnt() != 0U) {
             s_deferred_resched = 1;
         } else {
             sched_switch_locked(flags, 0);
@@ -397,15 +418,25 @@ static int thread_create_common(const char *name, thread_fn_t entry, void *arg,
 int thread_create(const char *name, thread_fn_t entry, void *arg,
                   enum thread_prio prio, uint32_t stack_size,
                   thread_id_t *out_id) {
-    return thread_create_common(name, entry, arg, prio, stack_size, 0,
-                                CRED_UID_ROOT, CRED_GID_ROOT, CAP_ALL, out_id);
+    return thread_create_common(name, entry, arg, prio, stack_size, 0, 0,
+                                NULL, 0U, CRED_UID_ROOT, CRED_GID_ROOT,
+                                CAP_ALL, out_id);
 }
 
 int thread_create_user(const char *name, thread_fn_t entry, void *arg,
                        enum thread_prio prio, uint32_t uid, uint32_t gid,
                        uint32_t caps, thread_id_t *out_id) {
-    return thread_create_common(name, entry, arg, prio, THREAD_DEFAULT_STACK, 1,
-                                uid, gid, caps & CAP_ALL, out_id);
+    return thread_create_common(name, entry, arg, prio, THREAD_DEFAULT_STACK,
+                                1, 0, NULL, 0U, uid, gid, caps & CAP_ALL, out_id);
+}
+
+int thread_create_ui_user(const char *name, thread_fn_t entry, void *arg,
+                          enum thread_prio prio, uint32_t uid, uint32_t gid,
+                          uint32_t caps, void *fb_pa, uint32_t fb_bytes,
+                          thread_id_t *out_id) {
+    return thread_create_common(name, entry, arg, prio, 16384U,
+                                1, 1, fb_pa, fb_bytes, uid, gid,
+                                caps & CAP_ALL, out_id);
 }
 
 void __attribute__((noreturn)) thread_exit(int32_t code) {
@@ -440,6 +471,100 @@ void thread_detach(thread_id_t id) {
         t->detached = 1U;
     }
     irq_restore(flags);
+}
+
+int thread_is_alive(thread_id_t id) {
+    if (id == THREAD_INVALID_ID) {
+        return 0;
+    }
+    uint32_t flags = irq_save();
+    int alive = (find_by_id(id) != NULL) ? 1 : 0;
+    irq_restore(flags);
+    return alive;
+}
+
+int thread_kill(thread_id_t id) {
+    if (!s_running || id == THREAD_INVALID_ID || id == THREAD_MAIN_ID) {
+        return -1;
+    }
+    uint32_t flags = irq_save();
+    struct thread_tcb *t = find_by_id(id);
+    if (t == NULL || t == s_current || t == s_idle_thread) {
+        irq_restore(flags);
+        return -1;
+    }
+    /* Safe-point kill for USR32 threads inside an SVC32 syscall so in-flight
+     * kernel work (e.g. lcd_present / pm_enter_sleep) unwinds cleanly. */
+    if (t->is_user != 0U && t->in_syscall != 0U && t->state != THREAD_ZOMBIE) {
+        t->kill_pending = 1U;
+        t->detached = 1U;
+        if (t->state == THREAD_BLOCKED_IPC || t->state == THREAD_BLOCKED_SLEEP ||
+            t->state == THREAD_BLOCKED_JOIN) {
+            t->state = THREAD_READY;
+            t->wait_port = 0U;
+            t->wait_join_id = THREAD_INVALID_ID;
+            t->has_timeout = 0U;
+        }
+        irq_restore(flags);
+
+        uint32_t start_ms = uptime_ms();
+        uint32_t iter = 0U;
+        while ((uint32_t)(uptime_ms() - start_ms) < 2000U) {
+            (void)thread_reap();
+            flags = irq_save();
+            t = find_by_id(id);
+            if (t == NULL) {
+                irq_restore(flags);
+                return 0;
+            }
+            int is_zombie = (t->state == THREAD_ZOMBIE);
+            irq_restore(flags);
+            if (is_zombie) {
+                (void)thread_reap();
+                continue;
+            }
+            if (irq_enabled() && s_current != NULL && s_current->preempt_cnt == 0U) {
+                if (iter == 0U) {
+                    thread_yield();
+                } else {
+                    thread_sleep_ms(4U);
+                }
+                iter++;
+            } else {
+                break;
+            }
+        }
+        flags = irq_save();
+        t = find_by_id(id);
+        if (t == NULL) {
+            irq_restore(flags);
+            return 0;
+        }
+        if (t->state != THREAD_ZOMBIE && t->in_syscall != 0U) {
+            /* Do not force-kill mid-syscall (would leak kernel locks/state). */
+            t->kill_pending = 1U;
+            irq_restore(flags);
+            return -1;
+        }
+    }
+    if (t->state != THREAD_ZOMBIE) {
+        t->exit_code = -9;
+        t->state = THREAD_ZOMBIE;
+    }
+    t->detached = 1U;
+    t->wait_port = 0U;
+    t->has_timeout = 0U;
+    for (uint32_t i = 0U; i < THREAD_MAX; i++) {
+        struct thread_tcb *w = &s_threads[i];
+        if (w->state == THREAD_BLOCKED_JOIN && w->wait_join_id == id) {
+            w->state = THREAD_READY;
+            w->wait_join_id = THREAD_INVALID_ID;
+            w->has_timeout = 0U;
+        }
+    }
+    irq_restore(flags);
+    (void)thread_reap();
+    return 0;
 }
 
 uint32_t thread_reap(void) {
@@ -486,6 +611,9 @@ uint32_t thread_reap(void) {
 
 int thread_join(thread_id_t id, int32_t *out_code, uint32_t timeout_ms) {
     if (!s_running || id == THREAD_INVALID_ID || id == THREAD_MAIN_ID) {
+        return -1;
+    }
+    if (sched_cur_preempt_cnt() != 0U) {
         return -1;
     }
 
@@ -554,7 +682,7 @@ void thread_yield(void) {
         return;
     }
     uint32_t flags = irq_save();
-    if (s_preempt_lock == 0U) {
+    if (s_current->preempt_cnt == 0U) {
         sched_switch_locked(flags, 1);
     }
     irq_restore(flags);
@@ -562,16 +690,29 @@ void thread_yield(void) {
 
 void sched_preempt_disable(void) {
     uint32_t flags = irq_save();
-    s_preempt_lock++;
+    if (s_current != NULL) {
+        s_current->preempt_cnt++;
+    } else {
+        s_preempt_boot++;
+    }
     irq_restore(flags);
 }
 
 void sched_preempt_enable(void) {
     uint32_t flags = irq_save();
-    if (s_preempt_lock > 0U) {
-        s_preempt_lock--;
+    uint32_t cnt;
+    if (s_current != NULL) {
+        if (s_current->preempt_cnt > 0U) {
+            s_current->preempt_cnt--;
+        }
+        cnt = s_current->preempt_cnt;
+    } else {
+        if (s_preempt_boot > 0U) {
+            s_preempt_boot--;
+        }
+        cnt = s_preempt_boot;
     }
-    if (s_preempt_lock == 0U && s_deferred_resched != 0) {
+    if (cnt == 0U && s_deferred_resched != 0) {
         s_deferred_resched = 0;
         if (s_running && s_current != NULL) {
             sched_switch_locked(flags, 1);
@@ -580,8 +721,40 @@ void sched_preempt_enable(void) {
     irq_restore(flags);
 }
 
+int sched_is_preempt_locked(void) {
+    return (sched_cur_preempt_cnt() != 0U) ? 1 : 0;
+}
+
+void thread_syscall_enter(void) {
+    uint32_t flags = irq_save();
+    if (s_current != NULL) {
+        s_current->in_syscall = 1U;
+    }
+    irq_restore(flags);
+}
+
+void thread_syscall_exit(void) {
+    uint32_t flags = irq_save();
+    int should_exit = 0;
+    if (s_current != NULL) {
+        s_current->in_syscall = 0U;
+        if (s_current->kill_pending != 0U && s_current->id != THREAD_MAIN_ID) {
+            should_exit = 1;
+        }
+    }
+    irq_restore(flags);
+    if (should_exit) {
+        thread_exit(-9);
+    }
+}
+
+int thread_is_kill_pending(void) {
+    return (s_current != NULL && s_current->kill_pending != 0U) ? 1 : 0;
+}
+
 void thread_sleep_ms(uint32_t ms) {
-    if (ms == 0U || !s_running || s_current == NULL || !irq_enabled()) {
+    if (ms == 0U || !s_running || s_current == NULL || !irq_enabled() ||
+        s_current->preempt_cnt != 0U || s_current->kill_pending != 0U) {
         return;
     }
     uint32_t wait_ticks = time_ms_to_ticks(ms);
@@ -641,6 +814,10 @@ const struct cred *thread_current_cred(void) {
     return (s_current != NULL) ? &s_current->cred : NULL;
 }
 
+const struct mmu_user_as *thread_current_user_as(void) {
+    return (s_current != NULL && s_current->is_user != 0U) ? &s_current->user_as : NULL;
+}
+
 int thread_drop_caps(uint32_t keep_mask) {
     if (s_current == NULL) {
         return -1;
@@ -685,7 +862,7 @@ int sched_has_runnable_other(void) {
 }
 
 static inline void sched_request_resched_locked(void) {
-    if (s_preempt_lock != 0U) {
+    if (sched_cur_preempt_cnt() != 0U) {
         s_deferred_resched = 1;
     } else {
         sched_need_resched = 1U;
@@ -710,7 +887,7 @@ void sched_wake_thread(thread_id_t id) {
 }
 
 void sched_commit_block_ipc_locked(uint16_t port, uint32_t wait_ticks, uint32_t saved_flags) {
-    if (!s_running || s_current == NULL) {
+    if (!s_running || s_current == NULL || s_current->preempt_cnt != 0U) {
         irq_restore(saved_flags);
         return;
     }
@@ -783,7 +960,7 @@ uint32_t *sched_preempt_from_irq(uint32_t *saved_sp) {
     if (!s_running || s_current == NULL || saved_sp == NULL) {
         return saved_sp;
     }
-    if (s_preempt_lock != 0U) {
+    if (s_current->preempt_cnt != 0U) {
         s_deferred_resched = 1;
         return saved_sp;
     }

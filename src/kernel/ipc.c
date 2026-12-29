@@ -182,6 +182,7 @@ int ipc_port_free(ipc_port_t port) {
     s_ready_mask &= ~(1U << port);
     mm_zero(&s_ports[port], sizeof(s_ports[port]));
     irq_restore(flags);
+    sched_wake_ipc_port(port);
     return IPC_OK;
 }
 
@@ -374,6 +375,12 @@ int ipc_recv(ipc_port_t port, struct ipc_msg *out, uint32_t timeout_ms) {
                 irq_restore(flags);
                 return IPC_ERR_TIMEOUT;
             }
+#ifndef CATFISHOS_HOST_TEST
+            if (thread_is_kill_pending() || sched_is_preempt_locked()) {
+                irq_restore(flags);
+                return IPC_ERR_TIMEOUT;
+            }
+#endif
             sched_commit_block_ipc_locked(port, wait_ticks - elapsed, flags);
         }
     }
@@ -698,14 +705,21 @@ void ipc_ports_cleanup_tid(uint32_t tid) {
     if (tid == THREAD_INVALID_ID || tid == THREAD_MAIN_ID) {
         return;
     }
+    uint32_t wake_mask = 0U;
     uint32_t flags = irq_save();
     for (uint32_t p = IPC_PORT_DYN_BASE; p < IPC_MAX_PORTS; p++) {
         if (s_ports[p].in_use != 0U && s_ports[p].owner_tid == tid) {
             ipc_cancel_port_timers_locked((ipc_port_t)p);
             s_bound_mask &= ~(1U << p);
             s_ready_mask &= ~(1U << p);
+            wake_mask |= (1U << p);
             mm_zero(&s_ports[p], sizeof(s_ports[p]));
         }
     }
     irq_restore(flags);
+    while (wake_mask != 0U) {
+        uint32_t p = (uint32_t)__builtin_ctz(wake_mask);
+        wake_mask &= ~(1U << p);
+        sched_wake_ipc_port((ipc_port_t)p);
+    }
 }

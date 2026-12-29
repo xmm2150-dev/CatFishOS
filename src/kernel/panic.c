@@ -35,7 +35,7 @@ void exc_set_stage(uint32_t stage) {
 void exc_report(uint32_t kind, uint32_t spsr, uint32_t lr, uint32_t far) {
     uint32_t dfsr = cp15_read_dfsr();
     uint32_t ifsr = cp15_read_ifsr();
-    if ((spsr & 0x1FU) == 0x10U && s_usr_fault_fn != NULL && s_usr_kstack_fn != NULL) {
+    if (kind != 5U && (spsr & 0x1FU) == 0x10U && s_usr_fault_fn != NULL && s_usr_kstack_fn != NULL) {
         uint32_t ktop = s_usr_kstack_fn();
         if (ktop != 0U) {
             struct icu_fault_ctx ctx = { kind, spsr, lr, far, dfsr, ifsr };

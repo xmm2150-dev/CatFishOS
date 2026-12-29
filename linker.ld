@@ -1,18 +1,15 @@
 /* CatFishOS - linker script for RAM-boot payload in SDRAM.
  *
- * Loaded by open_psi_ram via OFLS4 RAM_WRITE/RAM_EXEC (see README.md):
- * entry _start at 0x60000000, called as a plain C function from the agent
- * after it has initialized SDRAM, disabled D-cache and soft-disconnected
- * USB.  This link therefore only describes our own image + stacks.
+ * Loaded by open_psi_ram via OFLS4 RAM_WRITE/RAM_EXEC:
+ * entry _start at 0x60000000.  Kernel image + stacks + L1 table + USR32
+ * UI (.user/.user.data/.user.bss) sit inside the first 4 MiB of SDRAM
+ * (0x60000000..0x603FFFFF); the cached kernel heap occupies 0x60400000..0x63CFFFFF.
  */
 ENTRY(_start)
 
 MEMORY
 {
-    /* Expand kernel SDRAM window from 512 KiB to 1 MiB (mmu.c already maps
-     * 0x60000000..0x600FFFFF via L2 with AP=01/10; __heap_start__ stays at
-     * 0x60100000). */
-    SDRAM (rwx) : ORIGIN = 0x60000000, LENGTH = 1024K
+    SDRAM (rwx) : ORIGIN = 0x60000000, LENGTH = 4096K
     ITCM  (rx)  : ORIGIN = 0xFFFF0000, LENGTH = 4K
 }
 
@@ -23,31 +20,19 @@ SECTIONS
     } > SDRAM
 
     .text : ALIGN(4) {
-        *(.text*)
+        *(EXCLUDE_FILE(*build/ui/*.o *build/ui/apps/*.o) .text*)
     } > SDRAM
 
     .rodata : ALIGN(4) {
-        *(.rodata*)
+        *(EXCLUDE_FILE(*build/ui/*.o *build/ui/apps/*.o) .rodata*)
     } > SDRAM
-
-    /* Page-aligned read-only user text/rodata window (AP=10 USR RO). */
-    . = ALIGN(4096);
-    __user_start__ = .;
-    .user : ALIGN(4096) {
-        KEEP(*(.user.text*))
-        KEEP(*(.user.rodata*))
-        . = ALIGN(4096);
-    } > SDRAM
-    __user_end__ = .;
 
     .data : ALIGN(4) {
-        *(.data*)
+        *(EXCLUDE_FILE(*build/ui/*.o *build/ui/apps/*.o) .data*)
     } > SDRAM
 
-    /* ITCM resident code (0xFFFF0000, conservative 4 KiB budget): exception
-     * vector table immediately followed by icu_dispatcher (and optional
-     * .itcm.text* hot routines).  LMA sits contiguously in CatFishOS.bin after
-     * .data and is copied to VMA 0xFFFF0000 by icu_install_vector(). */
+    /* ITCM resident code (0xFFFF0000, 4 KiB budget): exception vectors and
+     * icu_dispatcher.  LMA sits contiguously after .data in CatFishOS.bin. */
     .itcm : ALIGN(4) {
         __itcm_start__ = .;
         KEEP(*(.vectors))
@@ -60,18 +45,51 @@ SECTIONS
     ASSERT(__itcm_start__ == 0xFFFF0000, "ITCM section must start at 0xFFFF0000")
     ASSERT(SIZEOF(.itcm) <= 0x1000, "ITCM payload exceeds 4KiB budget")
 
+    /* Page-aligned shared USR32 read-only code/rodata window (AP=10 USR RO).
+     * Includes pure stateless aeabi_div/mem helpers plus src/ui. */
+    . = ALIGN(__itcm_load_start__ + SIZEOF(.itcm), 4096);
+    __user_start__ = .;
+    .user __user_start__ : ALIGN(4096) {
+        KEEP(*(.user.text*))
+        KEEP(*(.user.rodata*))
+        *build/ui/*.o(.text* .rodata*)
+        *build/ui/apps/*.o(.text* .rodata*)
+        . = ALIGN(4096);
+    } > SDRAM
+    __user_end__ = .;
+    ASSERT(__user_start__ >= 0x60000000 && __user_end__ < 0x60400000 && __user_end__ > __user_start__, ".user out of SDRAM")
+    ASSERT(__user_start__ >= __itcm_load_start__ + SIZEOF(.itcm), ".user overlaps .itcm load image")
+
+    /* Page-aligned UI USR32 initialized data (AP=01 in kernel/other user AS,
+     * mapped 1:1 AP=11 only inside the UI task address space). */
+    . = ALIGN(4096);
+    __user_data_start__ = .;
+    .user.data : ALIGN(4096) {
+        KEEP(*(.user.data*))
+        *build/ui/*.o(.data*)
+        *build/ui/apps/*.o(.data*)
+        . = ALIGN(4096);
+    } > SDRAM
+    __user_data_end__ = .;
+
     .bss (NOLOAD) : ALIGN(4) {
         __bss_start__ = .;
-        *(.bss*)
-        *(COMMON)
-        . = ALIGN(4);
+        *(EXCLUDE_FILE(*build/ui/*.o *build/ui/apps/*.o) .bss*)
+        *(EXCLUDE_FILE(*build/ui/*.o *build/ui/apps/*.o) COMMON)
+        . = ALIGN(4096);
+        __user_bss_start__ = .;
+        KEEP(*(.user.bss*))
+        *build/ui/*.o(.bss* COMMON)
+        *build/ui/apps/*.o(.bss* COMMON)
+        . = ALIGN(4096);
+        __user_bss_end__ = .;
         __bss_end__ = .;
     } > SDRAM
-    ASSERT(__bss_start__ >= __itcm_load_start__ + SIZEOF(.itcm), ".bss overlaps .itcm load image")
-    ASSERT(__bss_start__ < 0x60100000 && __bss_end__ <= 0x60100000, ".bss out of SDRAM budget")
+    ASSERT(__bss_start__ >= __user_data_end__, ".bss overlaps .user.data")
+    ASSERT(__bss_end__ <= 0x60400000, ".bss out of SDRAM budget")
+    ASSERT((__user_data_start__ & 0xFFF) == 0 && (__user_data_end__ & 0xFFF) == 0 && (__user_bss_start__ & 0xFFF) == 0 && (__user_bss_end__ & 0xFFF) == 0, ".user.data/.user.bss must be 4 KiB aligned")
 
-    /* Per-mode stacks carved right above .bss (tops are the symbols
-     * start.S loads into sp). Single section, symbols mark each top. */
+    /* Per-mode stacks carved right above .bss (tops loaded into sp by start.S). */
     .stacks (NOLOAD) : {
         . = ALIGN(8);
         . += 0x1000;
@@ -86,7 +104,7 @@ SECTIONS
         _stack_svc_top = .;
     } > SDRAM
 
-    /* 16 KiB-aligned L1 page table placed above .stacks within the 1 MiB
+    /* 16 KiB-aligned L1 page table placed above .stacks within the 4 MiB
      * kernel window (mmu_build_tables() zeroes every entry explicitly). */
     .mmu_l1 (NOLOAD) : ALIGN(16384) {
         __mmu_l1_start__ = .;
@@ -95,14 +113,9 @@ SECTIONS
         __mmu_l1_end__ = .;
     } > SDRAM
 
-    /* Keep kernel image + stacks + L1 table inside the first 1 MiB of SDRAM.
-     * Kernel heap uses 0x60100000..0x63D00000 (60 MiB); 0x63D00000..0x63DFFFFF
-     * holds MMU-guarded kernel thread stacks (4 KiB unmapped guard below each);
-     * 0x63E00000..0x63EFFFFF is the uncached DMA aperture; 0x63F00000..0x63FFFFFF
-     * stays reserved for open_psi OFLS staging. */
-    ASSERT(_stack_svc_top <= 0x60100000 && __mmu_l1_end__ <= 0x60100000, "CatFishOS image exceeds its 1MiB SDRAM budget")
+    ASSERT(_stack_svc_top <= 0x60400000 && __mmu_l1_end__ <= 0x60400000, "CatFishOS image exceeds its 4MiB SDRAM budget")
 
-    __heap_start__ = 0x60100000;
+    __heap_start__ = 0x60400000;
     __heap_end__   = 0x63D00000;
 
     /DISCARD/ : {

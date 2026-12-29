@@ -4,6 +4,7 @@
 #include "shell_priv.h"
 
 #include "sd.h"
+#include "fs.h"
 #include "delay.h"
 #include "mm.h"
 #include "mmio.h"
@@ -132,11 +133,17 @@ int shell_cmd_sd(int argc, char *argv[]) {
     if (str_eq(argv[1], "afe")) {
         uint32_t val = 0U;
         if (argc >= 3) {
+#if CATFISHOS_CONFIG_DEVMEM
             if (parse_u32_hex(argv[2], &val) != 0) {
                 klogf("[SD] usage: sd afe [val_hex]\n");
                 return -1;
             }
             wr32(PMU_AFE_BASE + 0x220U, val);
+#else
+            (void)val;
+            klogf("[SD] err: sd afe write disabled (CONFIG_DEVMEM=0)\n");
+            return -1;
+#endif
         }
         klogf("[SD] afe220=%x afe224=%x\n",
               (unsigned)rd32(PMU_AFE_BASE + 0x220U),
@@ -213,8 +220,8 @@ int shell_cmd_sd(int argc, char *argv[]) {
     }
     if (str_eq(argv[1], "clk")) {
         uint32_t khz = 0U;
-        if (argc < 3 || parse_u32_dec(argv[2], &khz) != 0 || khz == 0U) {
-            klogf("[SD] usage: sd clk <khz>\n");
+        if (argc < 3 || parse_u32_dec(argv[2], &khz) != 0 || khz == 0U || khz > 4000000U) {
+            klogf("[SD] usage: sd clk <1..4000000 khz>\n");
             return -1;
         }
         int rc = sd_set_clk_hz(khz * 1000U);
@@ -234,12 +241,13 @@ int shell_cmd_sd(int argc, char *argv[]) {
     }
     if (str_eq(argv[1], "cmd")) {
         uint32_t idx = 0U, arg = 0U, rtype = SD_RESP_R1;
-        if (argc < 4 || parse_u32_dec(argv[2], &idx) != 0 ||
+        if (argc < 4 || parse_u32_dec(argv[2], &idx) != 0 || idx > 63U ||
             parse_u32_hex(argv[3], &arg) != 0) {
-            klogf("[SD] usage: sd cmd <idx> <arg_hex> [rtype]\n");
+            klogf("[SD] usage: sd cmd <0..63> <arg_hex> [0..6]\n");
             return -1;
         }
-        if (argc >= 5 && parse_u32_dec(argv[4], &rtype) != 0) {
+        if (argc >= 5 && (parse_u32_dec(argv[4], &rtype) != 0 || rtype > SD_RESP_R7)) {
+            klogf("[SD] err: rtype must be 0..6\n");
             return -1;
         }
         uint32_t r[4] = { 0U, 0U, 0U, 0U };
@@ -288,6 +296,10 @@ int shell_cmd_sd(int argc, char *argv[]) {
         return 0;
     }
     if (str_eq(argv[1], "wrtest")) {
+        if (fs_is_mounted()) {
+            klogf("[SD] err: unmount filesystem before destructive wrtest\n");
+            return -1;
+        }
         uint32_t lba = 0U;
         if (argc < 3 || parse_u32_dec(argv[2], &lba) != 0 || lba == 0U) {
             klogf("[SD] usage: sd wrtest <nonzero_lba>\n");

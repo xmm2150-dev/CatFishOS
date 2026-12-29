@@ -154,12 +154,60 @@ static void test_volume(BYTE fmt, DWORD au_size, uint8_t expected_type, const ch
     printf("  [ok] %s\n", name);
 }
 
+static void test_exfat_corrupt_label(void) {
+    memset(s_disk, 0, RAMDISK_BYTES);
+    fatfs_set_blkdev(&s_dev);
+
+    MKFS_PARM opt = {
+        .fmt     = FM_EXFAT,
+        .n_fat   = 1,
+        .align   = 0,
+        .n_root  = 0,
+        .au_size = 4096U
+    };
+    static uint8_t work[4096];
+    assert(f_mkfs("", &opt, work, sizeof(work)) == FR_OK);
+    static FATFS tmp_fs;
+    memset(&tmp_fs, 0, sizeof(tmp_fs));
+    assert(f_mount(&tmp_fs, "", 1) == FR_OK);
+    assert(f_setlabel("CATFISH") == FR_OK);
+    (void)f_unmount("");
+
+    /* Corrupt XDIR_NumLabel (byte 1 of entry type 0x83) past 11 chars. */
+    int patched = 0;
+    for (uint32_t sec = 0U; sec < RAMDISK_SECTORS; sec++) {
+        uint8_t *p = s_disk + (size_t)sec * FS_SECTOR_SIZE;
+        for (uint32_t off = 0U; off < FS_SECTOR_SIZE; off += 32U) {
+            if (p[off] == 0x83U && p[off + 1U] == 7U &&
+                p[off + 2U] == 'C' && p[off + 3U] == 0U &&
+                p[off + 4U] == 'A' && p[off + 5U] == 0U) {
+                p[off + 1U] = 200U;
+                patched = 1;
+                break;
+            }
+        }
+        if (patched) {
+            break;
+        }
+    }
+    assert(patched == 1);
+
+    assert(mount_from_stack() == FS_OK);
+    assert(fs_is_mounted() == 1);
+    struct fs_info info;
+    fs_get_info(&info);
+    assert(info.type == FS_TYPE_EXFAT);
+    fs_unmount();
+    printf("  [ok] exFAT corrupt XDIR_NumLabel clamped\n");
+}
+
 int main(void) {
     s_disk = (uint8_t *)malloc(RAMDISK_BYTES);
     assert(s_disk != NULL);
     test_volume(FM_FAT,   4096U, FS_TYPE_FAT16, "FAT16/LFN");
     test_volume(FM_FAT32,  512U, FS_TYPE_FAT32, "FAT32/LFN");
     test_volume(FM_EXFAT, 4096U, FS_TYPE_EXFAT, "exFAT/LFN");
+    test_exfat_corrupt_label();
     free(s_disk);
     printf("[PASS] test_fs (FatFs R0.16 FAT16 + FAT32 + exFAT LFN, multi-cluster R/W)\n");
     return 0;

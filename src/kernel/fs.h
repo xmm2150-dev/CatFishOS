@@ -68,7 +68,9 @@ void fs_get_info(struct fs_info *out);
 const char *fs_type_name(uint8_t type);
 int  fs_last_err(void);
 
-/* Directory listing and metadata lookup. */
+/* Directory listing and metadata lookup.
+ * On return, *count_out holds the number of entries written to out[]
+ * (<= max_entries) when out != NULL, or the total directory count when out == NULL. */
 int fs_readdir(const char *path, struct fs_dirent *out,
                uint32_t max_entries, uint32_t *count_out);
 int fs_stat(const char *path, struct fs_dirent *out);

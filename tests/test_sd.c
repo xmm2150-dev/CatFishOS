@@ -32,6 +32,9 @@ static uint32_t s_dma_cmds;
 static uint32_t s_inject_dma_int;
 static uint32_t s_force_timeout;
 static uint32_t s_force_crc;
+static uint32_t s_force_r1b_hang;
+static uint32_t s_defer_resp_irq;
+static uint32_t s_last_sig_en;
 static uint32_t s_irq_cb_hits;
 
 static void mock_irq_wait(volatile const uint32_t *flag, uint32_t mask,
@@ -39,6 +42,11 @@ static void mock_irq_wait(volatile const uint32_t *flag, uint32_t mask,
     (void)timeout_ms;
     /* Simulate ICU 96 firing immediately after host arming SIGNAL_ENABLE. */
     uint32_t sig = s_regs[0x38U / 4U];
+    s_last_sig_en = sig;
+    if (s_defer_resp_irq) {
+        s_defer_resp_irq = 0U;
+        s_regs[0x30U / 4U] |= (1U << 0);
+    }
     if ((s_regs[0x30U / 4U] & sig) != 0U) {
         s_irq_cb_hits++;
         sd_irq_handler(96U);
@@ -67,6 +75,9 @@ static void mock_reset(void) {
     s_inject_dma_int = 0U;
     s_force_timeout = 0U;
     s_force_crc = 0U;
+    s_force_r1b_hang = 0U;
+    s_defer_resp_irq = 0U;
+    s_last_sig_en = 0U;
 
     /* Host v3.00 (0x02), base clock 48 MHz (0x30 << 8), HS (bit 21), SDMA (bit 22). */
     s_regs[0x40U / 4U] = (48U << 8) | (1U << 21) | (1U << 22);
@@ -105,7 +116,9 @@ static void handle_cmd_write(uint16_t cmd_reg) {
         return;
     }
 
-    s_regs[0x30U / 4U] |= (1U << 0); /* response complete */
+    if (!s_defer_resp_irq) {
+        s_regs[0x30U / 4U] |= (1U << 0); /* response complete */
+    }
     if (s_acmd_next) {
         s_acmd_next = 0U;
         if (idx == 41U) {
@@ -162,7 +175,12 @@ static void handle_cmd_write(uint16_t cmd_reg) {
     case 12U:
     case 16U:
         s_regs[0x10U / 4U] = 0x00000900U;
-        s_regs[0x30U / 4U] |= (1U << 1); /* transfer/busy complete */
+        if (s_force_r1b_hang) {
+            s_force_r1b_hang = 0U;
+            s_regs[0x30U / 4U] &= ~(1U << 1); /* leave busy/data_end unasserted */
+        } else {
+            s_regs[0x30U / 4U] |= (1U << 1); /* transfer/busy complete */
+        }
         break;
     case 17U:
     case 18U:
@@ -363,8 +381,16 @@ int main(void) {
     sd_set_irq_wait(mock_irq_wait);
     assert(sd_set_irq_mode(1) == SD_OK);
     s_irq_cb_hits = 0U;
+    s_last_sig_en = 0U;
+    s_defer_resp_irq = 1U;
     assert(sd_raw_cmd(13U, 0x12340000U, SD_RESP_R1, resp) == SD_OK);
+    assert(s_irq_cb_hits == 1U);
+    assert((s_last_sig_en & 0xFFFF0000U) == 0xFFFF0000U);
     assert(sd_set_irq_mode(0) == SD_OK);
+
+    /* R1B busy timeout must return SD_ERR_TIMEOUT (not SD_OK). */
+    s_force_r1b_hang = 1U;
+    assert(sd_raw_cmd(12U, 0U, SD_RESP_R1B, resp) == SD_ERR_TIMEOUT);
     struct sd_stats st;
     sd_get_stats(&st);
     assert(st.cmd_count > 0U && st.rd_blocks == 4U && st.wr_blocks == 4U);
@@ -401,6 +427,10 @@ int main(void) {
     assert((s_regs[0x28U / 4U] & (1U << 2)) == 0U);
 
     assert(sd_read_blocks(0U, 0U, mrd) == SD_ERR_ARG);
+    assert(sd_read_blocks(info.block_count, 1U, mrd) == SD_ERR_ARG);
+    assert(sd_read_blocks(0xFFFFFFF0U, 32U, mrd) == SD_ERR_ARG);
+    assert(sd_write_blocks(0U, info.block_count + 1U, mwr) == SD_ERR_ARG);
+    assert(sd_write_blocks(info.block_count - 1U, 2U, mwr) == SD_ERR_ARG);
     sd_deinit(1);
     assert(s_pcl[11U] == 0xAAA0U);
     assert(s_afe_220 == 0x1234U);

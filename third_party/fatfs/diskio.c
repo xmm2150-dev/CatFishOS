@@ -62,7 +62,12 @@ DSTATUS disk_initialize(BYTE pdrv) {
 }
 
 DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count) {
-    if (pdrv != 0 || !s_has_dev || s_dev.read == NULL || count == 0) {
+    if (pdrv != 0 || buff == NULL || !s_has_dev || s_dev.read == NULL || count == 0) {
+        return RES_PARERR;
+    }
+    if (s_dev.block_count > 0U &&
+        ((uint32_t)sector > s_dev.block_count ||
+         (uint32_t)count > s_dev.block_count - (uint32_t)sector)) {
         return RES_PARERR;
     }
     return (s_dev.read((uint32_t)sector, (uint32_t)count, buff) == 0)
@@ -72,7 +77,12 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count) {
 
 #if FF_FS_READONLY == 0
 DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count) {
-    if (pdrv != 0 || !s_has_dev || s_dev.write == NULL || count == 0) {
+    if (pdrv != 0 || buff == NULL || !s_has_dev || s_dev.write == NULL || count == 0) {
+        return RES_PARERR;
+    }
+    if (s_dev.block_count > 0U &&
+        ((uint32_t)sector > s_dev.block_count ||
+         (uint32_t)count > s_dev.block_count - (uint32_t)sector)) {
         return RES_PARERR;
     }
     return (s_dev.write((uint32_t)sector, (uint32_t)count, buff) == 0)
@@ -89,12 +99,15 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff) {
     case CTRL_SYNC:
         return RES_OK;
     case GET_SECTOR_COUNT:
+        if (buff == NULL) return RES_PARERR;
         *(LBA_t *)buff = (LBA_t)s_dev.block_count;
         return RES_OK;
     case GET_SECTOR_SIZE:
+        if (buff == NULL) return RES_PARERR;
         *(WORD *)buff = FS_SECTOR_SIZE;
         return RES_OK;
     case GET_BLOCK_SIZE:
+        if (buff == NULL) return RES_PARERR;
         *(DWORD *)buff = 1U;
         return RES_OK;
     default:

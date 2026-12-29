@@ -5,10 +5,11 @@
  * with hardware RTC timestamps (get_fattime()).
  */
 #include "fs.h"
-
+#include "arch_irq.h"
 #include "ff.h"
 #ifndef CATFISHOS_HOST_TEST
 #include "rtc.h"
+#include "thread.h"
 #endif
 
 #include <stddef.h>
@@ -22,6 +23,32 @@ static DIR   s_dir;
 static FILINFO s_fno;
 static struct fs_info s_info;
 static int s_last_fr;
+static uint8_t s_fs_busy;
+
+static int fs_lock(void) {
+    for (;;) {
+        uint32_t flags = irq_save();
+        if (s_fs_busy == 0U) {
+            s_fs_busy = 1U;
+            irq_restore(flags);
+            return 0;
+        }
+        irq_restore(flags);
+#ifndef CATFISHOS_HOST_TEST
+        if (sched_is_running() && irq_enabled() && !sched_is_preempt_locked()) {
+            thread_sleep_ms(1U);
+            continue;
+        }
+#endif
+        return -1;
+    }
+}
+
+static void fs_unlock(void) {
+    uint32_t flags = irq_save();
+    s_fs_busy = 0U;
+    irq_restore(flags);
+}
 
 static int fr_to_rc(FRESULT fr);
 
@@ -96,14 +123,23 @@ DWORD get_fattime(void) {
 }
 
 int fs_mount(const struct blk_dev *dev) {
-    fs_unmount();
+    if (fs_lock() != 0) {
+        return FS_ERR_IO;
+    }
+    if (s_info.mounted) {
+        (void)f_unmount("");
+    }
+    fatfs_set_blkdev(NULL);
+    fs_zero(&s_info, sizeof(s_info));
     if (dev == NULL || dev->read == NULL || dev->write == NULL) {
+        fs_unlock();
         return FS_ERR_ARG;
     }
     fatfs_set_blkdev(dev);
     FRESULT fr = f_mount(&s_fatfs, "", 1);
     if (fr != FR_OK) {
         fatfs_set_blkdev(NULL);
+        fs_unlock();
         return fr_to_rc(fr);
     }
 
@@ -127,7 +163,7 @@ int fs_mount(const struct blk_dev *dev) {
         s_info.free_clusters = (uint32_t)free_clst;
     }
 #if FF_USE_LABEL
-    char lbl[24];
+    static char lbl[48];
     DWORD vsn = 0U;
     fs_zero(lbl, sizeof(lbl));
     if (f_getlabel("", lbl, &vsn) == FR_OK && lbl[0] != '\0') {
@@ -138,15 +174,20 @@ int fs_mount(const struct blk_dev *dev) {
 #else
     fs_copy_str(s_info.label, sizeof(s_info.label), fs_type_name(s_info.type));
 #endif
+    fs_unlock();
     return FS_OK;
 }
 
 void fs_unmount(void) {
+    if (fs_lock() != 0) {
+        return;
+    }
     if (s_info.mounted) {
         (void)f_unmount("");
     }
     fatfs_set_blkdev(NULL);
     fs_zero(&s_info, sizeof(s_info));
+    fs_unlock();
 }
 
 int fs_is_mounted(void) {
@@ -173,29 +214,40 @@ int fs_readdir(const char *path, struct fs_dirent *out,
     if (!s_info.mounted) {
         return FS_ERR_NOMOUNT;
     }
+    if (fs_lock() != 0) {
+        return FS_ERR_IO;
+    }
+    if (!s_info.mounted) {
+        fs_unlock();
+        return FS_ERR_NOMOUNT;
+    }
     const char *p = (path != NULL && path[0] != '\0') ? path : "/";
     FRESULT fr = f_opendir(&s_dir, p);
     if (fr != FR_OK) {
+        fs_unlock();
         return fr_to_rc(fr);
     }
     uint32_t count = 0U;
+    uint32_t written = 0U;
     for (;;) {
         fr = f_readdir(&s_dir, &s_fno);
         if (fr != FR_OK || s_fno.fname[0] == '\0') {
             break;
         }
-        if (out != NULL && count < max_entries) {
-            fs_copy_str(out[count].name, FS_NAME_MAX, s_fno.fname);
-            out[count].size = (uint32_t)s_fno.fsize;
-            out[count].is_dir = ((s_fno.fattrib & AM_DIR) != 0) ? 1U : 0U;
-            out[count].attr = (uint8_t)s_fno.fattrib;
+        if (out != NULL && written < max_entries) {
+            fs_copy_str(out[written].name, FS_NAME_MAX, s_fno.fname);
+            out[written].size = (uint32_t)s_fno.fsize;
+            out[written].is_dir = ((s_fno.fattrib & AM_DIR) != 0) ? 1U : 0U;
+            out[written].attr = (uint8_t)s_fno.fattrib;
+            written++;
         }
         count++;
     }
     (void)f_closedir(&s_dir);
     if (count_out != NULL) {
-        *count_out = count;
+        *count_out = (out != NULL) ? written : count;
     }
+    fs_unlock();
     return fr_to_rc(fr);
 }
 
@@ -213,14 +265,23 @@ int fs_stat(const char *path, struct fs_dirent *out) {
         out->attr = AM_DIR;
         return FS_OK;
     }
+    if (fs_lock() != 0) {
+        return FS_ERR_IO;
+    }
+    if (!s_info.mounted) {
+        fs_unlock();
+        return FS_ERR_NOMOUNT;
+    }
     FRESULT fr = f_stat(path, &s_fno);
     if (fr != FR_OK) {
+        fs_unlock();
         return fr_to_rc(fr);
     }
     fs_copy_str(out->name, FS_NAME_MAX, s_fno.fname);
     out->size = (uint32_t)s_fno.fsize;
     out->is_dir = ((s_fno.fattrib & AM_DIR) != 0) ? 1U : 0U;
     out->attr = (uint8_t)s_fno.fattrib;
+    fs_unlock();
     return FS_OK;
 }
 
@@ -235,14 +296,23 @@ int fs_read(const char *path, uint32_t offset, void *buf,
     if (path == NULL || (buf == NULL && len > 0U)) {
         return FS_ERR_ARG;
     }
+    if (fs_lock() != 0) {
+        return FS_ERR_IO;
+    }
+    if (!s_info.mounted) {
+        fs_unlock();
+        return FS_ERR_NOMOUNT;
+    }
     FRESULT fr = f_open(&s_fil, path, FA_READ);
     if (fr != FR_OK) {
+        fs_unlock();
         return fr_to_rc(fr);
     }
     if (offset > 0U) {
         fr = f_lseek(&s_fil, (FSIZE_t)offset);
         if (fr != FR_OK) {
             (void)f_close(&s_fil);
+            fs_unlock();
             return fr_to_rc(fr);
         }
     }
@@ -252,6 +322,7 @@ int fs_read(const char *path, uint32_t offset, void *buf,
     if (bytes_read != NULL) {
         *bytes_read = (uint32_t)br;
     }
+    fs_unlock();
     return fr_to_rc(fr);
 }
 
@@ -262,9 +333,17 @@ int fs_write(const char *path, const void *buf, uint32_t len, int append) {
     if (path == NULL || (buf == NULL && len > 0U)) {
         return FS_ERR_ARG;
     }
+    if (fs_lock() != 0) {
+        return FS_ERR_IO;
+    }
+    if (!s_info.mounted) {
+        fs_unlock();
+        return FS_ERR_NOMOUNT;
+    }
     BYTE mode = append ? (FA_OPEN_APPEND | FA_WRITE) : (FA_CREATE_ALWAYS | FA_WRITE);
     FRESULT fr = f_open(&s_fil, path, mode);
     if (fr != FR_OK) {
+        fs_unlock();
         return fr_to_rc(fr);
     }
     UINT bw = 0U;
@@ -272,6 +351,7 @@ int fs_write(const char *path, const void *buf, uint32_t len, int append) {
         fr = f_write(&s_fil, buf, (UINT)len, &bw);
     }
     FRESULT cr = f_close(&s_fil);
+    fs_unlock();
     if (fr != FR_OK) {
         return fr_to_rc(fr);
     }
@@ -288,7 +368,16 @@ int fs_mkdir(const char *path) {
     if (path == NULL || path[0] == '\0') {
         return FS_ERR_ARG;
     }
-    return fr_to_rc(f_mkdir(path));
+    if (fs_lock() != 0) {
+        return FS_ERR_IO;
+    }
+    if (!s_info.mounted) {
+        fs_unlock();
+        return FS_ERR_NOMOUNT;
+    }
+    int rc = fr_to_rc(f_mkdir(path));
+    fs_unlock();
+    return rc;
 }
 
 int fs_unlink(const char *path) {
@@ -298,5 +387,14 @@ int fs_unlink(const char *path) {
     if (path == NULL || path[0] == '\0') {
         return FS_ERR_ARG;
     }
-    return fr_to_rc(f_unlink(path));
+    if (fs_lock() != 0) {
+        return FS_ERR_IO;
+    }
+    if (!s_info.mounted) {
+        fs_unlock();
+        return FS_ERR_NOMOUNT;
+    }
+    int rc = fr_to_rc(f_unlink(path));
+    fs_unlock();
+    return rc;
 }

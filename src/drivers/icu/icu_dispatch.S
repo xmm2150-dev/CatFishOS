@@ -85,7 +85,8 @@ icu_dispatcher:
 .Licu_prio0:
     /* Spurious or prio==0 path: disable source by writing 0 to its
      * priority register (0xE0000050 + src*4, CODE sub_40187FF8) - never
-     * write 0xE0000000..+0x14 (software IRQ trigger). */
+     * write 0xE0000000..+0x14 (software IRQ trigger). HW prio regs cover
+     * sources 1..112 (ICU_MAX_SRC = 0x70). */
     cmp     r4, #112
     bhi     .Licu_eoi
     ldr     r3, =0xE0000050
@@ -103,7 +104,7 @@ icu_dispatcher:
     bne     .Licu_preempt
     msr     CPSR_c, #0xD2           /* IRQ mode, I+F masked: SP = IRQ stack */
     pop     {r0, r1, r2, r3, r4, lr}
-    msr     SPSR_fc, lr
+    msr     SPSR_fsxc, lr
     ldm     sp!, {pc}^
 .Licu_preempt:
     sub     sp, sp, #4              /* reserve slot [17] for interrupted pc */
@@ -128,10 +129,11 @@ icu_dispatcher:
     blx     r1                      /* returns next_sp in r0 */
     mov     sp, r0
     ldr     r0, [sp], #4            /* slot [0] = next CPSR */
-    msr     SPSR_fc, r0
+    msr     SPSR_fsxc, r0
     tst     r0, #0x0F
     bne     2f
     ldmia   sp, {sp, lr}^           /* restore banked SP_usr, LR_usr */
+    nop                             /* ARMv6 LDM(2) hazard before banked sp */
 2:
     add     sp, sp, #8
     ldmfd   sp!, {r0-r12, lr}       /* slots [3..16] = next r0..r12, lr_svc */

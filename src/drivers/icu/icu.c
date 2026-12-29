@@ -67,9 +67,11 @@ int icu_table_register(uint32_t src, icu_handler_t handler, uint8_t prio) {
     if (icu_src_valid(src) != 0 || handler == NULL) {
         return -1;
     }
+    uint32_t flags = irq_save();
     icu_table[src].handler = (uint32_t)(uintptr_t)handler;
     icu_table[src].registered = 1U;
     icu_table[src].prio = prio;
+    irq_restore(flags);
     return 0;
 }
 
@@ -188,34 +190,10 @@ int icu_disable(uint32_t src) {
 
 void icu_global_enable(int on) {
     if (on) {
-        wr32(ICU_GLOBAL_EN, rd32(ICU_GLOBAL_EN) | 1U);
+        (void)mmio_rmw32(ICU_GLOBAL_EN, 0U, 1U);
     } else {
-        wr32(ICU_GLOBAL_EN, rd32(ICU_GLOBAL_EN) & ~1U);
+        (void)mmio_rmw32(ICU_GLOBAL_EN, 1U, 0U);
     }
-}
-
-void icu_cpu_irq_unmask(int unmask) {
-    uint32_t cpsr;
-    __asm__ volatile ("mrs %0, CPSR" : "=r" (cpsr));
-    if (unmask) {
-        cpsr &= ~0x80U;
-    } else {
-        cpsr |= 0x80U;
-    }
-    /* Return via the stack, NOT bx lr: a pending IRQ is taken on
-     * the instruction boundary right after the msr clears CPSR.I,
-     * and the dispatcher exit leaves the saved SPSR in lr.  A leaf
-     * `bx lr` here would jump to the CPSR value as an address
-     * (stage-5 hang at unmask, deterministic with a pending
-     * source).  Popping pc from the stack is immune: the IRQ
-     * entry/exit preserves the stack slot. */
-    __asm__ volatile (
-        "stmfd sp!, {lr}\n\t"
-        "msr CPSR_c, %0\n\t"
-        "ldmfd sp!, {pc}\n\t"
-        :: "r" (cpsr)
-        : "memory");
-    __builtin_unreachable();
 }
 
 uint32_t icu_active_source(void) {

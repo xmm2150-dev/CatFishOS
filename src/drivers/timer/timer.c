@@ -62,13 +62,11 @@ void capcom_irq_enable(uint32_t chan, int on) {
     if (chan > 7U) {
         return;
     }
-    uint32_t v = rd32(CAPCOM_IRQ_EN);
     if (on) {
-        v |= (1U << chan);
+        (void)mmio_rmw32(CAPCOM_IRQ_EN, 0U, 1U << chan);
     } else {
-        v &= ~(1U << chan);
+        (void)mmio_rmw32(CAPCOM_IRQ_EN, 1U << chan, 0U);
     }
-    wr32(CAPCOM_IRQ_EN, v);
 }
 
 void capcom_ack(uint32_t chan) {

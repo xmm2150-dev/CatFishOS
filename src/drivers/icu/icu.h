@@ -92,9 +92,8 @@ uint32_t icu_table_prio(uint32_t src);
 int icu_enable(uint32_t src);
 int icu_disable(uint32_t src);
 
-/* Global enable bit (+0x480 bit0 on) and CPU IRQ unmask (CPSR I bit). */
+/* Global enable bit (+0x480 bit0 on). */
 void icu_global_enable(int on);
-void icu_cpu_irq_unmask(int unmask);
 
 /* Current active source (+0x484 & 0xFF); useful in handlers/debugging. */
 uint32_t icu_active_source(void);

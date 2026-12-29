@@ -345,6 +345,10 @@ void pmu_poll(void) {
     }
 
     pmu_sample_vbat();
+    if (s_state.charge_full && !s_state.charging &&
+        s_state.vbat_valid && s_state.battery_pct < 96U) {
+        s_state.charge_full = 0U;
+    }
 }
 
 int pmu_battery_present(void) {

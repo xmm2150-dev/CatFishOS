@@ -1,83 +1,34 @@
 /*
- * ui_priv.h - Internal OS compositor & SystemUI interfaces (NOT for apps).
- *
- * Included only by ui.c, ui_apps.c, ui_shade.c, and src/ui/sys/sys_*.c.
+ * ui_priv.h - Private internals shared between ui_main.c, ui_shell.c,
+ * ui_launcher.c, ui_widgets_home.c, ui_wallpaper.c, ui_kit.c, and host tests.
+ * Apps under src/ui/apps/ must NOT include this header.
  */
 #ifndef CATFISHOS_UI_PRIV_H
 #define CATFISHOS_UI_PRIV_H
 
-#include "ui_app_sdk.h"
+#include "ui_kit.h"
+#include "ui_plat.h"
 
-#define UI_FB_BYTES       ((size_t)UI_W * (size_t)UI_H * sizeof(uint16_t))
-#define UI_DOCK_H         48
-#define UI_DOCK_Y0        ((int16_t)(UI_H - UI_DOCK_H)) /* 272 */
+/* Shade panel heights (px). */
+#define UI_SHADE_NOTIF_H  44
+#define UI_SHADE_BL_Y     (UI_SHADE_NOTIF_H + 4)
+#define UI_SHADE_GRID_Y   (UI_SHADE_BL_Y + 28)
+#define UI_SHADE_TILE_W   74
+#define UI_SHADE_TILE_H   48
+#define UI_SHADE_QS_H     (UI_SHADE_GRID_Y + UI_SHADE_TILE_H * 2 + 12)
 
-#define UI_CLOCK_CX       120
-#define UI_CLOCK_CY       122
-#define UI_CLOCK_R        46
-#define UI_BIG_CLK_CX     120
-#define UI_BIG_CLK_CY     146
-#define UI_BIG_CLK_R      64
+/* Home 4x4 grid constants shared between ui_launcher.c and tests. */
+#define HOME_MAX_PAGES    6
+#define HOME_MAX_ITEMS    32
+#define HOME_COLS         4
+#define HOME_ROWS         4
+#define HOME_CELL_W       56
+#define HOME_CELL_H       56
+#define HOME_GRID_X0      8
+#define HOME_GRID_Y0      26
+#define HOME_DOCK_Y       264
 
-#define UI_ANIM_STEP_MS   16U   /* 62.5 FPS (4 ticks at TIME_HZ=250) */
-#define UI_TOAST_MS       1800U
-#define UI_TOAST_FADE_MS  200U
-#define UI_HOME_LONG_MS   500U
-#define UI_RECENTS_MAX    4U
-#define UI_THUMB_W        116U
-#define UI_THUMB_H        84U
-
-enum ui_screen {
-    UI_SCR_HOME = 0,
-    UI_SCR_DRAWER,
-    UI_SCR_SETTINGS,
-    UI_SCR_CLOCK,
-    UI_SCR_SYSMON,
-    UI_SCR_CONSOLE,
-    UI_SCR_CALC,
-    UI_SCR_TOUCH,
-    UI_SCR_RECORDER,
-    UI_SCR_FMRADIO,
-    UI_SCR_RECENTS,
-    UI_SCR_LOCK,
-    UI_SCR_WALLPAPER,
-    UI_SCR_COUNT
-};
-
-/* Modular App Registry (manifest-driven; implemented in ui_apps.c) */
-uint32_t                      ui_app_count(void);
-const struct ui_app_manifest *ui_app_manifest_at(uint32_t idx);
-const struct ui_app_manifest *ui_app_find_by_id(const char *id);
-const struct ui_app_manifest *ui_app_for_screen(enum ui_screen scr);
-enum ui_screen                ui_app_screen(const struct ui_app_manifest *app);
-const struct ui_app_manifest *ui_dock_manifest_at(uint32_t slot);
-void                          ui_dock_set_slot(uint32_t slot, const struct ui_app_manifest *app);
-
-void ui_launch_app(uint8_t idx);
-void ui_launch_app_manifest(const struct ui_app_manifest *app);
-void ui_launch_app_from_rect(const struct ui_app_manifest *app, const struct ui_rect *src);
-void ui_launch_app_id(const char *id);
-
-/* SystemUI screen descriptors */
-extern const struct ui_screen_ops g_ui_scr_home;
-extern const struct ui_screen_ops g_ui_scr_drawer;
-extern const struct ui_screen_ops g_ui_scr_recents;
-extern const struct ui_screen_ops g_ui_scr_lock;
-extern const struct ui_screen_ops g_ui_scr_wallpaper;
-
-/* Standalone modular app manifests */
-extern const struct ui_app_manifest g_app_settings;
-extern const struct ui_app_manifest g_app_clock;
-extern const struct ui_app_manifest g_app_sysmon;
-extern const struct ui_app_manifest g_app_console;
-extern const struct ui_app_manifest g_app_calc;
-extern const struct ui_app_manifest g_app_touch;
-extern const struct ui_app_manifest g_app_recorder;
-extern const struct ui_app_manifest g_app_fmradio;
-
-const struct ui_screen_ops *ui_get_screen_ops(enum ui_screen scr);
-
-/* Photo wallpaper asset (4-color BC1, 0.5 B/px; scaled aspect-fill to any LCD) */
+/* BC1 photo wallpaper asset descriptor (ui_wallpaper_assets.c). */
 struct ui_wallpaper_photo {
     const char    *name;
     const char    *short_name;
@@ -89,47 +40,135 @@ struct ui_wallpaper_photo {
 };
 
 extern const struct ui_wallpaper_photo g_ui_wallpapers[];
-extern const uint32_t                  g_ui_wallpaper_count;
+extern const uint32_t g_ui_wallpaper_count;
 
-/* Internal OS Compositor / SystemUI services */
-struct gfx_ctx *ui_ctx(void);
-void            ui_draw_wallpaper_band(int16_t y0, int16_t y1);
-void            ui_render_wallpaper_id_to(struct gfx_ctx *ctx, uint32_t idx);
-void            ui_draw_wallpaper_thumb(struct gfx_ctx *ctx, int16_t x, int16_t y,
-                                        int16_t w, int16_t h, uint32_t idx);
-const char     *ui_wallpaper_short_name(uint32_t idx);
-void            ui_wallpaper_init_fb(uint16_t *fb);
-void            ui_render_all(void);
-void            ui_sync_anim_timer(void);
-void            ui_invalidate_status_clock(void);
-void            ui_push_screen(enum ui_screen target);
-void            ui_push_screen_from_rect(enum ui_screen target, const struct ui_rect *src);
-void            ui_go_home(void);
-void            ui_close_to_home(void);
-void            ui_open_lockscreen(void);
-int             ui_is_locked(void);
-void            ui_step_backlight(int delta);
-void            ui_settings_jump(int page_id);
-void            ui_srv_sleep_display(void);
-void            ui_srv_stats_begin_frame(void);
-void            ui_srv_stats_end_frame(void);
-void            ui_srv_stats_invalidate(void);
+/* Wallpaper engine (ui_wallpaper.c). */
+void        ui_wp_init(void);
+uint32_t    ui_wp_count(void);
+const char *ui_wp_name(uint32_t idx);
+uint32_t    ui_wp_get(void);
+void        ui_wp_set(uint32_t idx);
+void        ui_wp_draw_band(struct gfx_ctx *ctx, int16_t y0, int16_t y1);
+void        ui_wp_draw_thumb(struct gfx_ctx *ctx, int16_t x, int16_t y,
+                             int16_t w, int16_t h, uint32_t idx);
+void        ui_wp_render_id(struct gfx_ctx *ctx, uint32_t idx);
 
-/* Launcher / Drawer / Notifications coordination */
-int             ui_home_is_on_p0(void);
-int             ui_home_add_app_shortcut(const struct ui_app_manifest *app);
-void            ui_drawer_open_search(void);
-uint32_t        ui_notify_count(void);
-void            ui_notify_reset(void);
-void            ui_notify_sync_system(void);
-uint32_t        ui_notify_list(struct ui_notification *out, uint32_t max);
-void            ui_notify_dismiss_idx(uint32_t idx);
-void            ui_notify_clear_all(void);
-void            ui_notify_activate(const struct ui_notification *n);
+/* Interactive resizable stock Home widgets (ui_widgets_home.c). */
+enum ui_widget_id {
+    HW_CLOCK    = 0,
+    HW_SETTINGS = 1,
+    HW_FMRADIO  = 2,
+    HW_AUDIO    = 3,
+    HW_BATTERY  = 4,
+    HW_SYSMON   = 5,
+    HW_CALC     = 6,
+    HW_CONSOLE  = 7,
+    HW_TOUCH    = 8,
+    HW_COUNT    = 9
+};
 
-uint32_t                      ui_recent_count(void);
-enum ui_screen                ui_recent_get(uint32_t idx);
-const uint16_t               *ui_recent_thumb(uint32_t idx);
-void                          ui_recent_remove(uint32_t idx);
+struct ui_widget_desc {
+    enum ui_widget_id         id;
+    enum ui_screen_id         app_id;
+    const char               *name;
+    const char               *desc;
+    const struct gfx_icon_a4 *icon;
+    uint8_t                   min_cw;
+    uint8_t                   min_ch;
+    uint8_t                   max_cw;
+    uint8_t                   max_ch;
+    uint8_t                   def_cw;
+    uint8_t                   def_ch;
+};
+
+uint32_t ui_hwidget_count(void);
+const struct ui_widget_desc *ui_hwidget_get(enum ui_widget_id id);
+void     ui_hwidget_refresh_cache(void);
+int      ui_hwidget_refresh_cache_mask(uint32_t mask);
+void     ui_hwidget_draw(struct gfx_ctx *ctx, enum ui_widget_id id,
+                         int16_t x, int16_t y, int16_t w, int16_t h,
+                         uint8_t cw, uint8_t ch);
+int      ui_hwidget_touch(enum ui_widget_id id, int16_t lx, int16_t ly,
+                          int16_t w, int16_t h, uint8_t cw, uint8_t ch);
+
+/* Launcher modes (for tests & shell). */
+enum ui_launcher_mode {
+    LMODE_NORMAL   = 0,
+    LMODE_DRAWER   = 1,
+    LMODE_OVERVIEW = 2,
+    LMODE_WIDGETS  = 3,
+    LMODE_RESIZE   = 4
+};
+
+/* Multi-page Trebuchet launcher & Wallpaper Picker (ui_launcher.c). */
+void     ui_launcher_init(void);
+void     ui_launcher_enter(void);
+void     ui_launcher_tick_1s(void);
+int      ui_launcher_cancel_swipe(void);
+void     ui_launcher_anim(uint32_t now_ms);
+void     ui_launcher_draw(struct gfx_ctx *ctx);
+int      ui_launcher_touch(int ev, int16_t x, int16_t y);
+int      ui_launcher_back(void);
+int      ui_launcher_is_overlay(void);
+uint8_t  ui_launcher_page_count(void);
+uint8_t  ui_launcher_cur_page(void);
+void     ui_launcher_set_page(uint8_t p);
+int      ui_launcher_add_page(void);
+uint8_t  ui_launcher_item_count(void);
+enum ui_launcher_mode ui_launcher_mode(void);
+int      ui_launcher_find_widget(enum ui_widget_id wid, uint8_t *out_page,
+                                 int16_t *out_cx, int16_t *out_cy,
+                                 uint8_t *out_cw, uint8_t *out_ch);
+int      ui_launcher_has_shortcut(enum ui_screen_id app_id);
+
+void     ui_wp_picker_enter(int32_t arg);
+void     ui_wp_picker_draw(struct gfx_ctx *ctx);
+int      ui_wp_picker_touch(int ev, int16_t x, int16_t y);
+
+/* App registry & compositor layer accessors (ui_main.c). */
+uint32_t ui_srv_app_count(void);
+const struct ui_app_desc *ui_srv_app_at(uint32_t idx);
+void     ui_srv_toggle_shade(void);
+int      ui_srv_is_shade_open(void);
+enum ui_shade_mode ui_srv_get_shade_mode(void);
+void     ui_srv_adjust_volume(int delta);
+int      ui_srv_is_volume_open(void);
+uint16_t *ui_priv_layer_prev(void);
+uint16_t *ui_priv_layer_next(void);
+int      ui_priv_is_transitioning(void);
+
+/* Shell hooks (ui_shell.c). */
+void ui_shell_draw_statusbar(struct gfx_ctx *ctx, int translucent, int hide_clock, uint16_t bg);
+void ui_shell_draw_shade_panel(struct gfx_ctx *ctx, int16_t panel_h, uint8_t scrim_a4,
+                               const uint16_t *under_fb);
+int  ui_shell_shade_touch(int ev, int16_t x, int16_t y);
+int  ui_shell_shade_panel_h(enum ui_shade_mode mode);
+int  ui_shell_shade_drag_active(void);
+int16_t ui_shell_shade_drag_h(void);
+void ui_shell_reset_drag(void);
+void ui_shell_set_shade_mode(enum ui_shade_mode mode);
+enum ui_shade_mode ui_shell_get_shade_mode(void);
+int  ui_shell_sync_quick_state(void);
+uint32_t ui_shell_status_sig(void);
+
+void ui_shell_draw_volume(struct gfx_ctx *ctx, uint32_t disp_vol_q4, int muted,
+                          int is_fm, int16_t slide_y);
+int  ui_shell_volume_touch(int ev, int16_t x, int16_t y, uint8_t *vol, uint8_t *muted,
+                           int is_fm, uint32_t *until_ms);
+void ui_shell_draw_toast(struct gfx_ctx *ctx, const char *msg);
+
+void ui_lock_draw(struct gfx_ctx *ctx);
+int  ui_lock_touch(int ev, int16_t x, int16_t y);
+
+/* Built-in app descriptors (src/ui/apps/). */
+extern const struct ui_app_desc g_app_settings;
+extern const struct ui_app_desc g_app_clock;
+void ui_clock_bg_tick(uint32_t now_ms);
+extern const struct ui_app_desc g_app_sysmon;
+extern const struct ui_app_desc g_app_console;
+extern const struct ui_app_desc g_app_calc;
+extern const struct ui_app_desc g_app_touch;
+extern const struct ui_app_desc g_app_fmradio;
+extern const struct ui_app_desc g_app_audio;
 
 #endif /* CATFISHOS_UI_PRIV_H */

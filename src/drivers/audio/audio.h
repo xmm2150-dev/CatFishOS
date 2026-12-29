@@ -121,6 +121,10 @@ void audio_set_ops(const struct audio_ops *ops);
  * Clean, deterministic RAM-only boot (zero flash dependency). */
 int audio_init(void);
 
+/* Boot embedded TeakLite DSP v3 with live cmd 93 X: reader at P:0x0FC0
+ * (writes 8 words to 0xE3301600..160E and 0xCAFE to 0xE3301610). */
+int audio_init_xpeek(void);
+
 /* Initialize by reading TeakLite DSP v3 & filter table read-only from OneNAND part_3. */
 int audio_init_nand(void);
 

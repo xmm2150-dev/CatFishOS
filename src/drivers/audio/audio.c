@@ -14,6 +14,9 @@ void audio_set_ops(const struct audio_ops *ops) {
     }
 }
 
+static uint8_t s_install_xpeek;
+static int audio_install_xpeek_hook(void);
+
 int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
                    const uint16_t *init_tbl, uint32_t init_words) {
     audio_priv_ctx.st.fail_stage = 0U;
@@ -67,6 +70,12 @@ int audio_boot_dsp(const uint8_t *fw_buf, uint32_t fw_len,
         uint16_t dst = audio_priv_read_le16(fw_buf + pos + 2U);
         uint16_t cnt = audio_priv_read_le16(fw_buf + pos + 4U);
         pos += 6U;
+
+        if (type == 2U && cnt == 0U && s_install_xpeek != 0U) {
+            if (audio_install_xpeek_hook() != AUDIO_OK) {
+                return audio_priv_dsp_fail(3U, 0x0FC0U);
+            }
+        }
 
         wr16(DSP_LOAD_TYPE, type);
         wr16(DSP_LOAD_ADDR, dst);
@@ -193,6 +202,49 @@ static int audio_prepare_hw(void) {
     audio_priv_hw_clocks_enable();
     audio_priv_hw_headset_pa_set(0);
     return AUDIO_OK;
+}
+
+static int audio_load_pram_sec(uint16_t dst, const uint16_t *words, uint16_t cnt) {
+    wr16(DSP_LOAD_TYPE, 0U);
+    wr16(DSP_LOAD_ADDR, dst);
+    wr16(DSP_LOAD_CNT, cnt);
+    for (uint32_t w = 0U; w < cnt; w++) {
+        wr16(DSP_LOAD_DATA + w * 2U, words[w]);
+    }
+    audio_priv_dsp_trigger_slot(0U);
+    return audio_priv_dsp_wait_slot_idle(0U, 0U);
+}
+
+static int audio_install_xpeek_hook(void) {
+    /* Live X: reader stub in free PRAM P:0x0FC0 (called via unused cmd 93 at P:0x0FFC):
+     *   5E00 D006       mov #0xD006, r0   (Slot 0 w[0] = x_addr)
+     *   1F48            mov (r0)+, a0l
+     *   581A            mov a0l, r0
+     *   5E01 D300       mov #0xD300, r1   (0xE3301600)
+     *   1F08 1B49 (x 8) mov (r0)+, a0l; mov a0l, (r1)+
+     *   5E18 CAFE       mov #0xCAFE, a0l
+     *   D4BC D308       mov a0l, X:0xD308 (0xE3301610)
+     *   4580            ret
+     */
+    static const uint16_t k_stub[27] = {
+        0x5E00U, 0xD006U, 0x1F48U, 0x581AU, 0x5E01U, 0xD300U,
+        0x1F08U, 0x1B49U, 0x1F08U, 0x1B49U, 0x1F08U, 0x1B49U, 0x1F08U, 0x1B49U,
+        0x1F08U, 0x1B49U, 0x1F08U, 0x1B49U, 0x1F08U, 0x1B49U, 0x1F08U, 0x1B49U,
+        0x5E18U, 0xCAFEU, 0xD4BCU, 0xD308U, 0x4580U
+    };
+    static const uint16_t k_vec[2] = { 0x4180U, 0x0FC0U };
+    int rc = audio_load_pram_sec(0x0FC0U, k_stub, 27U);
+    if (rc != AUDIO_OK) {
+        return rc;
+    }
+    return audio_load_pram_sec(0x0FFCU, k_vec, 2U);
+}
+
+int audio_init_xpeek(void) {
+    s_install_xpeek = 1U;
+    int rc = audio_init();
+    s_install_xpeek = 0U;
+    return rc;
 }
 
 int audio_init(void) {

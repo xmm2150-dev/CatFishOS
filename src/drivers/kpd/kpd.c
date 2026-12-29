@@ -23,6 +23,7 @@
 #define KPD_CTRL            (KPD_BASE + 0x10U)
 #define KPD_SCAN_LO         (KPD_BASE + 0x18U)
 #define KPD_SCAN_HI         (KPD_BASE + 0x1CU)
+#define KPD_RIS             (KPD_BASE + 0x80U)
 #define KPD_IMSC            (KPD_BASE + 0x84U)
 #define KPD_MIS             (KPD_BASE + 0x88U)
 #define KPD_ICR             (KPD_BASE + 0x8CU)
@@ -209,17 +210,22 @@ static void kpd_scan_and_emit(void) {
     }
 
     if (s_irq_storm_masked != 0U) {
-        uint32_t mis = rd32(KPD_MIS) & KPD_IRQ_ALL;
-        if (mis != 0U) {
-            wr32(KPD_ICR, mis);
+        if (s_irq_enabled == 0U) {
+            s_irq_storm_masked = 0U;
+            return;
+        }
+        /* KPD_IMSC is 0 while masked, so KPD_MIS always reads 0; inspect KPD_RIS. */
+        uint32_t ris = rd32(KPD_RIS) & KPD_IRQ_ALL;
+        if (ris != 0U) {
+            wr32(KPD_ICR, ris);
             mmio_barrier();
         }
-        if ((rd32(KPD_MIS) & KPD_IRQ_ALL) == 0U && s_irq_enabled != 0U) {
+        if ((rd32(KPD_RIS) & KPD_IRQ_ALL) == 0U) {
             s_irq_storm_masked = 0U;
             wr32(KPD_IMSC, KPD_IRQ_ALL);
             mmio_barrier();
         } else if (s_storm_timer_id == 0U && s_kpd_svc_port != IPC_PORT_NONE) {
-            /* One-shot recovery timer only if MIS stayed stuck after ICR clear. */
+            /* One-shot recovery timer only if RIS stayed stuck after ICR clear. */
             (void)ipc_timer_add(s_kpd_svc_port, KPD_STORM_RETRY_MS, 0, 0U,
                                 &s_storm_timer_id);
         }
@@ -239,12 +245,19 @@ void kpd_set_target_port(ipc_port_t dst) {
 }
 
 void kpd_irq_enable(int on) {
+    uint32_t flags = irq_save();
+    uint32_t old_timer = s_storm_timer_id;
+    s_storm_timer_id = 0U;
     wr32(KPD_ICR, KPD_IRQ_ALL);
     mmio_barrier();
     s_irq_storm_masked = 0U;
     s_irq_enabled = on ? 1U : 0U;
     wr32(KPD_IMSC, on ? KPD_IRQ_ALL : 0U);
     mmio_barrier();
+    irq_restore(flags);
+    if (old_timer != 0U) {
+        (void)ipc_timer_cancel(old_timer);
+    }
 }
 
 void kpd_irq_handler(uint32_t src) {

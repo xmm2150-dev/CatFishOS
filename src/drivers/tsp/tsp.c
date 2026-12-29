@@ -151,11 +151,9 @@ static void tsp_svc_handler(const struct ipc_msg *msg, void *ctx) {
     if (rc == TSP_OK) {
         s_io_err_streak = 0U;
         s_state.storm_masked = 0U;
-        uint32_t m = rd32(EINT_MASK_REG);
-        if (m != 0xFFFFFFFFU) {
-            wr32(EINT_CLR_REG, TSP_EINT9_BIT);
-            wr32(EINT_MASK_REG, m | TSP_EINT9_BIT);
-        }
+        (void)mmio_rmw32(EINT_MASK_REG, 0U, 0U); /* barrier */
+        wr32(EINT_CLR_REG, TSP_EINT9_BIT);
+        (void)mmio_rmw32(EINT_MASK_REG, 0U, TSP_EINT9_BIT);
         return;
     }
 
@@ -193,7 +191,8 @@ int tsp_power(int on) {
         if (rc != 0) {
             return TSP_ERR_IO;
         }
-        uint8_t cfg[2] = { TSP_PMU_REG_LDO_CFG, (uint8_t)(reg11_val | 0x10U) };
+        uint8_t next_cfg = on ? (uint8_t)(reg11_val | 0x10U) : (uint8_t)(reg11_val & ~0x10U);
+        uint8_t cfg[2] = { TSP_PMU_REG_LDO_CFG, next_cfg };
         if (s_ops.pmu_write(TSP_PMU_ADDR7, cfg, 2U) != 0) {
             return TSP_ERR_IO;
         }
@@ -241,23 +240,30 @@ int tsp_sample_once(uint8_t raw10[10]) {
 
     if ((status & 0x8000U) != 0U) {
         uint8_t kbuf[2] = { 0U, 0U };
-        if (tsp_reg_read(0xA0U, kbuf, 2U) == TSP_OK) {
-            uint16_t kraw = read_le16(kbuf);
-            uint8_t down = kbuf[0] & 0x03U;
-            uint8_t prev = s_state.tkey_mask;
-            s_state.last_tkey_raw = kraw;
-            s_state.tkey_mask = down;
-            for (uint8_t bit = 0U; bit < 2U; bit++) {
-                uint8_t m = (uint8_t)(1U << bit);
-                if ((down & m) != 0U && (prev & m) == 0U) {
-                    tsp_emit(IPC_MSG_TOUCHKEY_DOWN, (uint16_t)(bit + 1U), 1U, kraw);
-                } else if ((down & m) == 0U && (prev & m) != 0U) {
-                    tsp_emit(IPC_MSG_TOUCHKEY_UP, (uint16_t)(bit + 1U), 0U, kraw);
-                }
+        int krc = tsp_reg_read(0xA0U, kbuf, 2U);
+        if (krc != TSP_OK) {
+            s_state.i2c_errors++;
+            (void)tsp_clear_int();
+            return krc;
+        }
+        uint16_t kraw = read_le16(kbuf);
+        uint8_t down = kbuf[0] & 0x03U;
+        uint8_t prev = s_state.tkey_mask;
+        s_state.last_tkey_raw = kraw;
+        s_state.tkey_mask = down;
+        for (uint8_t bit = 0U; bit < 2U; bit++) {
+            uint8_t m = (uint8_t)(1U << bit);
+            if ((down & m) != 0U && (prev & m) == 0U) {
+                tsp_emit(IPC_MSG_TOUCHKEY_DOWN, (uint16_t)(bit + 1U), 1U, kraw);
+            } else if ((down & m) == 0U && (prev & m) != 0U) {
+                tsp_emit(IPC_MSG_TOUCHKEY_UP, (uint16_t)(bit + 1U), 0U, kraw);
             }
         }
-        (void)tsp_clear_int();
-        return TSP_OK;
+        /* Continue so a simultaneous finger-release (cnt == 0) is not dropped. */
+        if (cnt != 0U) {
+            (void)tsp_clear_int();
+            return TSP_OK;
+        }
     }
 
     if (cnt == 0U) {
@@ -394,8 +400,12 @@ void tsp_irq_enable(int on) {
             (void)tsp_clear_int();
         }
         wr32(EINT_CLR_REG, TSP_EINT9_BIT);
-        (void)mmio_rmw32(EINT_MASK_REG, 0U, TSP_EINT9_BIT);
-        s_state.irq_enabled = 1U;
+        {
+            uint32_t eflags = irq_save();
+            s_state.irq_enabled = 1U;
+            (void)mmio_rmw32(EINT_MASK_REG, 0U, TSP_EINT9_BIT);
+            irq_restore(eflags);
+        }
     } else {
         (void)mmio_rmw32(EINT_MASK_REG, TSP_EINT9_BIT, 0U);
         s_state.irq_enabled = 0U;
@@ -435,7 +445,10 @@ void tsp_irq_handler(uint32_t src) {
             .dst  = s_tsp_svc_port,
             .arg  = { src, rd32(EINT_STAT_REG), s_isr_hits, 0U }
         };
-        (void)ipc_send_from_isr(s_tsp_svc_port, &ev);
+        if (ipc_send_from_isr(s_tsp_svc_port, &ev) != IPC_OK) {
+            /* Queue temporarily full: schedule recovery timer so EINT9 never stays dead. */
+            tsp_schedule_storm_retry();
+        }
     }
 }
 

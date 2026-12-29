@@ -65,6 +65,7 @@ static uint16_t s_rtc_year = 2026U;
 static uint32_t s_rtc_days_base = RTC_DAYS_INIT_WORD;
 static uint32_t s_rtc_day_offset;
 static uint32_t s_rtc_last_raw;
+static volatile uint8_t s_rtc_updating;
 
 static int is_leap_year(uint16_t y) {
     return ((y % 4U) == 0U && ((y % 100U) != 0U || (y % 400U) == 0U)) ? 1 : 0;
@@ -132,11 +133,16 @@ static int rtc_enter_config(uint32_t *out_ctrl) {
         wr32(RTC_CLC, SOC_CLC_RMC1);
         mmio_barrier();
     }
+    int clc_ready = 0;
     for (uint32_t i = 0U; i < RTC_SYNC_WAIT_ITERS; i++) {
-        if ((rd32(RTC_CLC) & 0x3U) != SOC_CLC_DISS) {
+        if ((rd32(RTC_CLC) & SOC_CLC_DISS) == 0U) {
+            clc_ready = 1;
             break;
         }
         platform_udelay(10U);
+    }
+    if (!clc_ready) {
+        return RTC_ERR_TIMEOUT;
     }
 
     uint32_t ctrl = rd32(RTC_CTRL);
@@ -164,18 +170,13 @@ static int rtc_exit_config(uint32_t ctrl) {
     return (rc == 0) ? RTC_OK : RTC_ERR_TIMEOUT;
 }
 
-static void rtc_write_datetime_regs(uint16_t year, uint8_t month, uint8_t day,
-                                    uint8_t hh, uint8_t mm, uint8_t ss) {
+static uint32_t rtc_write_datetime_regs(uint16_t year, uint8_t month, uint8_t day,
+                                        uint8_t hh, uint8_t mm, uint8_t ss) {
     uint32_t sec_word = ((RTC_HR_BASE + hh) << 16) |
                         ((RTC_MIN_BASE + mm) << 10) |
                         (RTC_SEC_BASE + ss);
     uint16_t doy = ymd_to_doy(year, month, day);
     uint32_t day_base = is_leap_year(year) ? (65536U - 366U) : (65536U - 365U);
-
-    s_rtc_year = year;
-    s_rtc_days_base = day_base;
-    s_rtc_day_offset = 0U;
-    s_rtc_last_raw = (day_base + doy) & 0xFFFFU;
 
     wr32(RTC_SUBSEC_RELOAD, 0x8000U);
     wr32(RTC_SUBSEC, 0x8000U);
@@ -184,6 +185,17 @@ static void rtc_write_datetime_regs(uint16_t year, uint8_t month, uint8_t day,
     wr32(RTC_SEC_INIT, (rd32(RTC_SEC_INIT) & 0xFFC00000U) | RTC_TIME_INIT_WORD);
     wr32(RTC_DAYS_INIT, (rd32(RTC_DAYS_INIT) & 0xFFFF0000U) | (day_base & 0xFFFFU));
     mmio_barrier();
+    return day_base;
+}
+
+static void rtc_commit_sw_state(uint16_t year, uint32_t day_base, uint32_t raw_days) {
+    uint32_t rflags = irq_save();
+    s_rtc_year = year;
+    s_rtc_days_base = day_base;
+    s_rtc_day_offset = 0U;
+    s_rtc_last_raw = raw_days & 0xFFFFU;
+    s_rtc_updating = 0U;
+    irq_restore(rflags);
 }
 
 static int rtc_is_ticking(void) {
@@ -218,6 +230,17 @@ int rtc_init(void) {
         platform_udelay(5000U);
         uint32_t s1 = rd32(RTC_SUBSEC);
         if (s1 != s0) {
+            uint32_t hw_init = rd32(RTC_DAYS_INIT) & 0xFFFFU;
+            if (s_rtc_year == 0U && bi != NULL && bi->year >= 2000U && bi->year <= 2099U) {
+                s_rtc_year = bi->year;
+            }
+            if (hw_init >= 65000U) {
+                s_rtc_days_base = hw_init;
+            } else {
+                s_rtc_days_base = is_leap_year(s_rtc_year) ? 65170U : 65171U;
+            }
+            s_rtc_day_offset = 0U;
+            s_rtc_last_raw = rd32(RTC_DAYS) & 0xFFFFU;
             klog_info("[RTC] ready (warm osc32k preserved)\n");
             return RTC_OK;
         }
@@ -268,7 +291,8 @@ int rtc_init(void) {
         return RTC_ERR_TIMEOUT;
     }
 
-    rtc_write_datetime_regs(bi->year, bi->month, bi->day, bi->hh, bi->mm, bi->ss);
+    uint32_t day_base = rtc_write_datetime_regs(bi->year, bi->month, bi->day,
+                                                bi->hh, bi->mm, bi->ss);
     wr32(RTC_TRIM_A, 0x0555U);
     wr32(RTC_TRIM_B, 0U);
     mmio_barrier();
@@ -279,6 +303,7 @@ int rtc_init(void) {
                  (unsigned)rd32(RTC_STAT), (unsigned)rd32(RTC_SUBSEC));
         return RTC_ERR_TIMEOUT;
     }
+    rtc_commit_sw_state(bi->year, day_base, rd32(RTC_DAYS));
 
     uint32_t s0 = rd32(RTC_SUBSEC);
     platform_udelay(5000U);
@@ -326,22 +351,25 @@ void rtc_get_datetime(uint16_t *year, uint8_t *month, uint8_t *day, uint8_t *wda
         rtc_get_hms(&h, &m, &s);
     }
 
-    if (raw_days < s_rtc_last_raw && s_rtc_last_raw >= s_rtc_days_base) {
-        /* Hardware 16-bit day counter wrapped 65535 -> RTC_DAYS_INIT: accumulate
-         * full hardware period so leap and non-leap rollovers stay exact. */
-        uint32_t hw_init = rd32(RTC_DAYS_INIT) & 0xFFFFU;
-        if (hw_init < 65000U) {
-            hw_init = RTC_DAYS_INIT_WORD;
+    uint32_t rflags = irq_save();
+    if (s_rtc_updating == 0U) {
+        if (raw_days < s_rtc_last_raw && s_rtc_last_raw >= s_rtc_days_base) {
+            /* Hardware 16-bit day counter wrapped 65535 -> RTC_DAYS_INIT: accumulate
+             * full hardware period so leap and non-leap rollovers stay exact. */
+            uint32_t hw_init = rd32(RTC_DAYS_INIT) & 0xFFFFU;
+            if (hw_init < 65000U) {
+                hw_init = RTC_DAYS_INIT_WORD;
+            }
+            s_rtc_day_offset += 65536U - s_rtc_days_base;
+            s_rtc_days_base = hw_init;
         }
-        s_rtc_day_offset += 65536U - s_rtc_days_base;
-        s_rtc_days_base = hw_init;
+        s_rtc_last_raw = raw_days;
     }
-    s_rtc_last_raw = raw_days;
 
     uint32_t doy = s_rtc_day_offset +
                    ((raw_days >= s_rtc_days_base) ? (raw_days - s_rtc_days_base) : 0U);
-
     uint16_t yr = s_rtc_year;
+    irq_restore(rflags);
     uint16_t diy = is_leap_year(yr) ? 366U : 365U;
     while (doy >= diy) {
         doy -= diy;
@@ -394,19 +422,30 @@ int rtc_set_datetime(uint16_t year, uint8_t month, uint8_t day,
     }
 
     uint32_t ctrl = 0U;
+    uint32_t rflags = irq_save();
+    s_rtc_updating = 1U;
+    irq_restore(rflags);
+
     if (rtc_enter_config(&ctrl) != RTC_OK) {
+        rflags = irq_save();
+        s_rtc_updating = 0U;
+        irq_restore(rflags);
         klog_err("[RTC] set_datetime enter timeout (stat=%x ctrl=%x)\n",
                  (unsigned)rd32(RTC_STAT), (unsigned)rd32(RTC_CTRL));
         return RTC_ERR_TIMEOUT;
     }
 
-    rtc_write_datetime_regs(year, month, day, hh, mm, ss);
+    uint32_t day_base = rtc_write_datetime_regs(year, month, day, hh, mm, ss);
 
     if (rtc_exit_config(ctrl) != RTC_OK) {
+        rflags = irq_save();
+        s_rtc_updating = 0U;
+        irq_restore(rflags);
         klog_err("[RTC] set_datetime exit timeout (stat=%x ctrl=%x)\n",
                  (unsigned)rd32(RTC_STAT), (unsigned)rd32(RTC_CTRL));
         return RTC_ERR_TIMEOUT;
     }
+    rtc_commit_sw_state(year, day_base, rd32(RTC_DAYS));
     return RTC_OK;
 }
 

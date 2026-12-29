@@ -321,7 +321,7 @@ void pmu_poll(void) {
                 s_state.ovp = 1U;
                 (void)pmu_charger_enable(0);
             }
-            if ((intr & PMU_INT_OVP_CLR) != 0U) {
+            if ((intr & PMU_INT_OVP_CLR) != 0U && (intr & PMU_INT_OVP_SET) == 0U) {
                 s_state.ovp = 0U;
             }
             if ((intr & PMU_INT_EOC_MASK) != 0U) {
@@ -393,20 +393,29 @@ int pmu_adc_read_raw(uint8_t ch, uint16_t *out_raw) {
     return PMU_OK;
 #else
     /* CODE sub_4004FB38: enable analog ADC supply bits in PMU SCU */
+    static uint8_t s_adc_busy;
+    uint32_t aflags = irq_save();
+    if (s_adc_busy != 0U) {
+        irq_restore(aflags);
+        return PMU_ERR_ADC_TIMEOUT;
+    }
+    s_adc_busy = 1U;
+    irq_restore(aflags);
+
     (void)mmio_rmw32(PMU_SCU_ADC_PWR, 0U, 0x600U);
 
     /* Enable ADC module clock (CLC: RMC=1, DISR=0) and wait DISS=0 */
     if (soc_clc_enable(PMU_ADC_CLC, SOC_CLC_RMC1, PMU_ADC_SPIN_MAX) != 0) {
         wr32(PMU_ADC_CLC, SOC_CLC_DISABLE);
+        aflags = irq_save();
+        s_adc_busy = 0U;
+        irq_restore(aflags);
         return PMU_ERR_ADC_TIMEOUT;
     }
     uint32_t spin = 0U;
 
     /* Configure input prescaler, global control, and request source 0 */
-    uint32_t inp = rd32(PMU_ADC_INPCR0);
-    inp = (inp & ~0x1FU) | 1U;
-    inp = (inp & 0xFFFF80FFU) | 0x0D00U;
-    wr32(PMU_ADC_INPCR0, inp);
+    (void)mmio_rmw32(PMU_ADC_INPCR0, 0x00007F1FU, 0x0D01U);
 
     (void)mmio_rmw32(PMU_ADC_GCR, 0U, 0xC0000000U);
     (void)mmio_rmw32(PMU_ADC_RSPR0, 0U, 0x10000U);
@@ -417,6 +426,10 @@ int pmu_adc_read_raw(uint8_t ch, uint16_t *out_raw) {
     /* Channel select (ch[3:0]) and settling code 1 (5 us from 0x63519400) */
     (void)mmio_rmw32(PMU_ADC_CHCTR, 0x0000720FU | 0U,
                      0x01C30080U | (uint32_t)(ch & 0x0FU) | (1U << 12));
+
+    /* Clear any stale completion flag before triggering conversion */
+    wr32(PMU_ADC_EVINFR, 0x80U);
+    mmio_barrier();
 
     /* Trigger conversion and wait for completion flag (bit 7 in EVINFR) */
     (void)mmio_rmw32(PMU_ADC_RSPR0, 0U, 0x80000000U);
@@ -437,6 +450,9 @@ int pmu_adc_read_raw(uint8_t ch, uint16_t *out_raw) {
     (void)mmio_rmw32(PMU_ADC_GCR, 0x40000000U, 0U);
     (void)mmio_rmw32(PMU_ADC_RSPR0, 0x10000U, 0U);
     (void)soc_clc_disable(PMU_ADC_CLC, PMU_ADC_SPIN_MAX);
+    aflags = irq_save();
+    s_adc_busy = 0U;
+    irq_restore(aflags);
     return rc;
 #endif
 }
@@ -473,13 +489,17 @@ int pmu_gpo_rail_set(uint8_t rail_bits, uint8_t user_bit, int enable) {
     if (s_ops == NULL || s_ops->i2c_write == NULL || s_ops->i2c_write_read == NULL) {
         return PMU_ERR_NOOPS;
     }
-    uint8_t prev_master = s_gpo_master_users;
-    uint8_t prev_gpo2   = s_gpo2_users;
-    uint8_t prev_gpo1   = s_gpo1_users;
-
-    uint8_t next_master = prev_master;
-    uint8_t next_gpo2   = prev_gpo2;
-    uint8_t next_gpo1   = prev_gpo1;
+    static uint8_t s_gpo_busy;
+    uint32_t gflags = irq_save();
+    if (s_gpo_busy != 0U) {
+        irq_restore(gflags);
+        return PMU_ERR_I2C;
+    }
+    s_gpo_busy = 1U;
+    uint8_t next_master = s_gpo_master_users;
+    uint8_t next_gpo2   = s_gpo2_users;
+    uint8_t next_gpo1   = s_gpo1_users;
+    irq_restore(gflags);
 
     if ((rail_bits & BOARD_GPO_RAIL_MASTER) != 0U) {
         next_master = enable ? (uint8_t)(next_master | user_bit)
@@ -497,6 +517,9 @@ int pmu_gpo_rail_set(uint8_t rail_bits, uint8_t user_bit, int enable) {
     uint8_t cur = 0U;
     int rc = pmu_reg_read(PMU_REG_GPO_CFG, &cur);
     if (rc != PMU_OK) {
+        gflags = irq_save();
+        s_gpo_busy = 0U;
+        irq_restore(gflags);
         return rc;
     }
     uint8_t want = cur;
@@ -516,12 +539,18 @@ int pmu_gpo_rail_set(uint8_t rail_bits, uint8_t user_bit, int enable) {
     if (want != cur) {
         rc = pmu_reg_write(PMU_REG_GPO_CFG, want);
         if (rc != PMU_OK) {
+            gflags = irq_save();
+            s_gpo_busy = 0U;
+            irq_restore(gflags);
             return rc;
         }
     }
+    gflags = irq_save();
     s_gpo_master_users = next_master;
     s_gpo2_users = next_gpo2;
     s_gpo1_users = next_gpo1;
+    s_gpo_busy = 0U;
+    irq_restore(gflags);
     return PMU_OK;
 }
 

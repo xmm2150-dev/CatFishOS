@@ -172,10 +172,16 @@ static int i2c_recover_bus(const struct i2c_bus_cfg *cfg) {
         platform_udelay(I2C_HALF_US);
     }
     int stuck = (sda_read(cfg) == 0);
+    if (stuck) {
+        /* Leave SDA as input so push-pull HIGH never shorts against a stuck slave. */
+        scl_set(cfg, 1);
+        sda_input(cfg);
+        return I2C_ERR_BUS_BUSY;
+    }
     i2c_stop_cond(cfg);
     scl_set(cfg, 1);
     sda_set(cfg, 1);
-    return stuck ? I2C_ERR_BUS_BUSY : I2C_OK;
+    return I2C_OK;
 }
 
 int i2c_init(enum i2c_bus bus) {

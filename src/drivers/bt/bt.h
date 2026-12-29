@@ -95,7 +95,7 @@
 #define BT_PCL_FSYS_EN      0xE4800140U /* PCL[72]: lid=0x25 FSYS_EN / BT_REQ_CLK */
 #define BT_PCL_FSYS_EN_VAL  0x00004001U /* PCL[72] m0=0x4001 (CODE sub_401F6E68 -> sub_401ECEB8(72, 0x4001)) */
 #define BT_PCL_RANGE_START  0xE4800020U
-#define BT_PCL_RANGE_END    0xE4800304U
+#define BT_PCL_RANGE_END    0xE4800148U /* PCL idx 0x4A max valid; >=0x4B aborts */
 
 #define BT_PCL49_M0_TX      0x00002003U
 #define BT_PCL50_M0_CTS     0x00000030U
@@ -235,7 +235,7 @@ struct bt_bcsp_pkt {
     uint8_t  rel;
     uint8_t  ch;
     uint16_t len;
-    uint8_t  data[256];
+    uint8_t  data[260]; /* holds 257 B HCI_EVT_EXT_INQUIRY_RESULT */
 };
 
 struct bt_scan_dev {

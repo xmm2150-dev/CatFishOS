@@ -209,6 +209,7 @@ int bt_priv_bcsp_recv_pkt(struct bt_bcsp_pkt *out, uint32_t timeout_ms,
                          uint8_t *raw_cap, uint32_t raw_cap_sz, uint32_t *raw_len_out) {
     uint32_t rcap_n = 0U;
     uint32_t waited_us = 0U;
+    uint32_t rx_noise_bytes = 0U;
     uint32_t limit_us = timeout_ms * 1000U;
     uint32_t grace_us = limit_us + 20000U;
 
@@ -216,6 +217,11 @@ int bt_priv_bcsp_recv_pkt(struct bt_bcsp_pkt *out, uint32_t timeout_ms,
         uint8_t b = 0U;
         if (bt_priv_usif3_rx_getc(&b)) {
             bt_priv_st.rx_bytes++;
+            waited_us += 87U; /* ~1 byte at 115200 8N1 so slow steady noise still times out */
+            if (++rx_noise_bytes >= 8192U) {
+                /* Bound loops under continuous UART noise (e.g. baud mismatch). */
+                break;
+            }
             if (raw_cap != NULL && rcap_n < raw_cap_sz) {
                 raw_cap[rcap_n++] = b;
             }
@@ -462,9 +468,6 @@ int bt_bcsp_hci_cmd(uint16_t opcode, const uint8_t *params, uint8_t plen,
         if (rc != BT_OK) {
             continue;
         }
-        if (((bt_priv_rx_pkt.ack - expect_ack) & 7U) < 4U) {
-            got_peer_ack = 1;
-        }
         int is_dup = bt_priv_bcsp_handle_rel_ack(&bt_priv_rx_pkt);
         if (bt_priv_rx_pkt.ch == BT_BCSP_CH_LE) {
             bt_priv_bcsp_handle_le(&bt_priv_rx_pkt);
@@ -472,6 +475,10 @@ int bt_bcsp_hci_cmd(uint16_t opcode, const uint8_t *params, uint8_t plen,
                 (void)bt_priv_bcsp_send_pkt(seq, bt_priv_st.rx_ack, 1U, BT_BCSP_CH_HCI_CMD, bt_priv_hci_cmd_buf, cmd_len);
             }
             continue;
+        }
+        /* Only reliable/ACK-bearing non-LE frames advance peer ack (LE uses ack=0). */
+        if (((bt_priv_rx_pkt.ack - expect_ack) & 7U) < 4U) {
+            got_peer_ack = 1;
         }
         if (is_dup) {
             continue;

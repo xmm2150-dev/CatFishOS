@@ -9,7 +9,7 @@
 struct bt_state bt_priv_st;
 uint8_t bt_priv_tx_frame[560];
 uint8_t bt_priv_rx_slip[560];
-uint8_t bt_priv_dec_raw[4 + 256 + 2];
+uint8_t bt_priv_dec_raw[4 + 260 + 2];
 struct bt_bcsp_pkt bt_priv_rx_pkt;
 uint8_t bt_priv_hci_cmd_buf[255];
 uint8_t bt_priv_bccmd_buf[200];

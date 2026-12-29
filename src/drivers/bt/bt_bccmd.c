@@ -69,9 +69,6 @@ static int bccmd_xfer(uint16_t type, uint16_t varid,
         if (rc != BT_OK) {
             continue;
         }
-        if (((bt_priv_rx_pkt.ack - expect_ack) & 7U) < 4U) {
-            got_peer_ack = 1;
-        }
         int is_dup = bt_priv_bcsp_handle_rel_ack(&bt_priv_rx_pkt);
         if (bt_priv_rx_pkt.ch == BT_BCSP_CH_LE) {
             bt_priv_bcsp_handle_le(&bt_priv_rx_pkt);
@@ -80,6 +77,9 @@ static int bccmd_xfer(uint16_t type, uint16_t varid,
                                     bt_priv_bccmd_buf, (uint16_t)total_bytes);
             }
             continue;
+        }
+        if (((bt_priv_rx_pkt.ack - expect_ack) & 7U) < 4U) {
+            got_peer_ack = 1;
         }
         if (is_dup) {
             continue;
@@ -292,13 +292,13 @@ int bt_bcsp_ch_probe(uint8_t ch, const uint8_t *payload, uint16_t plen,
         if (rc != BT_OK) {
             continue;
         }
-        if (((bt_priv_rx_pkt.ack - expect_ack) & 7U) < 4U) {
-            got_peer_ack = 1;
-        }
         int is_dup = bt_priv_bcsp_handle_rel_ack(&bt_priv_rx_pkt);
         if (bt_priv_rx_pkt.ch == BT_BCSP_CH_LE) {
             bt_priv_bcsp_handle_le(&bt_priv_rx_pkt);
             continue;
+        }
+        if (((bt_priv_rx_pkt.ack - expect_ack) & 7U) < 4U) {
+            got_peer_ack = 1;
         }
         if (is_dup || bt_priv_rx_pkt.ch == BT_BCSP_CH_ACK) {
             continue;
@@ -435,13 +435,16 @@ int bt_bccmd_warm_reset(void) {
         if (bt_priv_bcsp_recv_pkt(&bt_priv_rx_pkt, 30U, NULL, 0U, &rlen) != BT_OK) {
             continue;
         }
+        if (bt_priv_rx_pkt.ch == BT_BCSP_CH_LE) {
+            if (bt_priv_rx_pkt.len >= 4U &&
+                bt_priv_mem_eq4(bt_priv_rx_pkt.data, bt_priv_bcsp_sync)) {
+                bt_priv_st.wrst_acked = 2U;
+                return BT_OK;
+            }
+            continue;
+        }
         if (((bt_priv_rx_pkt.ack - expect_ack) & 7U) < 4U) {
             bt_priv_st.wrst_acked = 1U;
-            return BT_OK;
-        }
-        if (bt_priv_rx_pkt.ch == BT_BCSP_CH_LE && bt_priv_rx_pkt.len >= 4U &&
-            bt_priv_mem_eq4(bt_priv_rx_pkt.data, bt_priv_bcsp_sync)) {
-            bt_priv_st.wrst_acked = 2U;
             return BT_OK;
         }
     }

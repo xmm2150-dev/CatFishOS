@@ -5,7 +5,9 @@
 
 #if CATFISHOS_CONFIG_GSM_RX
 
+#if CATFISHOS_CONFIG_AUDIO
 #include "audio.h"
+#endif
 #include "delay.h"
 #include "gsm_rx.h"
 #include "icu.h"
@@ -369,10 +371,15 @@ int shell_cmd_gsm(int argc, char *argv[]) {
     }
 
     if (str_eq(argv[1], "lboot")) {
+#if CATFISHOS_CONFIG_AUDIO
         int rc = audio_init_xpeek();
         klogf("[GSM] lboot(v3+cmd93) rc=%d sig=0x%x\n",
               rc, (unsigned)rd16(GSM_DSP_BOOT_SIG));
         return (rc == 0) ? 0 : -1;
+#else
+        klogf("[GSM] lboot unavailable (CONFIG_AUDIO=0)\n");
+        return -1;
+#endif
     }
 
     if (str_eq(argv[1], "lpeek")) {

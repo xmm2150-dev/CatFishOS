@@ -410,6 +410,8 @@ static int active_anim_timer_exists(void) {
 }
 
 int main(void) {
+    extern void ui_srv_host_bind_timer(ipc_port_t port);
+    ui_srv_host_bind_timer(IPC_PORT_INPUT);
     assert(ui_init() == 0);
     assert(ui_is_active() == 1);
     save_ppm("build/ui_home_gb.ppm");
@@ -486,16 +488,21 @@ int main(void) {
     assert(active_anim_timer_exists() == 0);
 
     /* 3. Two-stage responsive Notification + Quick Settings Shade */
+    uint16_t saved_sb[LCD_WIDTH * UI_STATUSBAR_H];
+    memcpy(saved_sb, g_fb, sizeof(saved_sb));
     uint32_t bl_before = g_bl_calls;
     send_touch(IPC_MSG_TOUCH_DOWN, 120, 10);
     send_touch(IPC_MSG_TOUCH_MOVE, 120, 50); /* effortless 40 px pull opens Stage 1 */
+    assert(memcmp(saved_sb, g_fb, sizeof(saved_sb)) == 0);
     send_touch(IPC_MSG_TOUCH_UP, 120, 50);
     step_time(240U);
     assert(ui_shade_is_open() == 1);
+    assert(memcmp(saved_sb, g_fb, sizeof(saved_sb)) == 0);
     save_ppm("build/ui_shade_notif.ppm");
 
     tap(217, 38); /* Header toggle switches Stage 1 Notifications -> Stage 2 Quick Settings */
     step_time(40U);
+    assert(memcmp(saved_sb, g_fb, sizeof(saved_sb)) == 0);
     save_ppm("build/ui_shade.ppm");
 
     /* Drag brightness slider smoothly while AOSP 4.2 Quick Settings shade is open */
@@ -508,15 +515,24 @@ int main(void) {
     assert(g_bl_calls > bl_before);
     assert(g_bl_hw >= 20U && g_bl_hw <= 100U);
 
-    /* Drag bottom handle up 40 px to close shade cleanly */
+    /* Drag QS shade through partial heights & close: status bar must stay intact */
     send_touch(IPC_MSG_TOUCH_DOWN, 120, 305);
-    send_touch(IPC_MSG_TOUCH_MOVE, 120, 265);
-    send_touch(IPC_MSG_TOUCH_UP, 120, 265);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 150);
+    assert(memcmp(saved_sb, g_fb, sizeof(saved_sb)) == 0);
+    send_touch(IPC_MSG_TOUCH_MOVE, 120, 90);
+    assert(memcmp(saved_sb, g_fb, sizeof(saved_sb)) == 0);
+    send_touch(IPC_MSG_TOUCH_UP, 120, 90);
     step_time(240U);
     assert(ui_shade_is_open() == 0);
+    assert(memcmp(saved_sb, g_fb, sizeof(saved_sb)) == 0);
 
-    /* 4. Toast fade-out timer lifecycle & 0 FPS idle return */
+    /* 4. Volume panel & toast fade-out timer lifecycle + 0 FPS idle return */
     send_key(IPC_MSG_KEY_DOWN, KPD_KEY_VOL_DN);
+    step_time(40U);
+    save_ppm("build/ui_volume_panel.ppm");
+    step_time(2400U); /* volume panel auto-dismisses after 2200ms */
+
+    ui_show_toast("Toast check");
     step_time(160U); /* slide-in finishes, anim timer turns off during static hold */
     assert(active_anim_timer_exists() == 0);
     step_time(1800U); /* fade-out timer fires at 1600ms, animates fade, then clears & stops */
@@ -644,29 +660,26 @@ int main(void) {
     /* Verify Settings -> About -> Open Source Licenses, Build Info & End-Call full close */
     struct ui_build_info bi;
     ui_srv_get_build_info(&bi);
-    assert(bi.build_type != NULL && bi.build_datetime != NULL &&
-           bi.compiler != NULL && bi.opt_flags != NULL);
+    assert(bi.build_type[0] != '\0' && bi.build_datetime[0] != '\0' &&
+           bi.compiler[0] != '\0' && bi.opt_flags[0] != '\0');
     ui_settings_jump(7); /* SET_ABOUT */
     step_time(220U);
-    send_touch(IPC_MSG_TOUCH_DOWN, 120, 260);
-    send_touch(IPC_MSG_TOUCH_MOVE, 120, 80);
-    send_touch(IPC_MSG_TOUCH_UP, 120, 80);
-    step_time(40U);
+    save_ppm("build/ui_about_ids.ppm");
+    /* Scroll down to bottom (row 15..19, max_scroll = 20*46 - 262 = 658) */
+    for (int s = 0; s < 5; s++) {
+        send_touch(IPC_MSG_TOUCH_DOWN, 120, 260);
+        send_touch(IPC_MSG_TOUCH_MOVE, 120, 80);
+        send_touch(IPC_MSG_TOUCH_MOVE, 120, 80);
+        send_touch(IPC_MSG_TOUCH_UP, 120, 80);
+        step_time(40U);
+    }
+    step_time(400U); /* Let overscroll glow settle before snapshotting */
     save_ppm("build/ui_about_build.ppm");
-    send_touch(IPC_MSG_TOUCH_DOWN, 120, 80);
-    send_touch(IPC_MSG_TOUCH_MOVE, 120, 260);
-    send_touch(IPC_MSG_TOUCH_UP, 120, 260);
-    step_time(40U);
     /* Verify About -> Licenses preserves scroll position across open & Back */
-    send_touch(IPC_MSG_TOUCH_DOWN, 120, 260);
-    send_touch(IPC_MSG_TOUCH_MOVE, 120, 160);
-    send_touch(IPC_MSG_TOUCH_MOVE, 120, 160); /* settle velocity to 0 before release */
-    send_touch(IPC_MSG_TOUCH_UP, 120, 160); /* scroll down 100 px */
-    step_time(40U);
     uint16_t about_mid_snap[LCD_WIDTH * LCD_HEIGHT];
     memcpy(about_mid_snap, g_fb, sizeof(about_mid_snap));
-    /* Row 4 (Open Source Licenses) shifted up by 100 px (y~142..188) */
-    tap(120, 173);
+    /* Row 15 (Open Source Licenses) at scroll_y=658 -> y=58+690-658=90..136 */
+    tap(120, 112);
     step_time(220U);
     save_ppm("build/ui_licenses.ppm");
     tap(120, 260); /* Row 4: Photos -> Photo Licenses */
@@ -684,7 +697,7 @@ int main(void) {
 
     /* Confirm SET_ABOUT stayed scrolled at the exact same position */
     assert(memcmp(about_mid_snap, g_fb, sizeof(about_mid_snap)) == 0);
-    tap(120, 173); /* Re-enter SET_LICENSES from preserved scrolled position */
+    tap(120, 112); /* Re-enter SET_LICENSES from preserved scrolled position */
     step_time(220U);
     send_key(IPC_MSG_TOUCHKEY_DOWN, TSP_KEY_RIGHT); /* End Call -> full close to Home */
     step_time(240U);

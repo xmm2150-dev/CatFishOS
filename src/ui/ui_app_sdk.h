@@ -198,10 +198,30 @@ struct ui_bat_hist_meta {
 };
 
 struct ui_build_info {
-    const char *build_type;
-    const char *build_datetime;
-    const char *compiler;
-    const char *opt_flags;
+    char build_type[16];
+    char build_datetime[32];
+    char compiler[32];
+    char opt_flags[16];
+};
+
+#define UI_CHG_TA 2U
+
+struct ui_status_snap {
+    uint8_t  hh;
+    uint8_t  mm;
+    uint8_t  ss;
+    uint8_t  usb_cfg;
+    uint8_t  bat_ok;
+    uint8_t  bat_valid;
+    uint8_t  bat_pct;
+    uint8_t  charging;
+    uint8_t  charge_full;
+    uint8_t  charger_type;
+    uint8_t  wifi_link_state;
+    uint8_t  reserved;
+    uint16_t bat_mv;
+    int16_t  wifi_rssi_dbm;
+    uint32_t wifi_ip;
 };
 
 struct ui_audio_stats {
@@ -241,7 +261,28 @@ struct ui_notification {
 
 /* OS System Services */
 void     ui_srv_get_stats(struct ui_sys_stats *out);
+void     ui_srv_get_status_bar(struct ui_status_snap *out);
+struct ui_device_info {
+    uint8_t  has_onenand_ids;
+    uint16_t onenand_manuf_id;
+    uint16_t onenand_dev_id;
+    char     model[24];
+    char     csc[12];
+    char     mfg_date[16];
+    char     stock_fw[24];
+    char     flash_serial[24];
+    char     nand_part[28];
+    char     board_rev[20];
+    char     product_code[28];
+    char     serial_no[16];
+    char     imei1[16];
+    char     imei2[16];
+    char     bb_hwid[28];
+};
+
 void     ui_srv_get_build_info(struct ui_build_info *out);
+void     ui_srv_get_device_info(struct ui_device_info *out);
+const char *ui_srv_device_model(void);
 void     ui_srv_set_charging(int enable);
 void     ui_srv_set_auto_dim_ms(uint32_t ms);
 void     ui_srv_set_auto_sleep_ms(uint32_t ms);
@@ -252,6 +293,8 @@ void        ui_srv_set_wallpaper(uint32_t idx);
 const char *ui_srv_wallpaper_name(uint32_t idx);
 const char *ui_srv_wallpaper_license(uint32_t idx);
 void     ui_srv_open_wallpaper_picker(void);
+#define UI_SET_PAGE_SOUND 9
+
 void     ui_srv_open_settings_page(int page_id);
 uint32_t ui_srv_get_bat_history(struct ui_bat_sample *out, uint32_t max,
                                 struct ui_bat_hist_meta *meta);

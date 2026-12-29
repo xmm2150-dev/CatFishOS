@@ -203,11 +203,13 @@ void     fbcon_puts(const char *s) { (void)s; g_fb_puts++; }
 void     fbcon_putc(char c) { (void)c; }
 void     fbcon_flush(void) {}
 
-int      ui_init(void) { g_ui_active = 1; return 0; }
-int      ui_is_active(void) { return g_ui_active; }
-void     ui_set_enabled(int e) { g_ui_active = e; }
-enum ui_theme_id ui_get_theme(void) { return g_ui_theme; }
-void     ui_set_theme(enum ui_theme_id t) { g_ui_theme = t; }
+int      ui_host_init(void) { g_ui_active = 1; return 0; }
+int      ui_host_restart(void) { g_ui_active = 1; return 0; }
+int      ui_host_crash_test(void) { return 0; }
+int      ui_host_is_active(void) { return g_ui_active; }
+void     ui_host_set_enabled(int e) { g_ui_active = e; }
+enum ui_theme_id ui_host_get_theme(void) { return g_ui_theme; }
+void     ui_host_set_theme(enum ui_theme_id t) { g_ui_theme = t; }
 
 int      sched_is_running(void) { return 0; }
 thread_id_t thread_current_id(void) { return THREAD_MAIN_ID; }

@@ -147,8 +147,8 @@ VPATH := src/arch/arm1176 src/platform src/kernel src/ui src/ui/sys src/ui/apps 
          src/drivers/sd third_party/fatfs \
          $(VENDOR_DIR)/audio $(VENDOR_DIR)/fmr $(VENDOR_DIR)/wifi $(VENDOR_DIR)/bt
 
-SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_widgets.c src/ui/ui_kit.c \
-           src/ui/ui_shade.c src/ui/ui_apps.c src/ui/ui_wallpaper_assets.c \
+SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_assets_aosp4.c src/ui/ui_widgets.c src/ui/ui_kit.c \
+           src/ui/ui_shade.c src/ui/ui_apps.c src/ui/ui_wallpaper_assets.c src/ui/ui_wp_dec.c \
            src/ui/ui_wallpaper.c src/ui/ui_notify.c src/ui/ui_services.c src/ui/ui.c \
            src/ui/sys/sys_home.c src/ui/sys/sys_drawer.c \
            src/ui/sys/sys_recents.c src/ui/sys/sys_lock.c \
@@ -159,22 +159,18 @@ SRCS_UI := src/ui/gfx.c src/ui/ui_assets.c src/ui/ui_widgets.c src/ui/ui_kit.c \
            src/ui/apps/app_calc.c src/ui/apps/app_touch.c \
            src/ui/apps/app_recorder.c src/ui/apps/app_fmradio.c
 
+SRCS_UI_USR := $(filter-out src/ui/ui_services.c src/ui/ui_wallpaper_assets.c src/ui/ui_wp_dec.c,$(SRCS_UI)) \
+               src/ui/ui_services_usr.c src/ui/ui_usr_rt.c
+UI_USR_OBJS := $(patsubst %.c,$(BUILD_DIR)/ui_usr/%.o,$(notdir $(SRCS_UI_USR)))
+UI_USR_CFLAGS := $(filter-out -flto,$(CFLAGS)) -fno-lto -DCATFISHOS_UI_USR
+
 OBJS := $(BUILD_DIR)/start.o $(BUILD_DIR)/ctx_switch.o $(BUILD_DIR)/aeabi_div.o $(BUILD_DIR)/exc_handlers.o \
         $(BUILD_DIR)/board_power.o $(BUILD_DIR)/build_info.o $(BUILD_DIR)/delay.o $(BUILD_DIR)/onenand_ro.o \
         $(BUILD_DIR)/main.o $(BUILD_DIR)/log.o $(BUILD_DIR)/ipc.o $(BUILD_DIR)/thread.o $(BUILD_DIR)/time.o $(BUILD_DIR)/pm.o \
         $(BUILD_DIR)/mm.o $(BUILD_DIR)/mmu.o $(BUILD_DIR)/panic.o \
         $(BUILD_DIR)/shell.o \
-        $(BUILD_DIR)/syscall.o \
-        $(BUILD_DIR)/gfx.o $(BUILD_DIR)/ui_assets.o $(BUILD_DIR)/ui_widgets.o $(BUILD_DIR)/ui_kit.o \
-        $(BUILD_DIR)/ui_shade.o $(BUILD_DIR)/ui_apps.o $(BUILD_DIR)/ui_wallpaper_assets.o \
-        $(BUILD_DIR)/ui_wallpaper.o $(BUILD_DIR)/ui_notify.o $(BUILD_DIR)/ui_services.o $(BUILD_DIR)/ui.o \
-        $(BUILD_DIR)/sys_home.o $(BUILD_DIR)/sys_drawer.o \
-        $(BUILD_DIR)/sys_recents.o $(BUILD_DIR)/sys_lock.o \
-        $(BUILD_DIR)/sys_wallpaper.o \
-        $(BUILD_DIR)/app_settings.o $(BUILD_DIR)/app_settings_wifi.o \
-        $(BUILD_DIR)/app_clock.o $(BUILD_DIR)/app_sysmon.o \
-        $(BUILD_DIR)/app_console.o $(BUILD_DIR)/app_calc.o \
-        $(BUILD_DIR)/app_touch.o $(BUILD_DIR)/app_recorder.o $(BUILD_DIR)/app_fmradio.o \
+        $(BUILD_DIR)/syscall.o $(BUILD_DIR)/ui_host.o \
+        $(BUILD_DIR)/ui_wallpaper_assets.o $(BUILD_DIR)/ui_wp_dec.o $(BUILD_DIR)/ui_usr.o \
         $(BUILD_DIR)/dwc2.o $(BUILD_DIR)/icu.o $(BUILD_DIR)/icu_dispatch.o \
         $(BUILD_DIR)/timer.o $(BUILD_DIR)/lcd.o $(BUILD_DIR)/lcd_dma.o $(BUILD_DIR)/fbcon.o \
         $(BUILD_DIR)/rtc.o $(BUILD_DIR)/kpd.o $(BUILD_DIR)/i2c.o $(BUILD_DIR)/tsp.o $(BUILD_DIR)/pmu.o
@@ -213,6 +209,9 @@ all: $(BUILD_DIR)/CatFishOS.bin
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
+$(BUILD_DIR)/ui_usr:
+	mkdir -p $(BUILD_DIR)/ui_usr
+
 $(CFG_STAMP):
 	@mkdir -p $(BUILD_DIR)
 	@printf '%s\n' "$(BUILD_CFG)" > $@
@@ -222,6 +221,15 @@ $(BUILD_DIR)/%.o: %.S | $(BUILD_DIR)
 
 $(BUILD_DIR)/%.o: %.c $(CFG_STAMP) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/ui_usr/%.o: %.c $(CFG_STAMP) | $(BUILD_DIR)/ui_usr
+	$(CC) $(UI_USR_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/ui_usr.raw.o: $(UI_USR_OBJS) src/ui/ui_usr.ld
+	$(CROSS_COMPILE)ld -r -T src/ui/ui_usr.ld $(UI_USR_OBJS) -o $@
+
+$(BUILD_DIR)/ui_usr.o: $(BUILD_DIR)/ui_usr.raw.o
+	$(OBJCOPY) --keep-global-symbol=ui_usr_entry $< $@
 
 $(BUILD_DIR)/build_info.o: src/platform/build_info.c $(filter-out $(BUILD_DIR)/build_info.o,$(OBJS)) $(CFG_STAMP) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -309,8 +317,8 @@ $(BUILD_DIR)/test_net: tests/test_net.c src/kernel/net.c src/kernel/net_tcp.c | 
 	$(HOST_CC) $(HOST_CFLAGS) tests/test_net.c src/kernel/net.c src/kernel/net_tcp.c -o $@
 $(BUILD_DIR)/test_shell: tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_bt_diag.c src/kernel/shell_sd.c src/kernel/shell_fs.c | $(BUILD_DIR)
 	$(HOST_CC) $(HOST_CFLAGS) -DCATFISHOS_HOST_MMIO_HOOK tests/test_shell.c src/kernel/shell.c src/kernel/shell_media.c src/kernel/shell_wifi.c src/kernel/shell_bt.c src/kernel/shell_bt_diag.c src/kernel/shell_sd.c src/kernel/shell_fs.c -o $@
-$(BUILD_DIR)/test_ui_host: tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) | $(BUILD_DIR)
-	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) -o $@
+$(BUILD_DIR)/test_ui_host: tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/platform/onenand_ro.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) | $(BUILD_DIR)
+	$(HOST_CC) $(HOST_CFLAGS) tests/test_ui_host.c src/platform/delay.c src/platform/build_info.c src/platform/onenand_ro.c src/drivers/fmr/fmr.c $(VENDOR_DIR)/fmr/fmr_fw.c $(SRCS_UI) -o $@
 
 $(addprefix test-,$(TEST_NAMES)): test-%: $(BUILD_DIR)/test_%
 	./$<

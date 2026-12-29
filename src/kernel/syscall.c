@@ -10,6 +10,7 @@
 #include "mmu.h"
 #include "thread.h"
 #include "time.h"
+#include "ui_host.h"
 
 #include <stddef.h>
 
@@ -158,6 +159,9 @@ void syscall_trap(uint32_t *frame) {
     case SYS_IPC_RECV:
         ret = sys_ipc_recv(a0, a1, a2);
         break;
+    case SYS_UI_CTL:
+        ret = ui_host_ctl(a0, a1, a2);
+        break;
     default:
         ret = SYSCALL_ENOSYS;
         break;
@@ -176,6 +180,7 @@ static void __attribute__((noreturn)) on_user_fault(const struct icu_fault_ctx *
                  (unsigned)ctx->lr, (unsigned)ctx->far,
                  (unsigned)ctx->dfsr, (unsigned)ctx->ifsr);
     }
+    ui_host_on_user_fault(tid);
     thread_kill_current_user();
 }
 

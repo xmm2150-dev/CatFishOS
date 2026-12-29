@@ -20,6 +20,7 @@
 #define SYS_IPC_FREE    8U
 #define SYS_IPC_SEND    9U
 #define SYS_IPC_RECV    10U
+#define SYS_UI_CTL      11U
 
 #define SYSCALL_OK      0
 #define SYSCALL_EPERM   (-1)
@@ -100,6 +101,11 @@ static inline __attribute__((always_inline)) int32_t usys_ipc_recv(
         ipc_port_t port, struct ipc_msg *out_msg, uint32_t timeout_ms) {
     return usys_call4(SYS_IPC_RECV, (uint32_t)port, (uint32_t)(uintptr_t)out_msg,
                       timeout_ms, 0U);
+}
+
+static inline __attribute__((always_inline)) int32_t usys_ui_ctl(
+        uint32_t op, void *buf, uint32_t len) {
+    return usys_call4(SYS_UI_CTL, op, (uint32_t)(uintptr_t)buf, len, 0U);
 }
 #endif
 

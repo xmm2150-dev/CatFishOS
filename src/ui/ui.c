@@ -14,31 +14,22 @@
 #include "ui_shade.h"
 #include "ui_widgets.h"
 
-#include "dwc2.h"
-#include "kpd.h"
-#include "lcd.h"
-#include "log.h"
-#include "mm.h"
-#include "pm.h"
-#include "pmu.h"
-#include "rtc.h"
-#include "time.h"
-#include "tsp.h"
-
-_Static_assert(UI_W == LCD_WIDTH, "UI_W must match LCD_WIDTH");
-_Static_assert(UI_H == LCD_HEIGHT, "UI_H must match LCD_HEIGHT");
-_Static_assert(UI_KEY_HOME == KPD_KEY_HOME, "UI_KEY_HOME mismatch");
-_Static_assert(UI_KEY_POWER == KPD_KEY_POWER, "UI_KEY_POWER mismatch");
-_Static_assert(UI_KEY_VOL_UP == KPD_KEY_VOL_UP, "UI_KEY_VOL_UP mismatch");
-_Static_assert(UI_KEY_VOL_DN == KPD_KEY_VOL_DN, "UI_KEY_VOL_DN mismatch");
-_Static_assert(UI_BEZEL_MENU == TSP_KEY_LEFT, "UI_BEZEL_MENU mismatch");
-_Static_assert(UI_BEZEL_BACK == TSP_KEY_RIGHT, "UI_BEZEL_BACK mismatch");
+#include <stddef.h>
 
 #define UI_STACK_MAX           6U
 #define UI_TIMER_SEC_CK        0x55490001U
 #define UI_TIMER_ANIM_CK       0x55490002U
 #define UI_TIMER_TOAST_FADE_CK 0x55490003U
 #define UI_TIMER_HOME_LONG_CK  0x55490004U
+#define UI_TIMER_VOL_CK        0x55490005U
+
+#define UI_VOL_PANEL_MS        2200U
+#define UI_VOL_X               12
+#define UI_VOL_Y               26
+#define UI_VOL_W               216
+#define UI_VOL_H               54
+#define UI_VOL_SL_X0           52
+#define UI_VOL_SL_W            130
 
 static const struct ui_theme s_themes[UI_THEME_COUNT] = {
     [UI_THEME_GINGERBREAD] = {
@@ -76,7 +67,33 @@ static const struct ui_theme s_themes[UI_THEME_COUNT] = {
 };
 
 static struct gfx_ctx   s_ctx;
-static uint16_t        *s_trans_fb;
+static uint16_t         s_trans_fb_buf[UI_W * UI_H] __attribute__((aligned(32)));
+static uint16_t         s_trans_bg_fb_buf[UI_W * UI_H] __attribute__((aligned(32)));
+static uint16_t         s_wp_fb_buf[UI_W * UI_H] __attribute__((aligned(32)));
+static uint16_t         s_recent_thumbs[UI_RECENTS_MAX][UI_THUMB_W * UI_THUMB_H] __attribute__((aligned(32)));
+static uint16_t        *s_trans_fb = s_trans_fb_buf;
+static uint16_t        *s_trans_bg_fb = s_trans_bg_fb_buf;
+static uint16_t         s_dirty_y0;
+static uint16_t         s_dirty_y1;
+static uint8_t          s_has_dirty;
+
+static void on_dirty_band(uint16_t y0, uint16_t y1) {
+    if (y0 >= y1) {
+        return;
+    }
+    if (!s_has_dirty) {
+        s_dirty_y0 = y0;
+        s_dirty_y1 = y1;
+        s_has_dirty = 1U;
+    } else {
+        if (y0 < s_dirty_y0) {
+            s_dirty_y0 = y0;
+        }
+        if (y1 > s_dirty_y1) {
+            s_dirty_y1 = y1;
+        }
+    }
+}
 
 static int              s_ready;
 static int              s_active;
@@ -98,6 +115,7 @@ static uint8_t               s_recents_len;
 /* Screen transition state */
 static uint8_t                      s_trans_active;
 static uint8_t                      s_trans_closing;
+static uint8_t                      s_trans_bg_dirty;
 static uint8_t                      s_trans_mode; /* 0=slide_x, 1=slide_y, 2=zoom_app */
 static enum ui_screen               s_trans_bg_scr;
 static enum ui_screen               s_trans_fg_scr;
@@ -119,14 +137,22 @@ static uint32_t         s_last_min = 0xFFFFFFFFU;
 static uint8_t          s_last_usb = 0xFFU;
 static uint8_t          s_last_bat_pct = 0xFFU;
 static uint8_t          s_last_chg = 0xFFU;
+static uint8_t          s_last_chg_full = 0xFFU;
+static uint8_t          s_shade_bg_valid;
+static uint8_t          s_shade_bg_dirty;
 static uint8_t          s_last_wifi_st = 0xFFU;
 static uint8_t          s_last_wifi_lvl = 0xFFU;
 static uint32_t         s_last_wifi_ip;
-static ipc_port_t       s_timer_port = IPC_PORT_NONE;
+static uint8_t          s_timer_ready;
 static uint32_t         s_sec_timer_id;
 static uint32_t         s_anim_timer_id;
 static uint32_t         s_toast_fade_timer_id;
 static uint32_t         s_home_timer_id;
+static uint32_t         s_vol_timer_id;
+static uint8_t          s_vol_panel_open;
+static uint8_t          s_vol_drag;
+static uint8_t          s_vol_fb_pct = 70U;
+static uint8_t          s_vol_fb_mute;
 static uint8_t          s_home_key_down;
 static uint8_t          s_home_long_fired;
 static char             s_toast[48];
@@ -136,12 +162,6 @@ static uint8_t          s_anim_req;
 
 int ui_is_locked(void) {
     return (s_screen == UI_SCR_LOCK) ? 1 : 0;
-}
-
-static void ui_sleep_display(void);
-
-void ui_srv_sleep_display(void) {
-    ui_sleep_display();
 }
 
 struct gfx_ctx *ui_ctx(void) {
@@ -158,6 +178,10 @@ enum ui_theme_id ui_theme_id_cur(void) {
 
 void ui_invalidate_status_clock(void) {
     s_last_min = 0xFFFFFFFFU;
+}
+
+void ui_invalidate_shade_bg(void) {
+    s_shade_bg_dirty = 1U;
 }
 
 
@@ -181,13 +205,13 @@ void ui_set_backlight_live(uint8_t pct, int commit) {
         pct = 100U;
     }
     s_backlight = pct;
-    uint32_t now = uptime_ms();
+    uint32_t now = ui_srv_uptime_ms();
     int diff = (int)pct - (int)s_hw_backlight;
     if (diff < 0) {
         diff = -diff;
     }
     if (commit || (diff >= 4 && (uint32_t)(now - s_hw_bl_ms) >= 50U)) {
-        (void)lcd_set_backlight(pct);
+        ui_srv_hw_set_backlight(pct);
         s_hw_backlight = pct;
         s_hw_bl_ms = now;
     }
@@ -208,6 +232,54 @@ void ui_step_backlight(int delta) {
     ui_fmt_u32(msg, sizeof(msg), &pos, s_backlight);
     ui_fmt_ch(msg, sizeof(msg), &pos, '%');
     ui_show_toast(msg);
+}
+
+static void ui_get_volume_state(uint8_t *out_pct, uint8_t *out_muted) {
+    struct ui_audio_stats aud;
+    ui_srv_audio_get(&aud);
+    if (aud.dsp_booted) {
+        *out_pct = (aud.volume > 100U) ? 100U : aud.volume;
+        *out_muted = aud.muted ? 1U : 0U;
+    } else {
+        *out_pct = s_vol_fb_pct;
+        *out_muted = s_vol_fb_mute;
+    }
+}
+
+static void ui_arm_vol_timer(void) {
+    if (s_vol_timer_id != 0U) {
+        ui_srv_timer_cancel(s_vol_timer_id);
+        s_vol_timer_id = 0U;
+    }
+    if (s_timer_ready) {
+        (void)ui_srv_timer_add(UI_VOL_PANEL_MS, 0, UI_TIMER_VOL_CK, &s_vol_timer_id);
+    }
+}
+
+static void ui_apply_volume(uint8_t pct, uint8_t mute) {
+    if (pct > 100U) {
+        pct = 100U;
+    }
+    s_vol_fb_pct = pct;
+    s_vol_fb_mute = mute ? 1U : 0U;
+    (void)ui_srv_audio_set_mute(s_vol_fb_mute);
+    (void)ui_srv_audio_set_volume(s_vol_fb_pct);
+    s_vol_panel_open = 1U;
+    ui_arm_vol_timer();
+    ui_render_all();
+}
+
+static void ui_step_volume(int delta) {
+    uint8_t cur = 0U, muted = 0U;
+    ui_get_volume_state(&cur, &muted);
+    int32_t next = (int32_t)cur + delta;
+    if (next < 0) {
+        next = 0;
+    } else if (next > 100) {
+        next = 100;
+    }
+    uint8_t next_mute = (delta > 0) ? 0U : ((next == 0) ? 1U : muted);
+    ui_apply_volume((uint8_t)next, next_mute);
 }
 
 /* ---------- MRU Recents & Navigation Stack ---------- */
@@ -263,11 +335,9 @@ static void capture_recent_thumb(enum ui_screen scr) {
         return;
     }
     if (s_recents[0].thumb == NULL) {
-        s_recents[0].thumb = (uint16_t *)kmalloc_aligned(
-            (size_t)UI_THUMB_W * (size_t)UI_THUMB_H * sizeof(uint16_t), 32U);
-        if (s_recents[0].thumb == NULL) {
-            return;
-        }
+        uint8_t slot = (s_recents_len > 0U && s_recents_len <= UI_RECENTS_MAX)
+                     ? (uint8_t)(s_recents_len - 1U) : 0U;
+        s_recents[0].thumb = s_recent_thumbs[slot];
     }
     uint16_t *dst = s_recents[0].thumb;
     const uint16_t *src = s_ctx.fb;
@@ -354,13 +424,13 @@ static struct ui_rect clamp_launch_rect(const struct ui_rect *src) {
     return r;
 }
 
-static void capture_screen_to_trans(enum ui_screen scr, int from_live_fb) {
-    if (s_trans_fb == NULL) {
+static void capture_screen_to_buf(uint16_t *dst, enum ui_screen scr, int from_live_fb) {
+    if (dst == NULL) {
         return;
     }
     if (from_live_fb && s_ctx.fb != NULL) {
         const uint32_t *s32 = (const uint32_t *)(const void *)s_ctx.fb;
-        uint32_t *d32 = (uint32_t *)(void *)s_trans_fb;
+        uint32_t *d32 = (uint32_t *)(void *)dst;
         size_t n32 = ((size_t)UI_W * (size_t)UI_H) >> 1;
         for (size_t i = 0U; i < n32; i++) {
             d32[i] = s32[i];
@@ -370,19 +440,72 @@ static void capture_screen_to_trans(enum ui_screen scr, int from_live_fb) {
     const struct ui_screen_ops *ops = ui_get_screen_ops(scr);
     if (ops->on_render != NULL) {
         struct gfx_ctx tctx;
-        gfx_init(&tctx, s_trans_fb, UI_W, UI_H, 0);
+        gfx_init(&tctx, dst, UI_W, UI_H, 0);
         ops->on_render(&tctx, 0, 0);
     }
 }
 
+static void capture_screen_to_trans(enum ui_screen scr, int from_live_fb) {
+    capture_screen_to_buf(s_trans_fb, scr, from_live_fb);
+}
+
+static inline uint16_t dim_rgb565_scale16(uint16_t px, uint32_t scale) {
+    uint32_t x = ((uint32_t)px | ((uint32_t)px << 16)) & 0x07E0F81FU;
+    uint32_t y = ((x * scale) >> 4) & 0x07E0F81FU;
+    return (uint16_t)(y | (y >> 16));
+}
+
+static void blit_bg_dim_span(uint16_t *dst, const uint16_t *src, int16_t w, uint8_t scrim_a) {
+    if (w <= 0) {
+        return;
+    }
+    if (scrim_a == 0U) {
+        int16_t c = 0;
+        if ((((uintptr_t)dst | (uintptr_t)src) & 2U) == 0U) {
+            uint32_t *d32 = (uint32_t *)(void *)dst;
+            const uint32_t *s32 = (const uint32_t *)(const void *)src;
+            int16_t n32 = (int16_t)(w >> 1);
+            for (int16_t i = 0; i < n32; i++) {
+                d32[i] = s32[i];
+            }
+            c = (int16_t)(n32 << 1);
+        }
+        while (c < w) {
+            dst[c] = src[c];
+            c++;
+        }
+        return;
+    }
+    if (scrim_a >= 15U) {
+        for (int16_t c = 0; c < w; c++) {
+            dst[c] = 0U;
+        }
+        return;
+    }
+    uint32_t scale = (uint32_t)(16U - scrim_a);
+    for (int16_t c = 0; c < w; c++) {
+        dst[c] = dim_rgb565_scale16(src[c], scale);
+    }
+}
+
 static void start_transition(enum ui_screen bg, enum ui_screen fg, int closing) {
+    int was_active = (s_trans_active != 0U) ? 1 : 0;
+    int bg_dirty = (s_trans_bg_dirty != 0U) ? 1 : 0;
+    s_trans_bg_dirty = 0U;
     s_trans_active = 1U;
     s_trans_closing = closing ? 1U : 0U;
     s_trans_bg_scr = bg;
     s_trans_fg_scr = fg;
     s_trans_app = ui_app_for_screen(fg);
-    s_trans_start_ms = uptime_ms();
+    s_trans_start_ms = ui_srv_uptime_ms();
     s_trans_eq = 0U;
+
+    /* Cache the static background once so animation frames never re-render
+     * wallpaper/icons/widgets on every tick. */
+    if (s_trans_bg_fb != NULL) {
+        capture_screen_to_buf(s_trans_bg_fb, bg,
+                              (!closing && !was_active && !bg_dirty) ? 1 : 0);
+    }
 
     if (fg == UI_SCR_DRAWER || fg == UI_SCR_RECENTS) {
         s_trans_mode = 1U;
@@ -448,6 +571,7 @@ void ui_push_screen_from_rect(enum ui_screen target, const struct ui_rect *src) 
     }
 
     s_toast[0] = '\0';
+    s_trans_bg_dirty = ui_shade_is_open() ? 1U : 0U;
     ui_shade_reset();
     s_screen = target;
     recents_record(target);
@@ -507,7 +631,7 @@ void ui_go_back(void) {
         enum ui_screen closing_scr = s_screen;
         capture_recent_thumb(closing_scr);
         if (ui_app_for_screen(closing_scr) != NULL || closing_scr == UI_SCR_WALLPAPER) {
-            capture_screen_to_trans(closing_scr, 1);
+            capture_screen_to_trans(closing_scr, s_trans_active ? 0 : 1);
         }
         s_stack_len--;
         enum ui_screen prev = s_stack[s_stack_len - 1U];
@@ -527,6 +651,12 @@ void ui_go_back(void) {
 void ui_go_home(void) {
     s_toast[0] = '\0';
     s_toast_until_ms = 0U;
+    s_vol_panel_open = 0U;
+    s_vol_drag = 0U;
+    if (s_vol_timer_id != 0U) {
+        ui_srv_timer_cancel(s_vol_timer_id);
+        s_vol_timer_id = 0U;
+    }
     ui_shade_reset();
     if (s_screen == UI_SCR_LOCK) {
         s_stack[0] = UI_SCR_HOME;
@@ -544,7 +674,7 @@ void ui_go_home(void) {
         enum ui_screen closing_scr = s_screen;
         capture_recent_thumb(closing_scr);
         if (ui_app_for_screen(closing_scr) != NULL || closing_scr == UI_SCR_WALLPAPER) {
-            capture_screen_to_trans(closing_scr, 1);
+            capture_screen_to_trans(closing_scr, s_trans_active ? 0 : 1);
         }
         s_stack[0] = UI_SCR_HOME;
         s_stack_len = 1U;
@@ -562,13 +692,19 @@ void ui_go_home(void) {
 void ui_close_to_home(void) {
     s_toast[0] = '\0';
     s_toast_until_ms = 0U;
+    s_vol_panel_open = 0U;
+    s_vol_drag = 0U;
+    if (s_vol_timer_id != 0U) {
+        ui_srv_timer_cancel(s_vol_timer_id);
+        s_vol_timer_id = 0U;
+    }
     ui_shade_reset();
     if (s_screen == UI_SCR_LOCK || s_screen == UI_SCR_HOME) {
         return;
     }
     enum ui_screen old_scr = s_screen;
     if (ui_app_for_screen(old_scr) != NULL || old_scr == UI_SCR_WALLPAPER) {
-        capture_screen_to_trans(old_scr, 1);
+        capture_screen_to_trans(old_scr, s_trans_active ? 0 : 1);
     }
     int removed = 0;
     for (uint32_t i = 0U; i < s_recents_len; i++) {
@@ -633,15 +769,26 @@ void ui_launch_app_id(const char *id) {
 
 /* ---------- Chrome: Status Bar, Notification Shade, Toast ---------- */
 
-static uint8_t wifi_signal_level(const struct ui_wifi_stats *wst) {
-    if (wst->link_state != 7U) {
+static uint8_t wifi_signal_level_vals(uint8_t link_state, int16_t rssi_dbm) {
+    if (link_state != 7U) {
         return 0U;
     }
-    if (wst->rssi_dbm >= -55) return 4U;
-    if (wst->rssi_dbm >= -65) return 3U;
-    if (wst->rssi_dbm >= -75) return 2U;
-    if (wst->rssi_dbm >= -85) return 1U;
+    if (rssi_dbm >= -55) return 4U;
+    if (rssi_dbm >= -65) return 3U;
+    if (rssi_dbm >= -75) return 2U;
+    if (rssi_dbm >= -85) return 1U;
     return 0U;
+}
+
+static uint32_t ics_bat_level_idx(uint32_t pct) {
+    if (pct <= 4U)  return 0U;
+    if (pct <= 15U) return 1U;
+    if (pct <= 35U) return 2U;
+    if (pct <= 49U) return 3U;
+    if (pct <= 60U) return 4U;
+    if (pct <= 75U) return 5U;
+    if (pct <= 90U) return 6U;
+    return 7U;
 }
 
 static void render_statusbar(void) {
@@ -650,24 +797,21 @@ static void render_statusbar(void) {
         &g_ic_stat_wifi_3, &g_ic_stat_wifi_4
     };
     const struct ui_theme *t = &s_themes[s_theme];
-    uint32_t hh = 0U, mm = 0U, ss = 0U;
-    rtc_get_hms(&hh, &mm, &ss);
-    (void)ss;
-    uint8_t usb_cfg = usb_is_configured() ? 1U : 0U;
-    struct pmu_state pst;
-    pmu_get_state(&pst);
-    uint8_t bat_ok = pmu_battery_present() ? 1U : 0U;
-    struct ui_wifi_stats wst;
-    ui_srv_wifi_get(&wst);
-    uint8_t wifi_lvl = wifi_signal_level(&wst);
+    struct ui_status_snap sb;
+    ui_srv_get_status_bar(&sb);
+    uint32_t hh = sb.hh, mm = sb.mm;
+    uint8_t usb_cfg = sb.usb_cfg;
+    uint8_t bat_ok = sb.bat_ok;
+    uint8_t wifi_lvl = wifi_signal_level_vals(sb.wifi_link_state, sb.wifi_rssi_dbm);
 
     s_last_min = hh * 60U + mm;
     s_last_usb = usb_cfg;
-    s_last_bat_pct = pst.vbat_valid ? pst.battery_pct : 0xFFU;
-    s_last_chg = pst.charging;
-    s_last_wifi_st = wst.link_state;
+    s_last_bat_pct = sb.bat_valid ? sb.bat_pct : 0xFFU;
+    s_last_chg = sb.charging;
+    s_last_chg_full = sb.charge_full;
+    s_last_wifi_st = sb.wifi_link_state;
     s_last_wifi_lvl = wifi_lvl;
-    s_last_wifi_ip = wst.ip;
+    s_last_wifi_ip = sb.wifi_ip;
 
     gfx_fill_rect(&s_ctx, 0, 0, UI_W, UI_STATUSBAR_H - 1, t->status_bg);
     gfx_fill_rect(&s_ctx, 0, UI_STATUSBAR_H - 1, UI_W, 1, GFX_RGB(0x14, 0x14, 0x14));
@@ -684,42 +828,53 @@ static void render_statusbar(void) {
         nb[1] = '\0';
         gfx_draw_text(&s_ctx, (int16_t)(nx + 3), 4, &g_font_ui_sm, nb, GFX_RGB(0x00, 0x00, 0x00));
     }
-    if (wst.link_state >= 4U) {
-        int16_t wx = pst.vbat_valid ? 126 : 158;
-        uint16_t wcol = (wst.link_state == 7U)
-                      ? ((wst.ip != 0U) ? t->accent : t->text_pri)
+    if (sb.wifi_link_state >= 4U) {
+        int16_t wx = sb.bat_valid ? 126 : 158;
+        uint16_t wcol = (sb.wifi_link_state == 7U)
+                      ? ((sb.wifi_ip != 0U) ? t->accent : t->text_pri)
                       : t->text_sec;
         gfx_blit_a4(&s_ctx, wx, 1, &g_ic_stat_wifi_4, GFX_RGB(0x3C, 0x40, 0x46));
         gfx_blit_a4(&s_ctx, wx, 1, k_wifi_stat_ic[wifi_lvl], wcol);
     }
 
-    uint16_t bat_col = bat_ok ? t->accent : t->text_sec;
-    if (pst.charging) {
-        bat_col = GFX_RGB(0x99, 0xCC, 0x00);
-    } else if (pst.vbat_valid && pst.battery_pct <= 15U) {
-        bat_col = GFX_RGB(0xE0, 0x40, 0x30);
-    }
-    if (pst.vbat_valid) {
+    if (sb.bat_valid) {
         char pbuf[6];
         size_t ppos = 0U;
-        ui_fmt_u32(pbuf, sizeof(pbuf), &ppos, pst.battery_pct);
+        ui_fmt_u32(pbuf, sizeof(pbuf), &ppos, sb.bat_pct);
         ui_fmt_ch(pbuf, sizeof(pbuf), &ppos, '%');
         int16_t pw = gfx_measure_text(&g_font_ui_sm, pbuf);
-        uint16_t pcol = (pst.battery_pct <= 15U && !pst.charging)
+        uint16_t pcol = (sb.bat_pct <= 15U && !sb.charging)
                       ? GFX_RGB(0xE0, 0x40, 0x30) : t->text_pri;
-        gfx_draw_text(&s_ctx, (int16_t)(177 - pw), 4, &g_font_ui_sm, pbuf, pcol);
+        gfx_draw_text(&s_ctx, (int16_t)(176 - pw), 4, &g_font_ui_sm, pbuf, pcol);
     }
-    gfx_blit_a4(&s_ctx, 180, 0, &g_ic_stat_bat, bat_col);
-    if (pst.vbat_valid && pst.battery_pct < 100U) {
-        int16_t fill_h = (int16_t)((pst.battery_pct * 10U + 5U) / 100U);
-        if (fill_h < 10) {
-            gfx_fill_rect(&s_ctx, 182, 5, 7, (int16_t)(10 - fill_h), t->status_bg);
+    if (s_theme == UI_THEME_HOLO) {
+        /* Authentic AOSP android-4.0.4_r2.1 SystemUI stat_sys_battery_*.png */
+        uint32_t pct = sb.bat_valid ? sb.bat_pct : (bat_ok ? 100U : 0U);
+        uint32_t bidx = ics_bat_level_idx(pct);
+        const struct gfx_icon_rgb565 *bic = sb.charging
+                                          ? &g_ic_ics_bat_chg[bidx]
+                                          : &g_ic_ics_bat[bidx];
+        gfx_blit_rgb565_a4(&s_ctx, 180, 1, bic);
+    } else {
+        /* Authentic AOSP Gingerbread/core stat_sys_battery_100.png */
+        uint16_t bat_col = bat_ok ? t->accent : t->text_sec;
+        if (sb.charging) {
+            bat_col = GFX_RGB(0x99, 0xCC, 0x00);
+        } else if (sb.bat_valid && sb.bat_pct <= 15U) {
+            bat_col = GFX_RGB(0xE0, 0x40, 0x30);
         }
-    }
-    if (pst.charging) {
-        gfx_draw_line(&s_ctx, 186, 6, 184, 10, GFX_RGB(0xFF, 0xFF, 0xFF), 1);
-        gfx_draw_line(&s_ctx, 184, 10, 186, 10, GFX_RGB(0xFF, 0xFF, 0xFF), 1);
-        gfx_draw_line(&s_ctx, 186, 10, 184, 13, GFX_RGB(0xFF, 0xFF, 0xFF), 1);
+        gfx_blit_a4(&s_ctx, 180, 0, &g_ic_stat_bat, bat_col);
+        if (sb.bat_valid && sb.bat_pct < 100U) {
+            int16_t fill_h = (int16_t)((sb.bat_pct * 10U + 5U) / 100U);
+            if (fill_h < 10) {
+                gfx_fill_rect(&s_ctx, 182, 5, 7, (int16_t)(10 - fill_h), t->status_bg);
+            }
+        }
+        if (sb.charging) {
+            gfx_draw_line(&s_ctx, 186, 6, 184, 10, GFX_RGB(0xFF, 0xFF, 0xFF), 1);
+            gfx_draw_line(&s_ctx, 184, 10, 186, 10, GFX_RGB(0xFF, 0xFF, 0xFF), 1);
+            gfx_draw_line(&s_ctx, 186, 10, 184, 13, GFX_RGB(0xFF, 0xFF, 0xFF), 1);
+        }
     }
 
     char hm[6];
@@ -737,7 +892,7 @@ static void render_toast_if_active(void) {
         return;
     }
     const struct ui_theme *t = &s_themes[s_theme];
-    int32_t rem = (int32_t)(s_toast_until_ms - uptime_ms());
+    int32_t rem = (int32_t)(s_toast_until_ms - ui_srv_uptime_ms());
     if (rem <= 0) {
         return;
     }
@@ -763,12 +918,7 @@ static void render_toast_if_active(void) {
 
 static void render_zoom_transition(void) {
     const struct ui_theme *t = &s_themes[s_theme];
-    const struct ui_screen_ops *bg = ui_get_screen_ops(s_trans_bg_scr);
     const struct ui_screen_ops *fg = ui_get_screen_ops(s_trans_fg_scr);
-
-    if (bg->on_render != NULL) {
-        bg->on_render(&s_ctx, 0, 0);
-    }
 
     int32_t frac = s_trans_closing ? (256 - (int32_t)s_trans_eq) : (int32_t)s_trans_eq;
     if (frac < 0) {
@@ -779,11 +929,6 @@ static void render_zoom_transition(void) {
     }
 
     uint8_t scrim_a = (uint8_t)((frac * 9) >> 8);
-    if (scrim_a > 0U) {
-        gfx_fill_rect_a4(&s_ctx, 0, UI_STATUSBAR_H, UI_W, UI_H - UI_STATUSBAR_H,
-                         GFX_RGB(0x00, 0x00, 0x00), scrim_a);
-    }
-
     int16_t full_h = (int16_t)(UI_H - UI_STATUSBAR_H);
     int16_t cx = (int16_t)(s_trans_src.x + (((0 - (int32_t)s_trans_src.x) * frac + 128) >> 8));
     int16_t cy = (int16_t)(s_trans_src.y + ((((int32_t)UI_STATUSBAR_H - s_trans_src.y) * frac + 128) >> 8));
@@ -797,25 +942,62 @@ static void render_zoom_transition(void) {
     }
     int16_t rr = (int16_t)(((256 - frac) * 10) >> 8);
 
+    uint8_t snap_a4 = 0U;
+    if (s_trans_fb != NULL) {
+        if (frac >= 144) {
+            snap_a4 = 15U;
+        } else if (frac > 16) {
+            snap_a4 = (uint8_t)(((frac - 16) * 15 + 64) >> 7);
+            if (snap_a4 > 15U) {
+                snap_a4 = 15U;
+            }
+        }
+    }
+
+    if (s_trans_bg_fb != NULL && s_ctx.fb != NULL) {
+        /* Single-pass dimmed copy of cached bg; skip opaque interior of app snapshot. */
+        int16_t hole_y0 = (snap_a4 >= 15U) ? (int16_t)(cy + rr) : UI_H;
+        int16_t hole_y1 = (snap_a4 >= 15U) ? (int16_t)(cy + ch - rr) : 0;
+        int16_t hole_x0 = (cx < 0) ? 0 : cx;
+        int16_t hole_x1 = ((int32_t)cx + cw > UI_W) ? UI_W : (int16_t)(cx + cw);
+        for (int16_t row = UI_STATUSBAR_H; row < UI_H; row++) {
+            uint16_t *dst = s_ctx.fb + (int32_t)row * UI_W;
+            const uint16_t *src = s_trans_bg_fb + (int32_t)row * UI_W;
+            if (row >= hole_y0 && row < hole_y1 && hole_x0 < hole_x1) {
+                blit_bg_dim_span(dst, src, hole_x0, scrim_a);
+                blit_bg_dim_span(dst + hole_x1, src + hole_x1,
+                                 (int16_t)(UI_W - hole_x1), scrim_a);
+            } else {
+                blit_bg_dim_span(dst, src, UI_W, scrim_a);
+            }
+        }
+        if (s_ctx.track_dirty && s_ctx.dirty_cb != NULL) {
+            s_ctx.dirty_cb(UI_STATUSBAR_H, UI_H);
+        }
+    } else {
+        const struct ui_screen_ops *bg = ui_get_screen_ops(s_trans_bg_scr);
+        if (bg->on_render != NULL) {
+            bg->on_render(&s_ctx, 0, 0);
+        }
+        if (scrim_a > 0U) {
+            gfx_fill_rect_a4(&s_ctx, 0, UI_STATUSBAR_H, UI_W, full_h,
+                             GFX_RGB(0x00, 0x00, 0x00), scrim_a);
+        }
+    }
+
     gfx_set_clip(&s_ctx, 0, UI_STATUSBAR_H, UI_W, UI_H);
     if (s_trans_fb != NULL) {
-        if (frac < 56) {
+        if (snap_a4 < 15U) {
             gfx_fill_round_rect(&s_ctx, cx, cy, cw, ch, rr, t->card_bg, 14U);
-            gfx_round_rect_outline(&s_ctx, cx, cy, cw, ch, rr, t->accent);
-        } else {
-            uint8_t a4 = (frac >= 128) ? 15U : (uint8_t)(7 + ((frac - 56) >> 3));
-            if (a4 > 15U) {
-                a4 = 15U;
-            }
-            if (a4 < 15U) {
-                gfx_fill_round_rect(&s_ctx, cx, cy, cw, ch, rr, t->bg, 15U);
-            }
+        }
+        if (snap_a4 > 0U) {
             gfx_blit_rgb565_scaled(&s_ctx, cx, cy, cw, ch, rr,
                                    s_trans_fb + ((size_t)UI_STATUSBAR_H * (size_t)UI_W),
-                                   UI_W, UI_W, full_h, a4);
-            if (rr > 1) {
-                gfx_round_rect_outline(&s_ctx, cx, cy, cw, ch, rr, t->divider);
-            }
+                                   UI_W, UI_W, full_h, snap_a4);
+        }
+        if (rr > 1) {
+            gfx_round_rect_outline(&s_ctx, cx, cy, cw, ch, rr,
+                                   (snap_a4 == 0U) ? t->accent : t->divider);
         }
     } else if (fg->on_render != NULL) {
         gfx_set_clip(&s_ctx, cx, cy, (int16_t)(cx + cw), (int16_t)(cy + ch));
@@ -824,7 +1006,7 @@ static void render_zoom_transition(void) {
         gfx_round_rect_outline(&s_ctx, cx, cy, cw, ch, rr, t->accent);
     }
 
-    if (frac < 144 && s_trans_app != NULL && s_trans_app->icon != NULL) {
+    if (frac < 112 && s_trans_app != NULL && s_trans_app->icon != NULL) {
         const struct gfx_icon_rgb565 *ic = s_trans_app->icon;
         if (cw >= (int16_t)ic->w + 4 && ch >= (int16_t)ic->h + 4) {
             gfx_blit_rgb565_a4(&s_ctx, (int16_t)(cx + (cw - (int16_t)ic->w) / 2),
@@ -843,6 +1025,57 @@ static void render_zoom_transition(void) {
 #define UI_DIRTY_TOAST   (1U << 3)
 #define UI_DIRTY_ALL     (UI_DIRTY_STATUS | UI_DIRTY_CONTENT | UI_DIRTY_SHADE | UI_DIRTY_TOAST)
 
+static void render_volume_panel_if_active(void) {
+    if (!s_vol_panel_open) {
+        return;
+    }
+    const struct ui_theme *t = &s_themes[s_theme];
+    uint8_t vol = 0U, muted = 0U;
+    ui_get_volume_state(&vol, &muted);
+
+    /* Subtle drop shadow + solid Android 4.0 Holo Dark dialog card */
+    gfx_fill_round_rect(&s_ctx, (int16_t)(UI_VOL_X - 2), (int16_t)(UI_VOL_Y + 2),
+                        (int16_t)(UI_VOL_W + 4), (int16_t)(UI_VOL_H + 2), 4,
+                        GFX_RGB(0x00, 0x00, 0x00), 8U);
+    gfx_fill_round_rect(&s_ctx, UI_VOL_X, UI_VOL_Y, UI_VOL_W, UI_VOL_H, 2,
+                        GFX_RGB(0x1C, 0x1E, 0x22), 15U);
+    gfx_rect_outline(&s_ctx, UI_VOL_X, UI_VOL_Y, UI_VOL_W, UI_VOL_H,
+                     GFX_RGB(0x42, 0x46, 0x4E));
+    gfx_fill_rect(&s_ctx, UI_VOL_X, (int16_t)(UI_VOL_Y + UI_VOL_H - 2),
+                  UI_VOL_W, 2, t->accent);
+
+    /* Left authentic AOSP 4.0.4 speaker / mute icon */
+    gfx_blit_la4(&s_ctx, (int16_t)(UI_VOL_X + 10), (int16_t)(UI_VOL_Y + 15),
+                 (muted || vol == 0U) ? &g_ic_aosp_vol_mute : &g_ic_aosp_vol);
+
+    /* Label + percentage above Holo SeekBar */
+    gfx_draw_text(&s_ctx, UI_VOL_SL_X0, (int16_t)(UI_VOL_Y + 7),
+                  &g_font_ui_sm, "Volume", GFX_RGB(0xCC, 0xD2, 0xD8));
+    char vbuf[8];
+    size_t pos = 0U;
+    if (muted || vol == 0U) {
+        ui_fmt_str(vbuf, sizeof(vbuf), &pos, "Muted");
+    } else {
+        ui_fmt_u32(vbuf, sizeof(vbuf), &pos, vol);
+        ui_fmt_ch(vbuf, sizeof(vbuf), &pos, '%');
+    }
+    int16_t vw = gfx_measure_text(&g_font_ui_sm, vbuf);
+    gfx_draw_text(&s_ctx, (int16_t)(UI_VOL_SL_X0 + UI_VOL_SL_W - vw),
+                  (int16_t)(UI_VOL_Y + 7), &g_font_ui_sm, vbuf,
+                  (muted || vol == 0U) ? GFX_RGB(0x90, 0x96, 0x9E) : t->accent);
+
+    /* Android 4 Holo SeekBar */
+    ui_draw_slider_bar_min(&s_ctx, UI_VOL_SL_X0, (int16_t)(UI_VOL_Y + 24),
+                           UI_VOL_SL_W, muted ? 0U : vol, 0U);
+
+    /* Right subtle divider + expandable Sound settings button */
+    int16_t rx = (int16_t)(UI_VOL_SL_X0 + UI_VOL_SL_W + 9);
+    gfx_fill_rect(&s_ctx, rx, (int16_t)(UI_VOL_Y + 12), 1,
+                  (int16_t)(UI_VOL_H - 24), GFX_RGB(0x34, 0x38, 0x40));
+    gfx_blit_a4(&s_ctx, (int16_t)(rx + 8), (int16_t)(UI_VOL_Y + 19),
+                &g_ic_notify_qs, GFX_RGB(0xC8, 0xCE, 0xD4));
+}
+
 static void ui_render_regions(uint8_t mask) {
     if (!s_active || s_display_off || mask == 0U) {
         return;
@@ -857,22 +1090,60 @@ static void ui_render_regions(uint8_t mask) {
         gfx_reset_clip(&s_ctx);
         if ((mask & UI_DIRTY_CONTENT) != 0U) {
             if (s_trans_active) {
+                s_shade_bg_valid = 0U;
+                s_shade_bg_dirty = 0U;
                 if (s_trans_mode == 2U) {
                     render_zoom_transition();
                 } else {
-                    const struct ui_screen_ops *bg = ui_get_screen_ops(s_trans_bg_scr);
                     const struct ui_screen_ops *fg = ui_get_screen_ops(s_trans_fg_scr);
-                    if ((s_trans_ox > 0 || s_trans_oy > 0) && bg->on_render != NULL) {
-                        bg->on_render(&s_ctx, 0, 0);
+                    if (s_trans_ox > 0 || s_trans_oy > 0) {
+                        if (s_trans_bg_fb != NULL && s_ctx.fb != NULL) {
+                            int16_t ry1 = (s_trans_oy > 0) ? (int16_t)(UI_STATUSBAR_H + s_trans_oy) : UI_H;
+                            int16_t rxw = (s_trans_oy > 0) ? UI_W : ((s_trans_ox > UI_W) ? UI_W : s_trans_ox);
+                            if (ry1 > UI_H) {
+                                ry1 = UI_H;
+                            }
+                            for (int16_t row = UI_STATUSBAR_H; row < ry1; row++) {
+                                uint16_t *dst = s_ctx.fb + (int32_t)row * UI_W;
+                                const uint16_t *src = s_trans_bg_fb + (int32_t)row * UI_W;
+                                blit_bg_dim_span(dst, src, rxw, 0U);
+                            }
+                            if (s_ctx.track_dirty && s_ctx.dirty_cb != NULL && ry1 > UI_STATUSBAR_H) {
+                                s_ctx.dirty_cb(UI_STATUSBAR_H, (uint16_t)ry1);
+                            }
+                        } else {
+                            const struct ui_screen_ops *bg = ui_get_screen_ops(s_trans_bg_scr);
+                            if (bg->on_render != NULL) {
+                                bg->on_render(&s_ctx, 0, 0);
+                            }
+                        }
                     }
                     if (fg->on_render != NULL) {
                         fg->on_render(&s_ctx, s_trans_ox, s_trans_oy);
                     }
                 }
             } else if (!ui_shade_is_opaque(translucent_shade)) {
-                const struct ui_screen_ops *ops = ui_get_screen_ops(s_screen);
-                if (ops->on_render != NULL) {
-                    ops->on_render(&s_ctx, 0, 0);
+                if (ui_shade_is_open() && s_trans_bg_fb != NULL && s_ctx.fb != NULL) {
+                    if (!s_shade_bg_valid || s_shade_bg_dirty) {
+                        capture_screen_to_buf(s_trans_bg_fb, s_screen, 0);
+                        s_shade_bg_valid = 1U;
+                        s_shade_bg_dirty = 0U;
+                    }
+                    for (int16_t row = UI_STATUSBAR_H; row < UI_H; row++) {
+                        uint16_t *dst = s_ctx.fb + (int32_t)row * UI_W;
+                        const uint16_t *src = s_trans_bg_fb + (int32_t)row * UI_W;
+                        blit_bg_dim_span(dst, src, UI_W, 0U);
+                    }
+                    if (s_ctx.track_dirty && s_ctx.dirty_cb != NULL) {
+                        s_ctx.dirty_cb(UI_STATUSBAR_H, UI_H);
+                    }
+                } else {
+                    s_shade_bg_valid = 0U;
+                    s_shade_bg_dirty = 0U;
+                    const struct ui_screen_ops *ops = ui_get_screen_ops(s_screen);
+                    if (ops->on_render != NULL) {
+                        ops->on_render(&s_ctx, 0, 0);
+                    }
                 }
             }
         }
@@ -881,11 +1152,15 @@ static void ui_render_regions(uint8_t mask) {
         }
         if ((mask & UI_DIRTY_TOAST) != 0U) {
             render_toast_if_active();
+            render_volume_panel_if_active();
         }
     }
     gfx_reset_clip(&s_ctx);
     ui_srv_stats_end_frame();
-    (void)lcd_present();
+    ui_srv_present(s_dirty_y0, s_dirty_y1, s_has_dirty);
+    s_has_dirty = 0U;
+    s_dirty_y0 = 0U;
+    s_dirty_y1 = 0U;
     s_render_pending = 0U;
 }
 
@@ -903,7 +1178,7 @@ static int anim_needed(void) {
         return 1;
     }
     if (s_toast[0] != '\0') {
-        int32_t rem = (int32_t)(s_toast_until_ms - uptime_ms());
+        int32_t rem = (int32_t)(s_toast_until_ms - ui_srv_uptime_ms());
         if (rem > 0 && (rem <= (int32_t)UI_TOAST_FADE_MS + 16 ||
                         rem > (int32_t)(UI_TOAST_MS - 140))) {
             return 1;
@@ -913,22 +1188,22 @@ static int anim_needed(void) {
 }
 
 void ui_sync_anim_timer(void) {
-    if (s_timer_port == IPC_PORT_NONE) {
+    if (!s_timer_ready) {
         return;
     }
     int need = anim_needed();
     if (need && s_anim_timer_id == 0U) {
-        (void)ipc_timer_add(s_timer_port, UI_ANIM_STEP_MS, 1,
-                            UI_TIMER_ANIM_CK, &s_anim_timer_id);
+        (void)ui_srv_timer_add(UI_ANIM_STEP_MS, 1,
+                               UI_TIMER_ANIM_CK, &s_anim_timer_id);
     } else if (!need && s_anim_timer_id != 0U) {
-        (void)ipc_timer_cancel(s_anim_timer_id);
+        ui_srv_timer_cancel(s_anim_timer_id);
         s_anim_timer_id = 0U;
     }
 }
 
 void ui_show_toast(const char *msg) {
     if (s_toast_fade_timer_id != 0U) {
-        (void)ipc_timer_cancel(s_toast_fade_timer_id);
+        ui_srv_timer_cancel(s_toast_fade_timer_id);
         s_toast_fade_timer_id = 0U;
     }
     if (msg == NULL) {
@@ -943,20 +1218,20 @@ void ui_show_toast(const char *msg) {
         i++;
     }
     s_toast[i] = '\0';
-    s_toast_until_ms = uptime_ms() + UI_TOAST_MS;
+    s_toast_until_ms = ui_srv_uptime_ms() + UI_TOAST_MS;
     if (s_toast_until_ms == 0U) {
         s_toast_until_ms = 1U;
     }
-    if (s_timer_port != IPC_PORT_NONE) {
-        (void)ipc_timer_add(s_timer_port, UI_TOAST_MS - UI_TOAST_FADE_MS, 0,
-                            UI_TIMER_TOAST_FADE_CK, &s_toast_fade_timer_id);
+    if (s_timer_ready) {
+        (void)ui_srv_timer_add(UI_TOAST_MS - UI_TOAST_FADE_MS, 0,
+                               UI_TIMER_TOAST_FADE_CK, &s_toast_fade_timer_id);
     }
     ui_sync_anim_timer();
     ui_render_all();
 }
 
 static void on_anim_tick(void) {
-    uint32_t now = uptime_ms();
+    uint32_t now = ui_srv_uptime_ms();
     uint8_t dirty_mask = 0U;
 
     if (s_trans_active) {
@@ -1016,8 +1291,7 @@ static void on_anim_tick(void) {
     ui_sync_anim_timer();
 }
 
-static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
-    (void)ctx;
+void ui_handle_timer(const struct ipc_msg *msg) {
     if (msg == NULL || msg->type != IPC_MSG_TIMER_ALARM || !s_active) {
         return;
     }
@@ -1033,6 +1307,14 @@ static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
     if (s_display_off) {
         return;
     }
+    if (msg->arg[1] == UI_TIMER_VOL_CK) {
+        s_vol_timer_id = 0U;
+        if (!s_vol_drag && s_vol_panel_open) {
+            s_vol_panel_open = 0U;
+            ui_render_all();
+        }
+        return;
+    }
     if (msg->arg[1] == UI_TIMER_TOAST_FADE_CK) {
         s_toast_fade_timer_id = 0U;
         ui_sync_anim_timer();
@@ -1046,7 +1328,7 @@ static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
         return;
     }
     int need_full_render = 0;
-    if (s_toast[0] != '\0' && (int32_t)(uptime_ms() - s_toast_until_ms) >= 0) {
+    if (s_toast[0] != '\0' && (int32_t)(ui_srv_uptime_ms() - s_toast_until_ms) >= 0) {
         s_toast[0] = '\0';
         s_toast_until_ms = 0U;
         need_full_render = 1;
@@ -1058,23 +1340,19 @@ static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
         return;
     }
 
-    uint32_t hh = 0U, mm = 0U, ss = 0U;
-    rtc_get_hms(&hh, &mm, &ss);
-    (void)ss;
-    uint32_t cur_min = hh * 60U + mm;
-    uint8_t cur_usb = usb_is_configured() ? 1U : 0U;
-    struct pmu_state pst;
-    pmu_get_state(&pst);
-    uint8_t cur_bat = pst.vbat_valid ? pst.battery_pct : 0xFFU;
-    struct ui_wifi_stats wst;
-    ui_srv_wifi_get(&wst);
-    uint8_t cur_wifi_lvl = wifi_signal_level(&wst);
+    struct ui_status_snap sb;
+    ui_srv_get_status_bar(&sb);
+    uint32_t cur_min = (uint32_t)sb.hh * 60U + (uint32_t)sb.mm;
+    uint8_t cur_usb = sb.usb_cfg;
+    uint8_t cur_bat = sb.bat_valid ? sb.bat_pct : 0xFFU;
+    uint8_t cur_wifi_lvl = wifi_signal_level_vals(sb.wifi_link_state, sb.wifi_rssi_dbm);
 
     int sb_dirty = (!need_full_render &&
                     (cur_min != s_last_min || cur_usb != s_last_usb ||
-                     cur_bat != s_last_bat_pct || pst.charging != s_last_chg ||
-                     wst.link_state != s_last_wifi_st || cur_wifi_lvl != s_last_wifi_lvl ||
-                     wst.ip != s_last_wifi_ip));
+                     cur_bat != s_last_bat_pct || sb.charging != s_last_chg ||
+                     sb.charge_full != s_last_chg_full ||
+                     sb.wifi_link_state != s_last_wifi_st || cur_wifi_lvl != s_last_wifi_lvl ||
+                     sb.wifi_ip != s_last_wifi_ip));
 
     if (!ui_shade_is_open()) {
         const struct ui_screen_ops *ops = ui_get_screen_ops(s_screen);
@@ -1086,6 +1364,7 @@ static void on_ui_timer(const struct ipc_msg *msg, void *ctx) {
             }
         }
     } else if (sb_dirty) {
+        s_shade_bg_dirty = 1U;
         need_full_render = 1;
     }
 
@@ -1124,17 +1403,23 @@ void ui_on_pm_sleep(void) {
     s_home_long_fired = 0U;
     s_toast[0] = '\0';
     s_toast_until_ms = 0U;
+    s_vol_panel_open = 0U;
+    s_vol_drag = 0U;
+    if (s_vol_timer_id != 0U) {
+        ui_srv_timer_cancel(s_vol_timer_id);
+        s_vol_timer_id = 0U;
+    }
     ui_shade_reset();
     if (s_home_timer_id != 0U) {
-        (void)ipc_timer_cancel(s_home_timer_id);
+        ui_srv_timer_cancel(s_home_timer_id);
         s_home_timer_id = 0U;
     }
     if (s_toast_fade_timer_id != 0U) {
-        (void)ipc_timer_cancel(s_toast_fade_timer_id);
+        ui_srv_timer_cancel(s_toast_fade_timer_id);
         s_toast_fade_timer_id = 0U;
     }
     if (s_sec_timer_id != 0U) {
-        (void)ipc_timer_cancel(s_sec_timer_id);
+        ui_srv_timer_cancel(s_sec_timer_id);
         s_sec_timer_id = 0U;
     }
     ui_sync_anim_timer();
@@ -1142,8 +1427,8 @@ void ui_on_pm_sleep(void) {
 
 void ui_on_pm_wake(uint8_t *out_bl_pct) {
     s_display_off = 0;
-    if (s_timer_port != IPC_PORT_NONE && s_sec_timer_id == 0U && s_active) {
-        (void)ipc_timer_add(s_timer_port, 1000U, 1, UI_TIMER_SEC_CK, &s_sec_timer_id);
+    if (s_timer_ready && s_sec_timer_id == 0U && s_active) {
+        (void)ui_srv_timer_add(1000U, 1, UI_TIMER_SEC_CK, &s_sec_timer_id);
     }
     ui_open_lockscreen();
     s_hw_backlight = s_backlight;
@@ -1156,31 +1441,14 @@ static void ui_sleep_display(void) {
     if (s_display_off) {
         return;
     }
-#ifndef CATFISHOS_HOST_TEST
-    pm_enter_sleep();
-#else
-    ui_on_pm_sleep();
-    tsp_irq_enable(0);
-    (void)lcd_set_backlight(0U);
-    (void)lcd_display_on(0);
-    (void)lcd_sleep(1);
-#endif
+    ui_srv_sleep_display();
 }
 
 static void ui_wake_display(void) {
     if (!s_display_off) {
         return;
     }
-#ifndef CATFISHOS_HOST_TEST
-    pm_wake();
-#else
-    uint8_t bl = s_backlight;
-    (void)lcd_sleep(0);
-    ui_on_pm_wake(&bl);
-    (void)lcd_display_on(1);
-    (void)lcd_set_backlight(bl);
-    tsp_irq_enable(1);
-#endif
+    ui_srv_wake_display();
 }
 
 void ui_handle_input(const struct ipc_msg *msg) {
@@ -1188,7 +1456,7 @@ void ui_handle_input(const struct ipc_msg *msg) {
         return;
     }
 
-    if (msg->type == IPC_MSG_KEY_DOWN && msg->arg[0] == KPD_KEY_POWER) {
+    if (msg->type == IPC_MSG_KEY_DOWN && msg->arg[0] == UI_KEY_POWER) {
         if (s_display_off) {
             ui_wake_display();
         } else {
@@ -1198,29 +1466,29 @@ void ui_handle_input(const struct ipc_msg *msg) {
     }
 
     if (s_display_off) {
-        if (msg->type == IPC_MSG_KEY_DOWN && msg->arg[0] == KPD_KEY_HOME) {
+        if (msg->type == IPC_MSG_KEY_DOWN && msg->arg[0] == UI_KEY_HOME) {
             ui_wake_display();
         }
         return;
     }
 
-    if (msg->type == IPC_MSG_KEY_DOWN && msg->arg[0] == KPD_KEY_HOME) {
+    if (msg->type == IPC_MSG_KEY_DOWN && msg->arg[0] == UI_KEY_HOME) {
         s_home_key_down = 1U;
         s_home_long_fired = 0U;
         if (s_home_timer_id != 0U) {
-            (void)ipc_timer_cancel(s_home_timer_id);
+            ui_srv_timer_cancel(s_home_timer_id);
             s_home_timer_id = 0U;
         }
-        if (s_timer_port != IPC_PORT_NONE && s_screen != UI_SCR_LOCK) {
-            (void)ipc_timer_add(s_timer_port, UI_HOME_LONG_MS, 0,
-                                UI_TIMER_HOME_LONG_CK, &s_home_timer_id);
+        if (s_timer_ready && s_screen != UI_SCR_LOCK) {
+            (void)ui_srv_timer_add(UI_HOME_LONG_MS, 0,
+                                   UI_TIMER_HOME_LONG_CK, &s_home_timer_id);
         }
         return;
     }
 
-    if (msg->type == IPC_MSG_KEY_UP && msg->arg[0] == KPD_KEY_HOME) {
+    if (msg->type == IPC_MSG_KEY_UP && msg->arg[0] == UI_KEY_HOME) {
         if (s_home_timer_id != 0U) {
-            (void)ipc_timer_cancel(s_home_timer_id);
+            ui_srv_timer_cancel(s_home_timer_id);
             s_home_timer_id = 0U;
         }
         if (s_home_key_down && !s_home_long_fired) {
@@ -1236,30 +1504,79 @@ void ui_handle_input(const struct ipc_msg *msg) {
         return;
     }
 
+    if (msg->type == IPC_MSG_KEY_DOWN) {
+        if (msg->arg[0] == UI_KEY_VOL_UP) {
+            ui_step_volume(10);
+            return;
+        }
+        if (msg->arg[0] == UI_KEY_VOL_DN) {
+            ui_step_volume(-10);
+            return;
+        }
+    }
+
+    if (s_vol_panel_open) {
+        if (msg->type == IPC_MSG_TOUCH_MOVE && s_vol_drag) {
+            int16_t x = (int16_t)msg->arg[0];
+            uint8_t pct = ui_slider_pct_from_x_min(x, UI_VOL_SL_X0, UI_VOL_SL_W, 0U);
+            ui_apply_volume(pct, (pct == 0U) ? 1U : 0U);
+            return;
+        }
+        if (msg->type == IPC_MSG_TOUCH_UP && s_vol_drag) {
+            s_vol_drag = 0U;
+            ui_arm_vol_timer();
+            return;
+        }
+        if (msg->type == IPC_MSG_TOUCH_DOWN) {
+            int16_t x = (int16_t)msg->arg[0];
+            int16_t y = (int16_t)msg->arg[1];
+            if (x >= UI_VOL_X && x < UI_VOL_X + UI_VOL_W &&
+                y >= UI_VOL_Y && y < UI_VOL_Y + UI_VOL_H) {
+                if (x < UI_VOL_SL_X0 - 4) {
+                    uint8_t cur = 0U, muted = 0U;
+                    ui_get_volume_state(&cur, &muted);
+                    ui_apply_volume(cur, muted ? 0U : 1U);
+                } else if (x >= UI_VOL_SL_X0 + UI_VOL_SL_W + 6) {
+                    if (s_screen != UI_SCR_LOCK) {
+                        s_vol_panel_open = 0U;
+                        s_vol_drag = 0U;
+                        if (s_vol_timer_id != 0U) {
+                            ui_srv_timer_cancel(s_vol_timer_id);
+                            s_vol_timer_id = 0U;
+                        }
+                        ui_settings_jump(UI_SET_PAGE_SOUND);
+                    }
+                } else {
+                    s_vol_drag = 1U;
+                    uint8_t pct = ui_slider_pct_from_x_min(x, UI_VOL_SL_X0, UI_VOL_SL_W, 0U);
+                    ui_apply_volume(pct, (pct == 0U) ? 1U : 0U);
+                }
+                return;
+            }
+            s_vol_panel_open = 0U;
+            s_vol_drag = 0U;
+            if (s_vol_timer_id != 0U) {
+                ui_srv_timer_cancel(s_vol_timer_id);
+                s_vol_timer_id = 0U;
+            }
+            ui_render_all();
+        }
+    }
+
     if (ui_shade_is_open()) {
         if (msg->type == IPC_MSG_TOUCHKEY_DOWN) {
-            if (msg->arg[0] == TSP_KEY_RIGHT) {
+            if (msg->arg[0] == UI_BEZEL_BACK) {
                 ui_shade_close(1);
                 ui_sync_anim_timer();
-            } else if (msg->arg[0] == TSP_KEY_LEFT && s_screen != UI_SCR_LOCK) {
+            } else if (msg->arg[0] == UI_BEZEL_MENU && s_screen != UI_SCR_LOCK) {
                 ui_set_theme((s_theme == UI_THEME_GINGERBREAD) ? UI_THEME_HOLO : UI_THEME_GINGERBREAD);
             }
             return;
         }
-        if (msg->type == IPC_MSG_KEY_DOWN) {
-            if (msg->arg[0] == KPD_KEY_VOL_UP) {
-                ui_step_backlight(20);
-                return;
-            }
-            if (msg->arg[0] == KPD_KEY_VOL_DN) {
-                ui_step_backlight(-20);
-                return;
-            }
-        }
     }
 
     if (s_screen != UI_SCR_LOCK &&
-        msg->type == IPC_MSG_TOUCHKEY_DOWN && msg->arg[0] == TSP_KEY_RIGHT) {
+        msg->type == IPC_MSG_TOUCHKEY_DOWN && msg->arg[0] == UI_BEZEL_BACK) {
         if (s_screen == UI_SCR_HOME || s_screen == UI_SCR_DRAWER) {
             ui_go_back();
         } else {
@@ -1302,18 +1619,9 @@ void ui_handle_input(const struct ipc_msg *msg) {
     }
 
     if (!handled) {
-        if (msg->type == IPC_MSG_TOUCHKEY_DOWN && msg->arg[0] == TSP_KEY_LEFT) {
+        if (msg->type == IPC_MSG_TOUCHKEY_DOWN && msg->arg[0] == UI_BEZEL_MENU) {
             if (s_screen == UI_SCR_HOME) {
                 ui_push_screen(UI_SCR_SETTINGS);
-                return;
-            }
-        } else if (msg->type == IPC_MSG_KEY_DOWN) {
-            if (msg->arg[0] == KPD_KEY_VOL_UP) {
-                ui_step_backlight(20);
-                return;
-            }
-            if (msg->arg[0] == KPD_KEY_VOL_DN) {
-                ui_step_backlight(-20);
                 return;
             }
         }
@@ -1330,29 +1638,26 @@ void ui_handle_input(const struct ipc_msg *msg) {
 /* ---------- Public Lifecycle ---------- */
 
 int ui_init(void) {
-    uint16_t *fb = lcd_framebuffer();
+    uint16_t *fb = ui_srv_fb_ptr();
     if (fb == NULL) {
         return -1;
     }
     static uint8_t s_wp_inited;
     if (!s_wp_inited) {
-        uint16_t *wp_fb = (uint16_t *)kmalloc_aligned(UI_FB_BYTES, 32U);
-        if (wp_fb != NULL) {
-            ui_wallpaper_init_fb(wp_fb);
-            s_wp_inited = 1U;
-        }
+        ui_wallpaper_init_fb(s_wp_fb_buf);
+        s_wp_inited = 1U;
     }
-    if (s_trans_fb == NULL) {
-        s_trans_fb = (uint16_t *)kmalloc_aligned(UI_FB_BYTES, 32U);
-    }
+    s_trans_fb = s_trans_fb_buf;
+    s_trans_bg_fb = s_trans_bg_fb_buf;
+    s_has_dirty = 0U;
+    s_dirty_y0 = 0U;
+    s_dirty_y1 = 0U;
     gfx_init(&s_ctx, fb, UI_W, UI_H, 1);
-    gfx_set_dirty_cb(&s_ctx, lcd_mark_dirty);
+    gfx_set_dirty_cb(&s_ctx, on_dirty_band);
 
-    if (s_timer_port == IPC_PORT_NONE) {
-        if (ipc_port_alloc("ui_timer", &s_timer_port) == IPC_OK) {
-            (void)ipc_port_bind(s_timer_port, on_ui_timer, NULL);
-            (void)ipc_timer_add(s_timer_port, 1000U, 1, UI_TIMER_SEC_CK, &s_sec_timer_id);
-        }
+    s_timer_ready = 1U;
+    if (s_sec_timer_id == 0U) {
+        (void)ui_srv_timer_add(1000U, 1, UI_TIMER_SEC_CK, &s_sec_timer_id);
     }
 
     s_ready = 1;
@@ -1365,6 +1670,7 @@ int ui_init(void) {
     ui_notify_sync_system();
     ui_shade_reset();
     s_hw_backlight = s_backlight;
+    ui_srv_sync_state(s_active, s_theme, s_backlight);
     for (uint32_t i = 0U; i < (uint32_t)UI_SCR_COUNT; i++) {
         const struct ui_screen_ops *ops = ui_get_screen_ops((enum ui_screen)i);
         if (ops->on_reset != NULL) {
@@ -1373,7 +1679,7 @@ int ui_init(void) {
     }
     ui_get_screen_ops(UI_SCR_HOME)->on_enter();
     ui_render_all();
-    klog_info("[UI] Modular Gingerbread/Holo compositor active (240x320, 62fps anim / 0fps idle)\n");
+    ui_srv_log("[UI] Modular Gingerbread/Holo compositor active (240x320, 62fps anim / 0fps idle)\n");
     return 0;
 }
 
@@ -1382,6 +1688,7 @@ void ui_set_enabled(int on) {
         return;
     }
     s_active = on ? 1 : 0;
+    ui_srv_sync_state(s_active, s_theme, s_backlight);
     if (s_active) {
         ui_shade_close(0);
         ui_get_screen_ops(s_screen)->on_enter();
@@ -1399,6 +1706,8 @@ void ui_set_theme(enum ui_theme_id theme) {
         return;
     }
     s_theme = theme;
+    s_shade_bg_dirty = 1U;
+    ui_srv_sync_state(s_active, s_theme, s_backlight);
     ui_notify_sync_system();
     if (s_active) {
         ui_render_all();

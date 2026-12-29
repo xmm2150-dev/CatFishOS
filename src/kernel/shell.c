@@ -26,7 +26,7 @@
 #include "time.h"
 #include "timer.h"
 #include "tsp.h"
-#include "ui.h"
+#include "ui_host.h"
 #if CATFISHOS_CONFIG_SELFTEST
 #include "usrtest.h"
 #endif
@@ -696,16 +696,27 @@ static int cmd_fb(const char *arg_tail) {
 
 static int cmd_ui(int argc, char *argv[]) {
     if (argc == 1) {
-        klogf("[SHELL] ui active=%d theme=%s\n", ui_is_active(),
-              (ui_get_theme() == UI_THEME_HOLO) ? "holo" : "gb");
+        klogf("[SHELL] ui active=%d theme=%s\n", ui_host_is_active(),
+              (ui_host_get_theme() == UI_THEME_HOLO) ? "holo" : "gb");
         return 0;
     }
     if (argc != 2) {
-        klogf("[SHELL] err: usage: ui [0|1|gb|holo]\n");
+        klogf("[SHELL] err: usage: ui [0|1|gb|holo|restart|crash]\n");
         return -1;
     }
+    if (str_eq(argv[1], "restart")) {
+        fbcon_set_enabled(0);
+        int rc = ui_host_restart();
+        klogf("[SHELL] ui restart rc=%d\n", rc);
+        return rc;
+    }
+    if (str_eq(argv[1], "crash")) {
+        int rc = ui_host_crash_test();
+        klogf("[SHELL] ui crash triggered rc=%d\n", rc);
+        return rc;
+    }
     if (str_eq(argv[1], "0")) {
-        ui_set_enabled(0);
+        ui_host_set_enabled(0);
         if (fbcon_init(FBCON_COLOR_WHITE, FBCON_COLOR_BLACK) == 0) {
             klogf("[SHELL] ui off (fbcon active)\n");
             return 0;
@@ -715,20 +726,20 @@ static int cmd_ui(int argc, char *argv[]) {
     }
     if (str_eq(argv[1], "1") || str_eq(argv[1], "gb") || str_eq(argv[1], "holo")) {
         fbcon_set_enabled(0);
-        ui_set_enabled(1);
-        if (!ui_is_active()) {
-            (void)ui_init();
+        ui_host_set_enabled(1);
+        if (!ui_host_is_active()) {
+            (void)ui_host_init();
         }
         if (str_eq(argv[1], "gb")) {
-            ui_set_theme(UI_THEME_GINGERBREAD);
+            ui_host_set_theme(UI_THEME_GINGERBREAD);
         } else if (str_eq(argv[1], "holo")) {
-            ui_set_theme(UI_THEME_HOLO);
+            ui_host_set_theme(UI_THEME_HOLO);
         }
-        klogf("[SHELL] ui active=%d theme=%s\n", ui_is_active(),
-              (ui_get_theme() == UI_THEME_HOLO) ? "holo" : "gb");
-        return ui_is_active() ? 0 : -1;
+        klogf("[SHELL] ui active=%d theme=%s\n", ui_host_is_active(),
+              (ui_host_get_theme() == UI_THEME_HOLO) ? "holo" : "gb");
+        return ui_host_is_active() ? 0 : -1;
     }
-    klogf("[SHELL] err: usage: ui [0|1|gb|holo]\n");
+    klogf("[SHELL] err: usage: ui [0|1|gb|holo|restart|crash]\n");
     return -1;
 }
 

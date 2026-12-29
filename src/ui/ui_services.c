@@ -2,6 +2,7 @@
  * ui_services.c - System service facade (ui_srv_*) isolating apps from drivers/kernel.
  */
 #include "ui_priv.h"
+#include "ui_wp_dec.h"
 
 #if CATFISHOS_CONFIG_AUDIO
 #include "audio.h"
@@ -16,6 +17,7 @@
 #include "lcd.h"
 #include "log.h"
 #include "mm.h"
+#include "onenand_ro.h"
 #include "pm.h"
 #include "pmu.h"
 #include "rtc.h"
@@ -37,6 +39,7 @@
 #define UI_HEAP_FREE(p)  kfree(p)
 #endif
 
+_Static_assert(UI_CHG_TA == PMU_CHG_TA, "UI_CHG_TA must match PMU_CHG_TA");
 _Static_assert(sizeof(struct ui_bat_sample) == sizeof(struct pm_bat_sample),
                "ui_bat_sample and pm_bat_sample layout must match for zero-copy");
 _Static_assert(offsetof(struct ui_bat_sample, uptime_s) == offsetof(struct pm_bat_sample, uptime_s) &&
@@ -207,15 +210,212 @@ void ui_srv_set_charging(int enable) {
     ui_request_render();
 }
 
+static void copy_cstr_cap(char *dst, size_t cap, const char *src);
+
 void ui_srv_get_build_info(struct ui_build_info *out) {
     if (out == NULL) {
         return;
     }
     const struct catfish_build_info *bi = catfish_get_build_info();
-    out->build_type = bi->build_type;
-    out->build_datetime = bi->build_datetime;
-    out->compiler = bi->compiler;
-    out->opt_flags = bi->opt_flags;
+    copy_cstr_cap(out->build_type, sizeof(out->build_type), bi->build_type);
+    copy_cstr_cap(out->build_datetime, sizeof(out->build_datetime), bi->build_datetime);
+    copy_cstr_cap(out->compiler, sizeof(out->compiler), bi->compiler);
+    copy_cstr_cap(out->opt_flags, sizeof(out->opt_flags), bi->opt_flags);
+}
+
+void ui_srv_get_status_bar(struct ui_status_snap *out) {
+    if (out == NULL) {
+        return;
+    }
+    uint32_t hh = 0U, mm = 0U, ss = 0U;
+    rtc_get_hms(&hh, &mm, &ss);
+    struct pmu_state pst;
+    pmu_get_state(&pst);
+    out->hh = (uint8_t)hh;
+    out->mm = (uint8_t)mm;
+    out->ss = (uint8_t)ss;
+    out->usb_cfg = usb_is_configured() ? 1U : 0U;
+    out->bat_ok = pmu_battery_present() ? 1U : 0U;
+    out->bat_valid = pst.vbat_valid;
+    out->bat_pct = pst.battery_pct;
+    out->charging = pst.charging;
+    out->charge_full = pst.charge_full;
+    out->charger_type = pst.charger_type;
+    out->bat_mv = pst.vbat_mv;
+    out->reserved = 0U;
+#if !defined(CATFISHOS_HOST_TEST) && CATFISHOS_CONFIG_WIFI
+    struct ui_wifi_stats wst;
+    ui_srv_wifi_get(&wst);
+    out->wifi_link_state = wst.link_state;
+    out->wifi_rssi_dbm = wst.rssi_dbm;
+    out->wifi_ip = wst.ip;
+#elif defined(CATFISHOS_HOST_TEST)
+    struct ui_wifi_stats wst;
+    ui_srv_wifi_get(&wst);
+    out->wifi_link_state = wst.link_state;
+    out->wifi_rssi_dbm = wst.rssi_dbm;
+    out->wifi_ip = wst.ip;
+#else
+    out->wifi_link_state = 0U;
+    out->wifi_rssi_dbm = 0;
+    out->wifi_ip = 0U;
+#endif
+}
+
+static ipc_port_t s_host_timer_port = IPC_PORT_NONE;
+
+uint16_t *ui_srv_fb_ptr(void) {
+    return lcd_framebuffer();
+}
+
+void ui_srv_present(uint16_t y0, uint16_t y1, int has_dirty) {
+    if (has_dirty && y0 < y1) {
+        lcd_mark_dirty(y0, y1);
+    }
+    (void)lcd_present();
+}
+
+void ui_srv_hw_set_backlight(uint8_t pct) {
+    (void)lcd_set_backlight(pct);
+}
+
+void ui_srv_sync_state(int active, enum ui_theme_id theme, uint8_t backlight) {
+    (void)active;
+    (void)theme;
+    (void)backlight;
+}
+
+void ui_srv_sleep_display(void) {
+#ifndef CATFISHOS_HOST_TEST
+    pm_enter_sleep();
+#else
+    ui_on_pm_sleep();
+    tsp_irq_enable(0);
+    (void)lcd_set_backlight(0U);
+    (void)lcd_display_on(0);
+    (void)lcd_sleep(1);
+#endif
+}
+
+void ui_srv_wake_display(void) {
+#ifndef CATFISHOS_HOST_TEST
+    pm_wake();
+#else
+    uint8_t bl = 100U;
+    (void)lcd_sleep(0);
+    (void)lcd_display_on(1);
+    tsp_irq_enable(1);
+    ui_on_pm_wake(&bl);
+    (void)lcd_set_backlight(bl);
+#endif
+}
+
+int ui_srv_timer_add(uint32_t period_ms, int periodic, uint32_t cookie, uint32_t *out_id) {
+    if (s_host_timer_port == IPC_PORT_NONE) {
+        return -1;
+    }
+    return ipc_timer_add(s_host_timer_port, period_ms, periodic, cookie, out_id);
+}
+
+void ui_srv_timer_cancel(uint32_t id) {
+    if (id != 0U) {
+        (void)ipc_timer_cancel(id);
+    }
+}
+
+void ui_srv_log(const char *msg) {
+    if (msg != NULL) {
+        klogf("%s", msg);
+    }
+}
+
+uint32_t ui_srv_wp_count(void) {
+    return ui_wp_dec_count();
+}
+
+int ui_srv_wp_info(uint32_t idx, char name[32], char short_name[16],
+                   char license[32], uint16_t *out_swatch) {
+    struct ui_wp_meta m;
+    if (ui_wp_dec_meta(idx, &m) != 0) {
+        return -1;
+    }
+    copy_cstr_cap(name, 32U, m.name);
+    copy_cstr_cap(short_name, 16U, m.short_name);
+    copy_cstr_cap(license, 32U, m.license);
+    if (out_swatch != NULL) {
+        *out_swatch = m.swatch;
+    }
+    return 0;
+}
+
+void ui_srv_wp_decode(uint32_t idx, uint16_t *dst_fb, int16_t dst_w, int16_t dst_h,
+                      int16_t dx, int16_t dy, int16_t dw, int16_t dh,
+                      int16_t cx0, int16_t cy0, int16_t cx1, int16_t cy1) {
+    ui_wp_dec_blit(dst_fb, dst_w, dst_h, dx, dy, dw, dh, cx0, cy0, cx1, cy1, idx);
+}
+
+static void on_host_ui_timer(const struct ipc_msg *msg, void *ctx) {
+    (void)ctx;
+    ui_handle_timer(msg);
+}
+
+void ui_srv_host_bind_timer(ipc_port_t port) {
+    s_host_timer_port = port;
+    if (port != IPC_PORT_NONE) {
+        (void)ipc_port_bind(port, on_host_ui_timer, NULL);
+    }
+}
+
+static struct ui_device_info s_dev_info;
+static uint8_t s_dev_info_loaded;
+
+static void copy_cstr_cap(char *dst, size_t cap, const char *src) {
+    size_t pos = 0U;
+    ui_fmt_str(dst, cap, &pos, src);
+}
+
+static void ensure_device_info(void) {
+    if (s_dev_info_loaded) {
+        return;
+    }
+    s_dev_info_loaded = 1U;
+    struct onenand_device_info raw;
+    (void)onenand_ro_read_device_info(&raw);
+    s_dev_info.has_onenand_ids = raw.has_onenand_ids;
+    s_dev_info.onenand_manuf_id = raw.onenand_manuf_id;
+    s_dev_info.onenand_dev_id = raw.onenand_dev_id;
+    copy_cstr_cap(s_dev_info.model, sizeof(s_dev_info.model), raw.model);
+    copy_cstr_cap(s_dev_info.csc, sizeof(s_dev_info.csc), raw.csc);
+    copy_cstr_cap(s_dev_info.mfg_date, sizeof(s_dev_info.mfg_date), raw.mfg_date);
+    copy_cstr_cap(s_dev_info.stock_fw, sizeof(s_dev_info.stock_fw), raw.stock_fw);
+    copy_cstr_cap(s_dev_info.flash_serial, sizeof(s_dev_info.flash_serial), raw.flash_serial);
+    copy_cstr_cap(s_dev_info.nand_part, sizeof(s_dev_info.nand_part), raw.nand_part);
+    copy_cstr_cap(s_dev_info.board_rev, sizeof(s_dev_info.board_rev), raw.board_rev);
+    copy_cstr_cap(s_dev_info.product_code, sizeof(s_dev_info.product_code), raw.product_code);
+    copy_cstr_cap(s_dev_info.serial_no, sizeof(s_dev_info.serial_no), raw.serial_no);
+    copy_cstr_cap(s_dev_info.imei1, sizeof(s_dev_info.imei1), raw.imei1);
+    copy_cstr_cap(s_dev_info.imei2, sizeof(s_dev_info.imei2), raw.imei2);
+    copy_cstr_cap(s_dev_info.bb_hwid, sizeof(s_dev_info.bb_hwid), raw.bb_hwid);
+    if (s_dev_info.model[0] == '\0') {
+#ifdef CATFISHOS_DEVICE_NAME
+        copy_cstr_cap(s_dev_info.model, sizeof(s_dev_info.model), CATFISHOS_DEVICE_NAME);
+#else
+        copy_cstr_cap(s_dev_info.model, sizeof(s_dev_info.model), "GT-S5222");
+#endif
+    }
+}
+
+void ui_srv_get_device_info(struct ui_device_info *out) {
+    if (out == NULL) {
+        return;
+    }
+    ensure_device_info();
+    *out = s_dev_info;
+}
+
+const char *ui_srv_device_model(void) {
+    ensure_device_info();
+    return s_dev_info.model;
 }
 
 uint32_t ui_srv_get_threads(struct ui_thread_snap *out, uint32_t max) {

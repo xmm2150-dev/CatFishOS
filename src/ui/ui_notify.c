@@ -4,10 +4,6 @@
 #include "ui_priv.h"
 #include "ui_shade.h"
 
-#include "dwc2.h"
-#include "pmu.h"
-#include "rtc.h"
-
 static struct ui_notification s_notifs[UI_NOTIF_MAX];
 static uint8_t                s_notif_count;
 static uint8_t                s_low_bat_dismissed;
@@ -68,7 +64,7 @@ void ui_srv_notify_post(const struct ui_notification *n) {
     s_notifs[idx] = *n;
     if (s_notifs[idx].hh == 0U && s_notifs[idx].mm == 0U) {
         uint32_t hh = 0U, mm = 0U, ss = 0U;
-        rtc_get_hms(&hh, &mm, &ss);
+        ui_srv_get_hms(&hh, &mm, &ss, NULL);
         s_notifs[idx].hh = (uint8_t)hh;
         s_notifs[idx].mm = (uint8_t)mm;
     }
@@ -108,9 +104,9 @@ void ui_notify_reset(void) {
 
 void ui_notify_sync_system(void) {
     const struct ui_theme *t = ui_theme_cur();
-    uint8_t usb_cfg = usb_is_configured() ? 1U : 0U;
-    struct pmu_state pst;
-    pmu_get_state(&pst);
+    struct ui_status_snap sb;
+    ui_srv_get_status_bar(&sb);
+    uint8_t usb_cfg = sb.usb_cfg;
 
     if (usb_cfg) {
         if (!s_usb_notif_dismissed) {
@@ -131,7 +127,7 @@ void ui_notify_sync_system(void) {
         ui_srv_notify_clear("sys.usb");
     }
 
-    if (pst.charging || pst.charge_full) {
+    if (sb.charging || sb.charge_full) {
         s_low_bat_dismissed = 0U;
         ui_srv_notify_clear("sys.batlow");
         if (!s_chg_notif_dismissed) {
@@ -143,30 +139,35 @@ void ui_notify_sync_system(void) {
             bn.icon = &g_ic_set_battery;
             bn.accent = GFX_RGB(0x99, 0xCC, 0x00);
             size_t pos = 0U;
-            if (pst.charge_full) {
-                ui_fmt_str(bn.title, sizeof(bn.title), &pos, "Battery full (100%)");
+            if (sb.charge_full) {
+                ui_fmt_str(bn.title, sizeof(bn.title), &pos, "Battery full");
+                if (sb.bat_valid) {
+                    ui_fmt_str(bn.title, sizeof(bn.title), &pos, " (");
+                    ui_fmt_u32(bn.title, sizeof(bn.title), &pos, sb.bat_pct);
+                    ui_fmt_str(bn.title, sizeof(bn.title), &pos, "%)");
+                }
             } else {
                 ui_fmt_str(bn.title, sizeof(bn.title), &pos, "Charging");
-                if (pst.vbat_valid) {
+                if (sb.bat_valid) {
                     ui_fmt_str(bn.title, sizeof(bn.title), &pos, " (");
-                    ui_fmt_u32(bn.title, sizeof(bn.title), &pos, pst.battery_pct);
+                    ui_fmt_u32(bn.title, sizeof(bn.title), &pos, sb.bat_pct);
                     ui_fmt_str(bn.title, sizeof(bn.title), &pos, "%)");
                 }
             }
             pos = 0U;
-            if (pst.vbat_valid) {
-                ui_fmt_u32(bn.sub, sizeof(bn.sub), &pos, pst.vbat_mv);
+            if (sb.bat_valid) {
+                ui_fmt_u32(bn.sub, sizeof(bn.sub), &pos, sb.bat_mv);
                 ui_fmt_str(bn.sub, sizeof(bn.sub), &pos, " mV | ");
             }
             ui_fmt_str(bn.sub, sizeof(bn.sub), &pos,
-                       (pst.charger_type == PMU_CHG_TA) ? "AC Adapter" : "USB Charger");
+                       (sb.charger_type == UI_CHG_TA) ? "AC Adapter" : "USB Charger");
             bn.flags = 0U;
             ui_srv_notify_post(&bn);
         }
     } else {
         s_chg_notif_dismissed = 0U;
         ui_srv_notify_clear("sys.chg");
-        if (pst.vbat_valid && pst.battery_pct <= 15U && !s_low_bat_dismissed) {
+        if (sb.bat_valid && sb.bat_pct <= 15U && !s_low_bat_dismissed) {
             struct ui_notification ln = {0};
             str_copy_safe(ln.id, sizeof(ln.id), "sys.batlow");
             str_copy_safe(ln.app_id, sizeof(ln.app_id), "org.catfishos.settings");
@@ -176,14 +177,14 @@ void ui_notify_sync_system(void) {
             ln.accent = GFX_RGB(0xE0, 0x40, 0x30);
             size_t pos = 0U;
             ui_fmt_str(ln.title, sizeof(ln.title), &pos, "Battery low (");
-            ui_fmt_u32(ln.title, sizeof(ln.title), &pos, pst.battery_pct);
+            ui_fmt_u32(ln.title, sizeof(ln.title), &pos, sb.bat_pct);
             ui_fmt_str(ln.title, sizeof(ln.title), &pos, "%)");
             pos = 0U;
-            ui_fmt_u32(ln.sub, sizeof(ln.sub), &pos, pst.vbat_mv);
+            ui_fmt_u32(ln.sub, sizeof(ln.sub), &pos, sb.bat_mv);
             ui_fmt_str(ln.sub, sizeof(ln.sub), &pos, " mV | Connect charger");
             ln.flags = 0U;
             ui_srv_notify_post(&ln);
-        } else if (!pst.vbat_valid || pst.battery_pct > 18U) {
+        } else if (!sb.bat_valid || sb.bat_pct > 18U) {
             s_low_bat_dismissed = 0U;
             ui_srv_notify_clear("sys.batlow");
         }

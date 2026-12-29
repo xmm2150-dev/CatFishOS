@@ -94,6 +94,7 @@ extern const uint32_t                  g_ui_wallpaper_count;
 /* Internal OS Compositor / SystemUI services */
 struct gfx_ctx *ui_ctx(void);
 void            ui_draw_wallpaper_band(int16_t y0, int16_t y1);
+void            ui_draw_wallpaper_band_to(struct gfx_ctx *ctx, int16_t y0, int16_t y1);
 void            ui_render_wallpaper_id_to(struct gfx_ctx *ctx, uint32_t idx);
 void            ui_draw_wallpaper_thumb(struct gfx_ctx *ctx, int16_t x, int16_t y,
                                         int16_t w, int16_t h, uint32_t idx);
@@ -102,6 +103,7 @@ void            ui_wallpaper_init_fb(uint16_t *fb);
 void            ui_render_all(void);
 void            ui_sync_anim_timer(void);
 void            ui_invalidate_status_clock(void);
+void            ui_invalidate_shade_bg(void);
 void            ui_push_screen(enum ui_screen target);
 void            ui_push_screen_from_rect(enum ui_screen target, const struct ui_rect *src);
 void            ui_go_home(void);
@@ -111,9 +113,24 @@ int             ui_is_locked(void);
 void            ui_step_backlight(int delta);
 void            ui_settings_jump(int page_id);
 void            ui_srv_sleep_display(void);
+void            ui_srv_wake_display(void);
+uint16_t       *ui_srv_fb_ptr(void);
+void            ui_srv_present(uint16_t y0, uint16_t y1, int has_dirty);
+void            ui_srv_hw_set_backlight(uint8_t pct);
+void            ui_srv_sync_state(int active, enum ui_theme_id theme, uint8_t backlight);
+int             ui_srv_timer_add(uint32_t period_ms, int periodic, uint32_t cookie, uint32_t *out_id);
+void            ui_srv_timer_cancel(uint32_t id);
+void            ui_srv_log(const char *msg);
+uint32_t        ui_srv_wp_count(void);
+int             ui_srv_wp_info(uint32_t idx, char name[32], char short_name[16],
+                               char license[32], uint16_t *out_swatch);
+void            ui_srv_wp_decode(uint32_t idx, uint16_t *dst_fb, int16_t dst_w, int16_t dst_h,
+                                 int16_t dx, int16_t dy, int16_t dw, int16_t dh,
+                                 int16_t cx0, int16_t cy0, int16_t cx1, int16_t cy1);
 void            ui_srv_stats_begin_frame(void);
 void            ui_srv_stats_end_frame(void);
 void            ui_srv_stats_invalidate(void);
+void            ui_handle_timer(const struct ipc_msg *msg);
 
 /* Launcher / Drawer / Notifications coordination */
 int             ui_home_is_on_p0(void);
